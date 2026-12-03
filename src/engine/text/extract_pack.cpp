@@ -226,13 +226,17 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
     // ③ 三个源分支（根 scripts / configs/scripts / configs/gameplay）
     std::vector<Job> jobs;
     bool have_scripts_table = false;
-    const fs::path root_scripts = join(game_root, "scripts");
+    const fs::path root_scripts = is_dir(join(game_root, "scripts"))
+                                       ? join(game_root, "scripts")
+                                       : join(game_root, "script");
     if (is_dir(root_scripts)) {
         jobs.push_back({root_scripts, join(join(out_root, rel_prefix), "scripts"), "scripts", "",
                         false});
         have_scripts_table = true;
     }
-    const fs::path cfg_scripts = join(cfg_root, "scripts");
+    const fs::path cfg_scripts = is_dir(join(cfg_root, "scripts"))
+                                     ? join(cfg_root, "scripts")
+                                     : join(cfg_root, "script");
     if (is_dir(cfg_scripts) && cfg_scripts != root_scripts) {
         jobs.push_back({cfg_scripts,
                         join(join(join(out_root, rel_prefix), cfg_name), "scripts"),

@@ -1286,7 +1286,7 @@ bool kind_from_dir_name(const std::string& source_dir, ExtractKind& out, std::st
         out = ExtractKind::Gameplay;
         return true;
     }
-    if (lower == "scripts") {
+    if (lower == "scripts" || lower == "script") {
         out = ExtractKind::Scripts;
         return true;
     }
@@ -1756,7 +1756,12 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         if (!item.is_dir) continue;
         const std::string name = ascii_lower(core::path_to_utf8(
             core::path_from_utf8(item.path).filename()));
-        if (name != "scripts" && name != "gameplay") continue;
+        if (name != "scripts" && name != "script" && name != "gameplay") continue;
+        // 同时存在 scripts/ 与 script/ 时优先标准复数目录，避免重复输出。
+        if (name == "script") {
+            const fs::path rel_test = core::path_from_utf8(item.path);
+            if (fs::is_directory(root / rel_test.parent_path() / "scripts", ec)) continue;
+        }
         // 已选 scripts/gameplay 的子树不再向下发现（与旧 disable_recursion_pending 等价）。
         bool nested = false;
         for (const std::string& parent : chosen) {
@@ -1772,7 +1777,9 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         job.source = root / core::path_from_utf8(item.path);
         job.kind = name == "gameplay" ? ExtractKind::Gameplay : ExtractKind::Scripts;
         const fs::path rel = core::path_from_utf8(item.path);
-        job.target = out_root / rel;
+        // 兼容单数输入，但输出统一落到游戏会读取的 scripts/。
+        const fs::path target_rel = name == "script" ? rel.parent_path() / "scripts" : rel;
+        job.target = out_root / target_rel;
         job.label = item.path;
         // 文本表必须落在引擎会扫描的 gamedata/configs/text/<lang>/。
         // rel 形如 <addon>/gamedata/scripts 或 gamedata/scripts；保留 addon 前缀。

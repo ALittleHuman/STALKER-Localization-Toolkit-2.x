@@ -79,7 +79,7 @@ namespace {
 
 // 覆盖树里的"根"：出现这些段 ⇒ 从这里开始是一条 gamedata 内部的路径
 bool is_align_root(const std::string& segment) {
-    static const char* kRoots[] = {"configs", "scripts", "textures", "sounds", "meshes",
+    static const char* kRoots[] = {"configs", "config", "scripts", "script", "textures", "sounds", "meshes",
                                    "anims", "levels", "prefetch", "spawns", "shaders",
                                    "localization", "gamedata"};
     for (const char* root : kRoots) {

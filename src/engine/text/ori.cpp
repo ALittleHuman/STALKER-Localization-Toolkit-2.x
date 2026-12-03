@@ -39,7 +39,7 @@ std::string lower(std::string s) {
 bool has_container_markers(const fs::path& dir) {
     // `text` 也算容器标记：`gamedata/configs` 这种"只含 text/ui 的中间层"以前会被拒
     // （复审计 P1：纯文本/配置子树输入）。真正的纯文本目录（直接放 *.xml）走后面的兜底。
-    static const char* kMarkers[] = {"configs", "config", "scripts", "gameplay", "fonts", "textures",
+    static const char* kMarkers[] = {"configs", "config", "scripts", "script", "gameplay", "fonts", "textures",
                                      "text"};
     std::error_code ec;
     for (const char* marker : kMarkers) {
@@ -443,7 +443,9 @@ OriResult build_ori_tree(const OriOptions& options) {
         info.has_text = is_dir(container / cfg_name / "text");
         info.has_fonts = is_dir(container / "fonts") || is_file(container / cfg_name / "fonts.ltx");
         info.has_scripts = is_dir(container / "scripts") ||
-                           is_dir(container / cfg_name / "scripts");
+                           is_dir(container / "script") ||
+                           is_dir(container / cfg_name / "scripts") ||
+                           is_dir(container / cfg_name / "script");
         info.has_gameplay = is_dir(container / "gameplay") ||
                             is_dir(container / cfg_name / "gameplay");
         // ★ 复审计 P1：不是"有 fonts.ltx 就是 ixr" —— 必须有真 ttf；两者都有 ⇒ mixed
@@ -498,8 +500,11 @@ OriResult build_ori_tree(const OriOptions& options) {
         fs::create_directories(texts_out, ec);
 
         // scripts：改写后回写到容器内 `scripts/`（相对容器根）
-        if (is_dir(container / "scripts")) {
-            const ExtractStats st = extract_branch(container / "scripts", ExtractKind::Scripts,
+        const fs::path scripts_branch = is_dir(container / "scripts")
+                                            ? container / "scripts"
+                                            : container / "script";
+        if (is_dir(scripts_branch)) {
+            const ExtractStats st = extract_branch(scripts_branch, ExtractKind::Scripts,
                                                    dst / "scripts", texts_out, options,
                                                    &out.warnings, "sc");
             if (!st.ok) {
@@ -543,7 +548,10 @@ OriResult build_ori_tree(const OriOptions& options) {
         struct ExtraBranch { std::string rel; ExtractKind kind; };
         for (const ExtraBranch& extra : {ExtraBranch{cfg_name + "/ui", ExtractKind::Gameplay},
                                          ExtraBranch{cfg_name + "/scripts", ExtractKind::Scripts}}) {
-            const fs::path branch = container / core::path_from_utf8(extra.rel);
+            fs::path branch = container / core::path_from_utf8(extra.rel);
+            if (!is_dir(branch) && extra.kind == ExtractKind::Scripts) {
+                branch = container / core::path_from_utf8(cfg_name + "/script");
+            }
             if (!is_dir(branch)) continue;
             const std::string suffix = extra.rel == cfg_name + "/ui" ? "ui" : "cs";
             const ExtractStats st = extract_branch(branch, extra.kind,
