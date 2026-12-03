@@ -206,11 +206,25 @@ void scan_whitespace_only(const std::string& text, const std::string& file,
     while ((pos = text.find("<text", pos)) != std::string::npos) {
         const size_t gt = text.find('>', pos);
         if (gt == std::string::npos) break;
+        if (gt > pos && text[gt - 1] == '/') {
+            std::string id;
+            const size_t window = pos > 240 ? pos - 240 : 0;
+            const std::string before = text.substr(window, pos - window);
+            const size_t at = before.rfind("id=\"");
+            if (at != std::string::npos) {
+                const size_t b = at + 4;
+                const size_t e = before.find('"', b);
+                if (e != std::string::npos) id = before.substr(b, e - b);
+            }
+            out->push_back(file + "::" + (id.empty() ? "?" : id) + " []");
+            pos = gt + 1;
+            continue;
+        }
         const size_t end = text.find("</text", gt + 1);
         if (end == std::string::npos) break;
         const std::string body = text.substr(gt + 1, end - gt - 1);
         pos = end + 1;
-        if (body.empty()) continue;
+        // 空 body 也算纯空白（X-Ray 会把它裁成空文本）。
         // 解码成码位判断是否全空白
         bool all_ws = true;
         std::string cps;

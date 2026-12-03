@@ -920,7 +920,7 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
             //   X-Ray 会把它裁空 ⇒ `VERIFY_FAILED ... does not has a text`（原版常用 NBSP 顶着）。
             for (const std::string& sample : cs.whitespace_only) {
                 out.warnings_extra.push_back(
-                    "纯空白文本（引擎会裁成空 ⇒ VERIFY_FAILED，建议与原版逐字节一致）：" + sample);
+                    "空/纯空白文本（生成时会补 U+00A0，避免引擎裁空）：" + sample);
             }
         }
     }
@@ -1300,11 +1300,19 @@ int fix_whitespace_only(std::string& text) {
     while ((pos = text.find("<text", pos)) != std::string::npos) {
         const size_t gt = text.find('>', pos);
         if (gt == std::string::npos) break;
+        // <text/> 也是空文本：展开成 <text>Â </text>。
+        if (gt > pos && text[gt - 1] == '/') {
+            text.replace(gt - 1, 2, ">\xC2\xA0</text>");
+            ++fixed;
+            pos = gt + 1;
+            continue;
+        }
         const size_t end = text.find("</text", gt + 1);
         if (end == std::string::npos) break;
         const size_t body_at = gt + 1;
         const size_t body_len = end - body_at;
-        bool all_ascii_ws = body_len > 0;
+        // 完全空的 <text></text> 与纯空格/Tab 同样处理：X-Ray 会裁成空文本。
+        bool all_ascii_ws = true;
         for (size_t i = body_at; i < end && all_ascii_ws; ++i) {
             const char ch = text[i];
             if (ch != ' ' && ch != '\t') all_ascii_ws = false;
