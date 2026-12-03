@@ -230,7 +230,8 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
                                        ? join(game_root, "scripts")
                                        : join(game_root, "script");
     if (is_dir(root_scripts)) {
-        jobs.push_back({root_scripts, join(join(out_root, rel_prefix), "scripts"), "scripts", "",
+        jobs.push_back({root_scripts,
+                        join(join(out_root, rel_prefix), base_name(root_scripts)), "scripts", "",
                         false});
         have_scripts_table = true;
     }
@@ -239,7 +240,7 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
                                      : join(cfg_root, "script");
     if (is_dir(cfg_scripts) && cfg_scripts != root_scripts) {
         jobs.push_back({cfg_scripts,
-                        join(join(join(out_root, rel_prefix), cfg_name), "scripts"),
+                        join(join(join(out_root, rel_prefix), cfg_name), base_name(cfg_scripts)),
                         "configs/scripts", have_scripts_table ? "sgtat_cfg_sc_0" : "",
                         have_scripts_table});
         have_scripts_table = true;

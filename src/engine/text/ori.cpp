@@ -505,8 +505,8 @@ OriResult build_ori_tree(const OriOptions& options) {
                                             : container / "script";
         if (is_dir(scripts_branch)) {
             const ExtractStats st = extract_branch(scripts_branch, ExtractKind::Scripts,
-                                                   dst / "scripts", texts_out, options,
-                                                   &out.warnings, "sc");
+                                                   dst / scripts_branch.filename(), texts_out,
+                                                   options, &out.warnings, "sc");
             if (!st.ok) {
                 if (!st.error.empty()) out.warnings.push_back("scripts：" + st.error);
                 ++extract_failed;
@@ -549,13 +549,14 @@ OriResult build_ori_tree(const OriOptions& options) {
         for (const ExtraBranch& extra : {ExtraBranch{cfg_name + "/ui", ExtractKind::Gameplay},
                                          ExtraBranch{cfg_name + "/scripts", ExtractKind::Scripts}}) {
             fs::path branch = container / core::path_from_utf8(extra.rel);
+            fs::path target_rel = core::path_from_utf8(extra.rel);
             if (!is_dir(branch) && extra.kind == ExtractKind::Scripts) {
                 branch = container / core::path_from_utf8(cfg_name + "/script");
+                target_rel = core::path_from_utf8(cfg_name + "/script");
             }
             if (!is_dir(branch)) continue;
             const std::string suffix = extra.rel == cfg_name + "/ui" ? "ui" : "cs";
-            const ExtractStats st = extract_branch(branch, extra.kind,
-                                                   dst / core::path_from_utf8(extra.rel),
+            const ExtractStats st = extract_branch(branch, extra.kind, dst / target_rel,
                                                    texts_out, options, &out.warnings, suffix);
             if (!st.ok && !st.error.empty()) {
                 out.warnings.push_back(std::string(extra.rel) + "：" + st.error);

@@ -1777,9 +1777,8 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         job.source = root / core::path_from_utf8(item.path);
         job.kind = name == "gameplay" ? ExtractKind::Gameplay : ExtractKind::Scripts;
         const fs::path rel = core::path_from_utf8(item.path);
-        // 兼容单数输入，但输出统一落到游戏会读取的 scripts/。
-        const fs::path target_rel = name == "script" ? rel.parent_path() / "scripts" : rel;
-        job.target = out_root / target_rel;
+        // 只做输入兼容：输出保留源目录名，别擅自补 s/改名。
+        job.target = out_root / rel;
         job.label = item.path;
         // 文本表必须落在引擎会扫描的 gamedata/configs/text/<lang>/。
         // rel 形如 <addon>/gamedata/scripts 或 gamedata/scripts；保留 addon 前缀。
@@ -1792,8 +1791,21 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         for (char& ch : lang) {
             if (ch == '/' || ch == '\\') ch = '_';
         }
+        // 文本表目录跟随源包的 config/configs 命名，不能一律补 s。
+        std::string cfg_name = "configs";
+        {
+            bool after_gamedata = false;
+            for (const fs::path& part : rel) {
+                const std::string part_name = ascii_lower(core::path_to_utf8(part));
+                if (after_gamedata && (part_name == "config" || part_name == "configs")) {
+                    cfg_name = part_name;
+                    break;
+                }
+                if (part_name == "gamedata") after_gamedata = true;
+            }
+        }
         job.xml_dir = core::path_from_utf8(text_table_dir(
-            core::path_to_utf8(base / "gamedata"), "configs", lang));
+            core::path_to_utf8(base / "gamedata"), cfg_name, lang));
         jobs.push_back(std::move(job));
         chosen.push_back(item.path);
     }
