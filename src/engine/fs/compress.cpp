@@ -5,10 +5,7 @@
 
 #include <lzma.h>
 
-// ★★ T-07（第三方只读审计 2026-10-18；参数按用户 2026-10-19 给的参照实现）：
-//   gzip 块 = `deflateInit2(level=9, Z_DEFLATED, windowBits=15, memLevel=8, Z_DEFAULT_STRATEGY)`
-//   ＋ `deflate(Z_FINISH)`；**不写** options 块。zlib 1.2.12（参照）与 1.3.2 在本机
-//   实测逐字节一致（`tests/probe_zlib_deflate_bytes.py`，3/3）。
+// gzip 块使用 deflateInit2(level=9, windowBits=15, memLevel=8)，不写 options 块。
 #include <zlib.h>
 
 namespace xrkit::engine::fs {
@@ -57,8 +54,7 @@ bool compress_block(Compression comp, const uint8_t* src, size_t src_len, size_t
             const lzma_ret rc = lzma_stream_buffer_encode(filters, LZMA_CHECK_CRC32, nullptr, src,
                                                           src_len, buf.data(), &written,
                                                           buf.size());
-            // ★ 与参照实现同语义：LZMA_BUF_ERROR（输出放不下）也算"不值得压"，
-            //   不当作错误 —— 上层会原样存储。真错误（内存等）才返回 false。
+            // 输出放不下视为不值得压缩，由调用方原样存储；其它错误才返回失败。
             if (rc == LZMA_BUF_ERROR) {
                 return true;
             }
@@ -75,9 +71,7 @@ bool compress_block(Compression comp, const uint8_t* src, size_t src_len, size_t
             return true;
         }
         case Compression::Gzip: {
-            // ★ T-07：参照 squashfs-tools-ng 1.3.2 的 gzip 参数（用户钉死）。
-            //   ★ 契约与 xz 相同：**压完不小于原块就不算压**（gzip/zstd/lzo 都是这个口径；
-            //     lz4 不是 —— 那是另一件事，见审计文档）。
+            // 压缩结果不小于原块时按未压缩处理；gzip、zstd、lzo 都遵循这一规则。
             z_stream zs{};
             if (deflateInit2(&zs, 9, Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
                 err = "deflateInit2 失败";

@@ -47,9 +47,6 @@ bool path_equals(const std::string& a, const std::string& b) {
         const std::string ca = path_to_utf8(*ia);
         const std::string cb = path_to_utf8(*ib);
 #ifdef _WIN32
-        // Windows 下路径比较大小写不敏感（1.x 用 os.path.normcase）。
-        // H3(b) 2026-11-21：切 **Unicode** 小写折叠（俄文/中文名的大小写同一性也要成立）。
-        // 不能先比字节长度：折叠可能改变长度，所以整段折叠后再比。
         if (xrkit::core::case_fold_lower(ca) != xrkit::core::case_fold_lower(cb)) return false;
 #else
         if (ca != cb) return false;

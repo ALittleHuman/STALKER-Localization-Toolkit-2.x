@@ -1,9 +1,3 @@
-// xrkit::shell —— 行尾动作委托（唯一实现；口径见头文件）。
-//
-// ★ 判据现场的两条硬要求（都来自 fs 页的真事故，写在这里免得以后被「优化」掉）：
-//   ① **画与命中同源**：`action_rect` 只有一份，`paint`/`editorEvent`/`sizeHint` 都用它
-//      ⇒ 不会出现「看得见点不着」；
-//   ② 命中后**返回 true 吃掉事件** ⇒ 不会退化成「点了一下整行」（那是选择语义，不是删除语义）。
 
 #include "row_action_delegate.h"
 
@@ -31,7 +25,6 @@ bool RowActionDelegate::visible_at(const QModelIndex& index) const {
 QRect RowActionDelegate::action_rect(const QStyleOptionViewItem& option) const {
     const int box = core::px(20);
     const QRect rect = option.rect;
-    // ★ 贴行尾（右边缘留 px(8)），不再居中
     return QRect(rect.right() - core::px(8) - box, rect.center().y() - box / 2, box, box);
 }
 

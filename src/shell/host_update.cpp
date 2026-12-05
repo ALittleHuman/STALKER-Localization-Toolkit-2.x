@@ -165,10 +165,6 @@ bool parse_update_payload(const std::string& body, bool allow_test, AppUpdateInf
         out->version = obj.value(QStringLiteral("tag_name")).toString().trimmed();
         out->packages.clear();
         out->sha256.clear();
-        // ★ 2026-11-22：一个 Release 可能有多个 zip（例如 `254.zip` 与别的附件）。
-        //   修前把所有 zip 的镜像都收进 packages、却只取**第一个**的 digest ⇒
-        //   下载走到第二个 zip 时校验必然对不上（或装错包）。
-        //   现在：优先挑**版本号 build 对得上**的那个 zip，其余忽略；digest 跟着同一个资产走。
         struct ZipAsset {
             QString name;
             QString url;
@@ -481,7 +477,6 @@ SemVer parse_semver(const QString& text) {
         v.build = pre.captured(2).toInt();
         return v;
     }
-    // hotfix / build-245 等未知后缀：不能当正式版，否则比较会静默错。
     v.valid = false;
     return v;
 }

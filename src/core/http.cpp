@@ -189,9 +189,6 @@ HttpResult winhttp_request_once(const std::string& method, const std::string& ur
     result.status = static_cast<int>(status);
     result.ok = status >= 200 && status < 400;
 
-    // ★ 2026-11-19：记下"应该收多少字节"。200 看 Content-Length；
-    //   206（续传）看 Content-Range 的总长（`bytes a-b/total`）。
-    //   没有这个头 ⇒ expected_bytes=0，调用方不做完整性判断。
     if (status == 206) {
         wchar_t range[128] = {};
         DWORD range_size = sizeof(range);
@@ -333,9 +330,6 @@ HttpResult http_download(const std::string& url, const std::string& path, int ti
                                      max_bytes, &file, extra, report);
         }
         file.close();
-        // ★ 2026-11-19：服务端提前关门（FIN）时 WinHttpReadData 返回 0，循环按"读完了"退出，
-        //   `ok` 仍是 true ⇒ 半成品会被 rename 成成品。这里按响应声明的总长兜底：
-        //   收到的不够 ⇒ 判失败、**保留 .part**，下次 Range 续传。
         if (result.ok && !result.truncated && result.expected_bytes > 0) {
             const std::size_t have = (resume ? existing : 0) + result.bytes;
             if (have < result.expected_bytes) {
@@ -348,8 +342,6 @@ HttpResult http_download(const std::string& url, const std::string& path, int ti
 
     HttpResult result;
     request(existing > 0, direct, result);
-    // ★ 2026-11-23（BETA.256）：代理路径完全没拿到响应（status==0 且 0 字节）⇒ 丢掉
-    //   半文件，直连再试一次。只认这一种：4xx/5xx 是服务端明确答复，换路由重打没意义。
     if (!result.ok && !direct && result.status == 0 && result.bytes == 0) {
         std::filesystem::remove(part, ec);
         existing = 0;
@@ -462,7 +454,6 @@ HttpResult http_download_range(const std::string& url, const std::string& path,
     result.error = "当前构建没有 WinHTTP";
 #endif
     file.close();
-    // ★ 2026-11-23（BETA.256）：代理路径 0 响应 0 字节 ⇒ 清分片，直连重取这一段。
     if (!result.ok && !direct && result.status == 0 && result.bytes == 0) {
         std::filesystem::remove(path, ec);
         return http_download_range(url, path, start, end, timeout_sec, progress, true,

@@ -3,7 +3,7 @@
 #include "xrkit/core/path.h"
 #include "xrkit/engine/text/encoding.h"
 
-#include "bitmap_gray.h"   // ★ P17-3：MONO/GRAY → 8bpp 的**唯一一份**读法（与 render.cpp 共用）
+#include "bitmap_gray.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -17,7 +17,6 @@
 namespace xrkit::engine::font {
 namespace {
 
-// 探针样本：1.x 的 FIT_SAMPLE（定标样本）+ 标点 + Latin + 西里尔
 constexpr const char* kSample =
     "永你好汉化测试这说们书见风阳光束类型，。！"
     "（）【】“”…—№|、；：？/"
@@ -43,7 +42,6 @@ bool dump_glyphs(const std::string& font_path, int pixel_size,
         ~LibGuard() { FT_Done_FreeType(l); }
     } lib_guard{lib};
 
-    // ★ 2026-11-20（H2b）：同 `glyph_mask_info` —— 按 UTF-8 路径读进内存，避免 ACP 窄化。
     std::string font_bytes;
     {
         std::ifstream in(core::path_from_utf8(font_path), std::ios::binary);
@@ -91,9 +89,6 @@ bool dump_glyphs(const std::string& font_path, int pixel_size,
         int32_t pitch = 0;
         std::vector<uint8_t> tight;
         if (index != 0 && FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) == 0) {
-            // ★ 2026-09-27：带**内嵌位图 strike** 的字体（simsun 在 11~16px 等）加载出来就是位图，
-            //   此时 FT_Render_Glyph 不适用（它只对轮廓有效）。Pillow 走的正是这条位图路径
-            //   （实测 simsun@12 它给 12x12 = strike 高度，而我们强推轮廓只有 12x11）⇒ 必须**照它读**。
             if (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
                 FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL);
             }
@@ -105,9 +100,6 @@ bool dump_glyphs(const std::string& font_path, int pixel_size,
             width = static_cast<int32_t>(bm.width);
             pitch = static_cast<int32_t>(bm.pitch);
             if (bm.buffer != nullptr) {
-                // ★★ P17-3：读法只有一份 —— `bitmap_gray.h`（GRAY 原样、MONO 按 MSB 最左
-                //   展开；渲染那条路与四态判定那条路共用它，别再各写各的）。
-                //   这一份原本就是对的，缺陷的本质正是"三份拷贝只修了一份"。
                 bitmap_to_gray_tight(bm, width, height, tight);
             }
         }
@@ -136,8 +128,6 @@ bool dump_glyphs(const std::string& font_path, int pixel_size,
 bool glyph_mask_infos(const std::string& font_path, int pixel_size,
                       const std::vector<uint32_t>& cps, std::vector<GlyphMaskInfo>& out) {
     out.assign(cps.size(), GlyphMaskInfo{});
-    // ★ 2026-11-20（H2b）：路径不能 `.string()` 窄化（Windows 按 CP_ACP，中文/日文路径会
-    //   变成 `??` 而打不开）。改成按 UTF-8 路径整读进内存，交给 FreeType 的内存构造。
     std::string font_bytes;
     {
         std::ifstream in(core::path_from_utf8(font_path), std::ios::binary);

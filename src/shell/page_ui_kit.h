@@ -1,10 +1,4 @@
 #pragma once
-// xrkit::shell::ui —— 新页面骨架的共用件。
-//
-// 硬规则（2026-11-11 UI 重写）：
-//   · 容器默认不画底；需要底的地方只有 SurfacePanel / ResultPane；
-//   · 一个 ResultPane 只有一个 stretch 目标（content）；
-//   · 工具行/页脚按 0 stretch 固定，不参与剩余高度分配。
 
 #include <QWidget>
 

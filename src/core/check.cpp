@@ -36,7 +36,6 @@ int run_registry(const CheckRegistry& reg, bool verbose) {
             ctx.failures.push_back(ctx.current + ": 抛出未知异常");
         }
         if (verbose) {
-            // 纯 ASCII，供别的进程解析（1.x：中文行在别的进程里是乱码）
             std::cout << (ctx.failed == failed_before ? "  PASS " : "  FAIL ") << item.first
                       << "\n";
         }

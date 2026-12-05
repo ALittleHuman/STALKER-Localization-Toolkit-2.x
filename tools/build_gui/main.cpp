@@ -1,11 +1,3 @@
-// xrkit 构建 GUI（用户 2026-09-27 口径 v2）
-//
-// 只做三件事：**选**版本/标记、看**下一个序号**与**完整版本号**、按「开始构建」。
-// 构建**不在这里实现** —— 一律由 CLI 动作负责（`--version-store` 只管版本文件、
-// `--build-package` 管真编译+打包），这样命令行与 GUI 的结果**必然一致**（用户原话：
-// "构建的具体实现代码不要单独一份，直接引用 CLI 的就行……这样也不会出现两者结果有差别的情况"）。
-//
-// 版本文件读写在 `xrkit::core::build_version`（Qt-free 的 core 层）—— 与 CLI 共用同一份实现。
 
 #include <QComboBox>
 #include <QCoreApplication>
@@ -67,7 +59,6 @@ public:
     BuildWindow(bool read_only = false) {
         read_only_ = read_only;
         setWindowTitle(QStringLiteral("xrkit 构建（2.0.0）"));
-        // 图标与 1.x 同款（app_icon.ico，随 exe 一起放；找不到就跳过，不阻塞）
         {
             const QStringList icon_candidates{
                 QCoreApplication::applicationDirPath() + "/app_icon.ico",
@@ -83,9 +74,6 @@ public:
             }
         }
         auto* root_layout = new QVBoxLayout(this);
-        // ★ 用户 2026-09-28："没有可拖拽分隔条" + "上面太挤下面太空" ⇒ 顶部（表单/按钮/状态）
-        //   与底部（构建史/日志）之间放一个**竖向 QSplitter**：默认给下面多一点，
-        //   但**用户可以自己拖**（1.x 构建器就是 SplitPane）。
         auto* splitter = new QSplitter(Qt::Vertical, this);
         splitter_ = splitter;
         auto* top_panel = new QWidget(splitter);
@@ -100,7 +88,6 @@ public:
         splitter->setStretchFactor(0, 0);
         splitter->setStretchFactor(1, 1);
 
-        // ★ 界面重构：顶部加**页标题 + 说明句**，与主程序六页同一套视觉语言
         {
             auto* head = new QLabel(QStringLiteral("构建"), this);
             head->setObjectName(QStringLiteral("gui_header"));
@@ -121,11 +108,6 @@ public:
 
         auto* box = new QGroupBox(QStringLiteral("版本与标记（唯一事实来源：version.json）"), this);
         form_box_ = box;
-        // ★ 2026-09-27：**五行竖排 → 三行两列**。原因不是"好看"，是判据：
-        //   用户要求"控件太小 ⇒ 整体调大一档"之后（全局 min-height 28px + 内边距），
-        //   五行竖排的表单区实测 **249px**，撞破了本窗口自己的排版口径「表单区 ≤ 200px」
-        //   （`--layout-report` 会判红，而"放松阈值"是明确不许做的事）。
-        //   五个字段一个不少，只是把"短字段"并排：版本号|标记、序号|完整版本号，构建史独占一行。
         auto* grid = new QGridLayout(box);
         form_grid_ = grid;
         grid->setContentsMargins(xrkit::core::px(8), xrkit::core::px(6), xrkit::core::px(8),
@@ -157,7 +139,6 @@ public:
 
         auto* row = new QHBoxLayout();
         button_build_ = new QPushButton(QStringLiteral("开始构建"), this);
-        // ★ 界面重构口径：**强调色只用于「当前/主操作/进行中」** ⇒ 只有它能是 accent 实心
         button_build_->setObjectName(QStringLiteral("primary"));
         button_dist_ = new QPushButton(QStringLiteral("打开 dist"), this);
         button_reload_ = new QPushButton(QStringLiteral("重新读取"), this);
@@ -178,9 +159,6 @@ public:
         status_row->addWidget(progress_, 1);
         top_layout->addLayout(status_row);
 
-        // 构建史：树里的每条记录一行；双击在资源管理器里打开产物
-        // ★ 界面重构（与主程序日志面板同语言）：给列表加一个小节标题，别让裸列表孤零零一片。
-        //   直接复用主程序已有的次要色选择器 page_subtitle ⇒ 零 QSS 改动、观感一致。
         auto* hist_label = new QLabel(QStringLiteral("构建史（双击一行在资源管理器里打开产物）"), this);
         hist_label->setObjectName(QStringLiteral("page_subtitle"));
         hist_label->setProperty("gui_role", QStringLiteral("gui_history_label"));
@@ -232,10 +210,6 @@ public:
     // 自检用：界面显示的序号 + 版本库路径（判据：序号口径只有一处，必须与 CLI 一致）
     QString index_text() const { return edit_index_ != nullptr ? edit_index_->text() : QString(); }
     QString store_path_text() const { return QString::fromStdString(store_path_); }
-    // ★ 用户 2026-09-28 指出的四点，四条访问器（`--layout-report` 全用它们判红）：
-    //   ① 序号不许为 0 或缺 ② 版本下拉显示的必须就是 version.json 的当前版本
-    //   ③ "＋ 新建版本…"这一项不许乱码（它是 UTF-8 中文，曾被 fromLatin1 解成乱码）
-    //   ④ 标签与右侧控件不许重叠（"上面的字和框也有重叠"）
     bool index_shown() const {
         return edit_index_ != nullptr && !edit_index_->text().isEmpty() &&
                edit_index_->text().toInt() >= 1;
@@ -336,12 +310,6 @@ private:
             const int i = combo_prerelease_->findText(keep_pre);
             if (i >= 0) combo_prerelease_->setCurrentIndex(i);
         } else {
-            // ★★ 2026-10-23（同一处一致性缺陷的另一半）：**默认标记必须等于 current**。
-            //   修前这里什么都不选 ⇒ 落到列表第一项（字母序 = ALPHA），而 `current` 可能是 BETA
-            //   ⇒ 界面按 ALPHA 算 next（258），CLI 按 current（BETA）算 next（259），
-            //   `--layout-report` 的「序号口径唯一」那条判据**必然红**；
-            //   而修前它之所以"绿"，是因为构造期顺手把 current 改成了 ALPHA —— 用**写盘**掩盖了不一致。
-            //   现在（诊断模式不写盘）必须把默认值选对。
             const int i = combo_prerelease_->findText(
                 QString::fromStdString(store_.current_prerelease));
             if (i >= 0) combo_prerelease_->setCurrentIndex(i);
@@ -397,10 +365,6 @@ private:
                                  current_prerelease().toStdString());
     }
 
-    // ★ 用户 spec（2026-09-24）：「"保存版本号与标记"不要加按钮，直接自动保存」+
-    //   「序号栏要显示"本轮构建标记的实际序号"」；而**版本口径只有一处**（version.json，
-    //   实现只有 CLI 一份）⇒ 这里调 `--version-store <store> set <版本> <标记>` 做自动保存，
-    //   再把它打出来的 `next=` 读回来显示，**界面不再自己算一遍**（也就不会"两者结果有差别"）。
     int sync_store_and_read_next(const QString& version, const QString& prerelease, bool* ok) {
         if (ok != nullptr) *ok = false;
         const QString cli = cli_path();
@@ -428,15 +392,10 @@ private:
 
     // 版本号 / 标记任一变化 ⇒ **自动保存** + 序号与完整版本号同步刷新
     void refresh_derived() {
-        // ★ 用户 2026-09-28："序号是不能为0的" —— 序号是**本轮要构建的序号**，从 1 起算；
-        //   界面上**绝不出现 0 或空白**（原来直接 setText("") ⇒ 截图里那个空框 + "ALPHA.0"）。
         int next = 0;
         bool synced = false;
         if (!current_version().isEmpty() && !current_prerelease().isEmpty()) {
             if (read_only_) {
-                // 2026-10-23: diagnostic mode computes only, never writes.
-                // next_index() reads tree only (same value the CLI reports after `set`),
-                // so the display is unchanged while version.json stays untouched.
                 next = next_index();
                 synced = next > 0;
             } else {
@@ -491,8 +450,6 @@ private:
 
         process_ = new QProcess(this);
 #ifdef _WIN32
-    // ★ 用户 2026-09-27：「不要打开cmd」—— 子进程是控制台程序（ffmpeg / CLI），
-    //   Qt 默认会**新建一个控制台窗口**；这里加 CREATE_NO_WINDOW 让它无窗口运行。
     process_->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
         args->flags |= CREATE_NO_WINDOW;
     });
@@ -514,8 +471,6 @@ private:
                     button_build_->setEnabled(true);
                     reload();  // 成功 ⇒ 构建史 +1；失败 ⇒ 版本已回退，界面同步回真值
                 });
-        // ★ 2026-11-10（用户实测：包内 CLI 落后一版）：GUI 也必须走 release.ps1。
-        //   直接 `--build-package` 会撞上"CLI 自身版本 ≠ 目标版本"的守卫（且会把旧 CLI 打进包）。
         const QString release_script =
             QFileInfo(cli).dir().filePath(QStringLiteral("../../../../scripts/release.ps1"));
         if (!QFileInfo::exists(release_script)) {
@@ -557,10 +512,6 @@ private:
     QString new_version_;
     std::string store_path_;
     xrkit::core::VersionStore store_;
-    // 2026-10-23: diagnostic mode (--layout-report) must never write to disk.
-    //   Before: the ctor called sync_store_and_read_next() -> `xrkit_cli --version-store set`,
-    //   rewriting version.json's current (measured: BETA/1 reset to ALPHA/258).
-    //   That is the P17-133 culprit "shell-smoke changed version.json" (it runs --layout-report).
     bool read_only_ = false;
 };
 
@@ -568,17 +519,11 @@ private:
 #include <QGuiApplication>
 
 int main(int argc, char** argv) {
-    // ★ 高 DPI 策略（屏幕自适应口径，2026-09-27）：让 Qt **保留分数缩放**。
-    //   Qt6 默认 `Round` 会把 125%/133% 这类缩放先取整一次，而我们的 `snap_ui_scale()`
-    //   还会再吸附一档 ⇒ 两处都在取整、结果不可预期。**必须在构造 QApplication 之前**设。
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
-    // ★ `--layout-report`：**排版判据**（不看截图）。离屏构建窗口 → 量各区高度 → 按口径给结论：
-    //   表单区 ≤ 200px、构建史 ≥ 110px、日志区 ≤ 窗口高 50%。退出码 0/1 供门禁使用。
     if (argc > 1 && std::string(argv[1]) == "--layout-report") {
         xrkit::shell::apply_theme(app, xrkit::core::ThemeMode::Dark);
-        // 2026-10-23: criterion mode => read-only (must not touch version.json).
         BuildWindow window(/*read_only=*/true);
         window.resize(xrkit::core::px(900), xrkit::core::px(700));
         window.show();
@@ -595,14 +540,12 @@ int main(int argc, char** argv) {
         const int sub_h = window.subtitle_height();
         const bool has_primary = window.has_primary_button();
         std::printf("LAYOUT subtitle=%d primary=%d\n", sub_h, has_primary ? 1 : 0);
-        // ★ 2026-09-28 新增（用户截图指出的四处，都能判红）：
         const bool index_ok = window.index_shown();
         const bool version_ok = window.version_text_ok();
         const bool new_item_ok = window.new_version_item_ok();
         const int overlaps = window.form_grid_overlaps();
         const bool splitter_ok = window.splitter() != nullptr && window.splitter()->count() == 2 &&
                                  window.splitter()->handleWidth() > 0;
-        // ★ 序号口径只有一处：界面显示的必须 == CLI（version.json）算出的 next=（只读查，不写盘）
         bool index_matches_cli = false;
         int cli_next = -1;
         {
@@ -643,9 +586,6 @@ int main(int argc, char** argv) {
                         sub_h > 0 && has_primary && index_ok && version_ok && new_item_ok &&
                         overlaps == 0 && splitter_ok && index_matches_cli;
 
-        // ★ 屏幕自适应判据（用户："2.5K屏…做一个自适应，所有屏幕都能正常用"）——
-        //   与上面"实际窗口几何"分开：这里会**临时改全局 ui_scale**，量完必须还原，
-        //   免得影响上面那组结论（顺序敏感：先量窗口，再做缩放检查）。
         bool scale_ok = true;
         {
             const double ambient = xrkit::core::ui_scale();
@@ -676,7 +616,6 @@ int main(int argc, char** argv) {
                             min_win.height());
             }
         }
-        // ★ 规则判据（口径更正后）：dpr>1 时**不叠加**（防双重缩放）；dpr≈1 时按物理 DPI 放大
         {
             const struct {
                 double dpr;
@@ -705,8 +644,6 @@ int main(int argc, char** argv) {
     }
     // 与主程序同一套主题（用户口径"小组件用通用的"；也是"两个软件观感一致"的前提）
     xrkit::shell::apply_theme(app, xrkit::core::ThemeMode::Dark);
-    // ★ 与主程序同一套自适应：按屏幕逻辑 DPI 设 ui_scale（--layout-report 走的是另一条
-    //   分支、保持确定性，不受这里影响）
     xrkit::shell::apply_screen_ui_scale();
     BuildWindow window;
     xrkit::shell::apply_dark_titlebar(&window, xrkit::core::ThemeMode::Dark);

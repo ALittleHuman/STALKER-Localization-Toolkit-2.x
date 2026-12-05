@@ -11,7 +11,6 @@
 namespace xrkit::shell {
 
 VirtualList::VirtualList(QWidget* parent) : QWidget(parent) {
-    // ★ P13-2b：要收键盘（回车激活）⇒ 必须能拿焦点
     setFocusPolicy(Qt::StrongFocus);
     setObjectName(QStringLiteral("virtual_list"));
 }
@@ -28,10 +27,6 @@ void VirtualList::set_row_count(int total) {
     refresh();
 }
 
-// ★★ 2026-10-05（#6）：把"我多高"**说出来**（Qt 动态属性），外层 `PageBase::sync_inner_scroll()`
-//   读它当 `min_body_height`。为什么不直接让外层 `qobject_cast<VirtualList*>`：
-//   那样基类就得认识这个具体类（基类只该认识"内容件"这个角色）；也不用 signals/slots ——
-//   本页在改行数的地方**显式**调一次同步（改的行数点很少，显式更清楚）。
 void VirtualList::publish_content_height() {
     setProperty("xrkit_content_height", content_height());
 }
@@ -61,8 +56,6 @@ QString VirtualList::row_text(int row) const {
 }
 
 namespace {
-// ★ P16-3a：选中集合**按升序就地插入**（集合很小——用户点几下；也免得为一个 std::sort
-//   再拉 <algorithm> 进来）。重复的不再插第二个。
 void add_sorted(QVector<int>& rows, int row) {
     int pos = 0;
     while (pos < rows.size() && rows.at(pos) < row) ++pos;
@@ -83,7 +76,6 @@ void VirtualList::set_selected_row(int row) {
 void VirtualList::set_multi_selection(bool on) {
     multi_ = on;
     if (!on) {
-        // ★ 退回**纯单选**：只留锚点/当前行（旧语义），别把"选中一堆"偷偷留着
         selection_.clear();
         if (selected_ >= 0 && selected_ < total_) selection_.append(selected_);
     }
@@ -135,7 +127,6 @@ void VirtualList::extend_to_row(int row) {
     refresh();
 }
 
-// ★★ P16-3a：鼠标左键（多选语义）—— 行号＝**滚动偏移 + 视口内偏移 / 行高**（与双击那条同一算法）
 void VirtualList::mousePressEvent(QMouseEvent* event) {
     if (event == nullptr || row_height_ <= 0 || total_ <= 0) {
         QWidget::mousePressEvent(event);
@@ -157,13 +148,9 @@ void VirtualList::mousePressEvent(QMouseEvent* event) {
 }
 
 
-// ── ★★ P13-2b：激活（双击 / 回车）──────────────────────────────────────────────
 void VirtualList::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event == nullptr) return;
     if (row_height_ > 0 && total_ > 0 && on_activate_ != nullptr) {
-        // ★ 行号 = **滚动偏移 + 视口内偏移 / 行高**（带偏移；滚动之后才对得上）
-        // ★ `top_` 是**像素**偏移（见 `visible_range(top, view_h, row_h, total)`
-        //   里的 `first = top // h`）⇒ 先加再除，别把像素当行号。
         const int row = (top_ + static_cast<int>(event->position().y())) / row_height_;
         const int clamped = row < 0 ? 0 : (row >= total_ ? total_ - 1 : row);
         ++activations_;
@@ -211,7 +198,6 @@ void VirtualList::refresh() {
         label->setText(provider_ ? provider_(row) : QString::number(row));
         if (provider_) ++provider_calls_;   // 只为视口内的行取文本（10.3 同族）
         label->setGeometry(0, row * row_height_ - top_, width(), row_height_);
-        // ★ P16-3a：**选中集合**里就算选中（多选时可见范围内所有选中行都上"选中"样式）
         const char* role = selection_.contains(row) ? "selected" : "surface";
         const char* hex = xrkit::core::theme_color_current(role);
         label->setStyleSheet(

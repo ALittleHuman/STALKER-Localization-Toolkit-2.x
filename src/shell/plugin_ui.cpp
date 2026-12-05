@@ -37,12 +37,8 @@ QString from_utf8(const char* text) {
     return text == nullptr ? QString() : QString::fromUtf8(text);
 }
 
-// 12.2：九种"造控件"的 Qt 实现。参数名与 1.x `TkUiFactory` 一致（就是第三方契约）。
 stk_widget* ui_label(stk_host*, stk_widget* parent, const char* text, const char* style) {
     auto* widget = new QLabel(from_utf8(text), unwrap(parent));
-    // ★★ 2026-10-10（P17-51，接口契约批「标签换行」）：**插件标签必须能换行**。
-    //   修前没有 `setWordWrap` ⇒ 长文案被**截断成一行**（1.x 的 `TkUiFactory.label` 是按宽度折行的），
-    //   插件页里稍长的一句说明就看不全。`hub.cpp:58` 的提示标签早就这么做了，这里补齐同款。
     widget->setWordWrap(true);
     if (style != nullptr && *style != '\0') widget->setProperty("xrkit_style", from_utf8(style));
     return wrap(widget);
@@ -61,7 +57,6 @@ stk_widget* ui_button(stk_host*, stk_widget* parent, const char* text, stk_click
 }
 
 stk_widget* ui_row(stk_host*, stk_widget* parent, const char* side, const char*, int, int, int) {
-    // 行容器：1.x 的 row() 是个 frame；Qt 侧给一个带水平布局的裸 QWidget
     auto* widget = new QWidget(unwrap(parent));
     new QHBoxLayout(widget);
     widget->setProperty("xrkit_side", from_utf8(side));
@@ -120,7 +115,6 @@ stk_widget* ui_drop_box(stk_host*, stk_widget* parent, stk_file_fn on_file, void
     if (width > 0) widget->setMaximumWidth(core::px(width));
     widget->setProperty("xrkit_drop_target", true);
     if (on_file != nullptr) {
-        // F-155：原来只写属性，没有安装任何 drop filter ⇒ 拖入永远不触发。
         auto* filter = new FileDropFilter(
             [on_file, user](const QStringList& paths) {
                 if (paths.isEmpty()) return;
@@ -227,7 +221,6 @@ const stk_ui kQtUi = {
 
 const stk_ui* qt_plugin_ui() { return &kQtUi; }
 
-// ★★ 插件改装 P3：控件文本的**唯一实现**（C ABI 侧没有取文本这一路，Python 门面要它）。
 std::string qt_plugin_widget_text(stk_widget* widget) {
     QWidget* target = unwrap(widget);
     if (target == nullptr) return std::string();
@@ -244,10 +237,6 @@ std::string qt_plugin_widget_text(stk_widget* widget) {
 
 namespace xrkit::shell {
 
-// ══ ★ 2026-10-22（用户口径）：page_trace 的**外壳侧 ring**（文件作用域）════════════════
-//   要点：① 只做"过滤 + 追加"，**零文件 I/O**；② `flush_shell_page_trace()` 一次性落盘，
-//   并且**由 xrkit_app 自己在退出前调用**（Python 判据是父进程，拿不到子进程内存）；
-//   ③ 每轮第一次 append 时**截断**文件，避免跨轮混在一起。
 namespace {
 struct ShellPageTraceRing {
     QMutex mutex;
@@ -273,10 +262,6 @@ QString shell_trace_filter() {
 void append_shell_page_trace(const std::string& page, const std::string& kind,
                              const std::string& detail) {
     if (!shell_trace_enabled()) return;
-    // ★ 2026-10-22（用户口径）：**不要盲用 `current_page_id()`** —— `scope_dtor` 之后
-    //   page context 可能已经被还原（拿到空串）。这里用 thread-local 的"最后一个非空页"兜底，
-    //   调用点若能直接给 page（推荐）就以它为准。
-    // ★ 只记用户点名的五类（`place` 太密，默认不记）。
     static const bool trace_place = [] {
         const char* v = std::getenv("XRKIT_PAGE_TRACE_PLACE");
         return v != nullptr && v[0] == '1';
@@ -327,7 +312,7 @@ void flush_shell_page_trace() {
         first = !shell_trace_ring().truncated;
         shell_trace_ring().truncated = true;
     }
-    if (copy.isEmpty() && dropped == 0) return;   // ★ 幂等：第二次 flush 无内容 ⇒ 不碰文件
+    if (copy.isEmpty() && dropped == 0) return;
     QFile out(QDir::temp().filePath(QStringLiteral("page_trace_shell.txt")));
     const auto mode = first ? (QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)
                             : (QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);

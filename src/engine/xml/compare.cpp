@@ -37,12 +37,8 @@ bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
 }
 
-// 1.x `re.sub(r"^\s*\ufeff?\s*<\?xml[^>]*\?>\s*", "", text, count=1, flags=re.I|re.S)` 的等价：
-// **只在开头**匹配（`^`），允许前面有空白与 BOM，声明以 `?>` 结束，后面可以有空白。
-// 不匹配就原样返回。
 std::string strip_leading_declaration(const std::string& text) {
     size_t i = 0;
-    // \ufeff 在 UTF-8 里是 EF BB BF
     if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) i = 3;
     while (i < text.size() && is_space(text[i])) ++i;
     if (text.size() >= 3 && text.compare(i, 3, "\xEF\xBB\xBF") == 0) {
@@ -57,8 +53,6 @@ std::string strip_leading_declaration(const std::string& text) {
     return text.substr(after);
 }
 
-// 1.x `ID_PATTERN = \bid\s*=\s*["']([^"']+)["']`（re.I）：**要求 id 前面不是词字符**
-//（`\b`），等号两侧允许空白，值用单/双引号包起来且至少一个字符。
 void collect_ids(const std::string& text, std::map<std::string, uint64_t>& out) {
     const auto word_char = [](char c) {
         return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
@@ -105,10 +99,6 @@ std::string lowered(std::string text) {
     return text;
 }
 
-// ── 1.x `_fix_entities` 的三个正则 ───────────────────────────────────
-// `&(?!amp;|lt;|gt;|quot;|apos;|#x?[0-9a-fA-F]+;)` → `&amp;`
-// `<(?![/!?a-zA-Z])` → `&lt;`
-// `<!--(-+)` → `<!--`
 bool starts_valid_entity(const std::string& text, size_t pos) {
     // text[pos] == '&'
     static const char* kNames[] = {"amp;", "lt;", "gt;", "quot;", "apos;"};
@@ -160,7 +150,6 @@ std::string fix_entities(const std::string& text) {
     return out;
 }
 
-// ── 实体解码（ElementTree 会解），未知实体按 1.x 修完后的样子当字面量 ──
 std::string decode_entities(const std::string& text) {
     std::string out;
     out.reserve(text.size());
@@ -243,11 +232,6 @@ bool scan_elements(const std::string& text, XmlElementNode& root, std::string& e
                 error = "注释没有结束";
                 return false;
             }
-            // ★ 2026-11-10（用户实测）：游戏 XML 的注释里大量出现
-            //   `<!-- ---------------------------- -->`。严格 XML 规定注释体不许含 `--`，
-            //   但 STALKER 的成品文件就这么写；按 XML 标准整份判"不可信"会把 216 条内容
-            //   静默丢成 0（23/81 个文件中招，且 `--xml-compare-dirs` 还报 consistent）。
-            //   注释内容**不参与**文本/ID 比较 ⇒ 这里按"跳过注释"容错，不再因 `--` 判失败。
             i = end + 3;
             continue;
         }
@@ -384,10 +368,6 @@ void collect_by_id(const XmlElementNode& node, std::map<std::string, std::string
                 }
             }
             if (text_child != nullptr && !text_child->text.empty()) {
-                // ★ 判据照 1.x 的**原始文本**（truthy）而不是 strip 之后的值：
-                //   `elif text_elem.text:` 只要求非空，存进去的才是 `.strip()`。
-                //   实测差别很大：`<specific_character id=...>` 的直接文本是 "\n\t\t"
-                //   （truthy ⇒ 1.x 会记一条 id → ""），用 strip 判空就会整片漏掉。
                 out[child.id] = strip_ascii(text_child->text);
             } else if (!child.text.empty()) {
                 out[child.id] = strip_ascii(child.text);
@@ -397,22 +377,6 @@ void collect_by_id(const XmlElementNode& node, std::map<std::string, std::string
     }
 }
 
-// `_first_diff_info` + `_char_desc`（首个差异位置的字符描述）
-// ★★ P17-101（审计 `02 F-08`）：**按字符（码位）比，不许按字节比**。
-//   事实（修前）：这里逐**字节** `a[i] != b[i]`，然后 `ca = a.substr(i, 1)` —— 一次只取**一个字节**。
-//   后果（编码一旦不是 ASCII 就必然踩到）：
-//     · `"一致"` 与 `"一改"` 的首个差异在**第二个**码位（U+81F4 vs U+6539），
-//       而两条 UTF-8 序列的**头字节 0xE8 与 0xE6 不同** ⇒ 位置报对了；
-//     · 但 `"一致"` 与 `"一致x"` 之外的常见情形 —— 例如 `"ab"` vs `"aé"`（é = C3 A9）：
-//       首个不同字节是 `b`(0x62) vs `0xC3` ⇒ 还能解释；
-//     · 真正致命的是**两个码位共享头字节**：`"一"`(E4 B8 80) vs `"二"`(E4 BA 8C)
-//       ⇒ 首个不同字节是各自**第 2 个字节**（0xB8 vs 0xBA）⇒ 只取这**一个字节**去 `char_desc`
-//       ⇒ UTF-8 解不开 ⇒ 报成 `U+?`（**用户看到的是一句废话**）；
-//     · 而 `pos` 是**字节**偏移却当成"位置"报给用户，与"第几个字符"也对不上。
-//   改法：**同时**用 `text::utf8_next` 走两条串（每个片段都是一个完整码位），
-//     逐码位比；不同时 `pos` ＝ **码位下标**，`ca`/`cb` ＝ **完整的那一个字符**（不是半截字节）。
-//     ★ 非法 UTF-8 的兜底仍是"取 1 个字节"（`utf8_next` 返回 false 时 pos 至少 +1）——
-//       坏数据依旧能报出来，而不是死循环。
 bool first_diff_info(const std::string& a, const std::string& b, size_t& pos, std::string& ca,
                      std::string& cb) {
     const uint8_t* pa = reinterpret_cast<const uint8_t*>(a.data());
@@ -429,12 +393,11 @@ bool first_diff_info(const std::string& a, const std::string& b, size_t& pos, st
         uint32_t cpb = 0;
         const bool oka = text::utf8_next(pa, a.size(), ja, cpa);
         const bool okb = text::utf8_next(pb, b.size(), jb, cpb);
-        // 一个片段比对（非法 UTF-8 时 utf8_next 已经把 pos 推到下一个字节）
         const size_t na_len = ja - ia;
         const size_t nb_len = jb - ib;
         if (na_len != nb_len || a.compare(ia, na_len, b, ib, nb_len) != 0) {
-            pos = index;                       // ★ 码位下标（不是字节偏移）
-            ca = a.substr(ia, na_len);         // ★ 完整字符
+            pos = index;
+            ca = a.substr(ia, na_len);
             cb = b.substr(ib, nb_len);
             return true;
         }
@@ -469,7 +432,6 @@ bool first_diff_info(const std::string& a, const std::string& b, size_t& pos, st
 std::string char_desc(const std::string& ch) {
     if (ch == "\xEF\xBF\xBD") return "� U+FFFD(坏字符/替换符)";
     std::string out = "'" + ch + "' U+";
-    // 码位（按 UTF-8 解，失败就按字节）
     const uint8_t* data = reinterpret_cast<const uint8_t*>(ch.data());
     size_t pos = 0;
     uint32_t cp = 0;
@@ -520,8 +482,6 @@ XmlSideStats parse_stats_text(const std::string& text, const std::string& encodi
     stats.encoding = encoding;
     stats.lines = split_lines(text);
     collect_ids(strip_leading_declaration(text), stats.id_counts);
-    // ★ 2026-11-10（用户：并入行数/ID 模式，不单独做入口）：结构只取
-    //   “声明有没有 / 顶层元素个数 / 唯一根名”，不要求符合标准 XML。
     stats.decl_present = strip_leading_declaration(text).size() != text.size();
     XmlElementNode root;
     std::string structure_error;
@@ -546,8 +506,6 @@ const std::vector<XmlModeSpec>& builtin_modes() {
                               {"ids_a", "ID 数 A", 90},
                               {"ids_b", "ID 数 B", 90},
                               {"detail", "差异详情", 400}};
-        // ★★ 2026-10-26 用户：「文件仅一侧存在的，也放到筛选的『仅不一致』里面」
-        //   ⇒ 「仅不一致」不再只收 diff 行，也收 only_a/only_b（一侧有的本来就不一致）。
         stats_mode.filters = {{"全部", {"same", "diff", "only_a", "only_b"}, {}},
                               {"仅不一致", {"diff", "only_a", "only_b"}, {}},
                               {"仅一侧存在", {"only_a", "only_b"}, {}}};
@@ -563,8 +521,6 @@ const std::vector<XmlModeSpec>& builtin_modes() {
                              {"ids_a", "ID 数 A", 90},
                              {"ids_b", "ID 数 B", 90},
                              {"detail", "差异详情", 400}};
-        // ★★ 2026-10-26 同上：`仅不一致` 收 diff + only_a/only_b；**去掉 differ_types {"only"}**
-        //   （那个子类型对"整个文件只在一侧"的行永远为空 ⇒ 加了就等于把这类行筛掉）。
         text_mode.filters = {{"全部", {"same", "diff", "only_a", "only_b"}, {}},
                              {"仅不一致", {"diff", "only_a", "only_b"}, {}},
                              {"仅文本不同", {"diff"}, {"text"}},
@@ -623,7 +579,6 @@ XmlCompareResult compare_stats(const std::string& rel, const std::string& text_a
               [](const std::array<std::string, 3>& x, const std::array<std::string, 3>& y) {
                   return x[0] < y[0];
               });
-    // ★ 2026-11-10：结构签名（声明/顶层元素名/数量）不同 ⇒ 即使行数/ID 全对也算不一致。
     const bool structure_same =
         a.structure_ok && b.structure_ok && a.decl_present == b.decl_present &&
         a.root_count == b.root_count && a.root_name == b.root_name;
@@ -742,8 +697,6 @@ XmlTextSide parse_text_by_id(const std::string& text, const std::string& encodin
     XmlElementNode root;
     std::string error;
     if (!scan_elements(fixed, root, error)) {
-        // 1.x 在这里 `log_summary("XML 解析失败（结果不可信）…", "warn")`：
-        // 解析失败**绝不能静默** —— 此时"两侧都没有 id"是假象。
         side.ok = false;
         side.trusted = false;
         side.warning = "XML 解析失败（结果不可信）：" + error;
@@ -883,7 +836,7 @@ std::string render_csv(const XmlCsvReport& report) {
         return out;
     };
     std::string out;
-    out += "\xEF\xBB\xBF";  // 10.5：先写 BOM（Excel 不认无 BOM 的 UTF-8）
+    out += "\xEF\xBB\xBF";
     const auto row = [&out, &field](const std::vector<std::string>& cells) {
         for (size_t i = 0; i < cells.size(); ++i) {
             if (i != 0) out += ",";
@@ -899,8 +852,6 @@ std::string render_csv(const XmlCsvReport& report) {
     row({"编码（auto=自动判定）: A=" + report.enc_a + " / B=" + report.enc_b});
     if (!report.encodings_used.empty()) row({"实际使用编码: " + report.encodings_used});
     row({"筛选条件: " + report.filter_label});
-    // ★ 2026-10-06（1.x `:1321` `f"一致: {cons} | 不一致: {incon} | 仅 {na}: {oa} | 仅 {nb}: {ob}"`）：
-    //   统计行用**文件夹名**；调用方没给名字（CLI 探针）才退回 "A"/"B"。
     const std::string na = report.name_a.empty() ? "A" : report.name_a;
     const std::string nb = report.name_b.empty() ? "B" : report.name_b;
     row({"一致: " + std::to_string(report.consistent) +
@@ -916,14 +867,11 @@ std::string render_csv(const XmlCsvReport& report) {
 bool write_csv_file(const std::string& path, const XmlCsvReport& report, std::string& error) {
     const std::string text = render_csv(report);
     const std::vector<uint8_t> bytes(text.begin(), text.end());
-    // 写盘**不做换行翻译**（1.x 用 `newline=""`）—— 原子写只按字节落盘，正好等价
     return core::write_file_atomic(path, bytes, /*atomic=*/true, error);
 }
 
 }  // namespace xrkit::engine::xml
 
-// ── ★★ 2026-10-06（审计第 4 组）：模块**在编**探针（见 `probe_decls.h`）────────
-// 本模块被摘掉 ⇒ 链接失败，而不是 `status_line()` 里少报一个数字。
 extern "C" const char* xrkit_engine_probe_xml_tag() { return "xrkit-engine-module-xml"; }
 
 namespace xrkit::engine {

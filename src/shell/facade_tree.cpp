@@ -34,8 +34,6 @@ FacadeTree::FacadeTree(QWidget* parent) : QTreeWidget(parent) {
         updating_ = true;
         const Qt::CheckState state = item->checkState(0);
         if (state == Qt::Checked || state == Qt::Unchecked) {
-            // ★ 这一条是"三态"的另一半：勾**父**要带着子孙一起走（自检第一版漏了它，
-            //   只做了向上重算 ⇒ 用户勾父时子仍不动，判据当场红）。
             std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* node) {
                 for (int i = 0; i < node->childCount(); ++i) {
                     QTreeWidgetItem* child = node->child(i);
@@ -56,8 +54,6 @@ FacadeTree::FacadeTree(QWidget* parent) : QTreeWidget(parent) {
             }
         }
     });
-    // ★★ P15-0：**点行身体** ⇒ 回调（fs 页那条 `itemClicked`）。
-    //   宿主**不**替他决定展开/折叠/切勾选 —— 只报 key，语义在插件侧。
     connect(this, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
         if (item == nullptr || on_click_ == nullptr) return;
         const std::string key = key_of(item);
@@ -73,10 +69,6 @@ FacadeTree::FacadeTree(QWidget* parent) : QTreeWidget(parent) {
 }
 
 void FacadeTree::set_columns(const std::vector<plug::UiFacade::TreeColumn>& columns) {
-    // ★★ 列策略**不在这里写**：门禁 D2④ 锁着"列策略只许在 `pair_tree.cpp` 里"——那一份是
-    //   fs 页两棵树与 XML 页结果表共用的、用户 2026-09-29 亲自要过的三条（每列可拖、末列
-    //   `setStretchLastSection` 吃剩余宽度、不许把某列设成 Stretch）。
-    //   本函数只把门面的列声明翻成 `PairTreeSpec`，装配交给那份唯一实现。
     PairTreeSpec spec;
     spec.min_height = core::px(120);
     for (const plug::UiFacade::TreeColumn& column : columns) {
@@ -93,12 +85,7 @@ QTreeWidgetItem* FacadeTree::add_node(QTreeWidgetItem* parent,
         item->setText(static_cast<int>(i), QString::fromStdString(node.cells[i]));
     }
     item->setData(0, Qt::UserRole, QString::fromStdString(node.key));
-    // ★ P13：这一行有没有行尾动作（fs 的「源节点才有」在门面里就是显式声明）
     item->setData(0, Qt::UserRole + 1, node.has_action ? 1 : 0);
-    // ★★ 2026-10-10（P17-57，接口契约批 `TreeNodeSpec{+tooltip,+matched}`）：
-    //   · `tooltip` ⇒ 逐列设悬停提示（空串不设，保持现状）；
-    //   · `matched` ⇒ **记进 item**（UserRole+2），让"怎么画加粗"由**呈现层**决定 ——
-    //     接口先把事实运到，UI 批再决定视觉（用户 2026-10-09 的"接口归地基、呈现归表层"）。
     if (!node.tooltip.empty()) {
         const QString tip = QString::fromStdString(node.tooltip);
         const int cols = std::max<int>(1, static_cast<int>(node.cells.size()));
@@ -106,7 +93,6 @@ QTreeWidgetItem* FacadeTree::add_node(QTreeWidgetItem* parent,
     }
     item->setData(0, Qt::UserRole + 2, node.matched ? 1 : 0);
     if (node.has_children) {
-        // ★ 只给"有箭头"的提示，**不塞占位子项**（塞了就会被算进行数/可见行，判据会跟着错）
         item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
     }
     if (node.checkable) {
@@ -124,7 +110,6 @@ void FacadeTree::set_root(const std::vector<plug::UiFacade::TreeNodeSpec>& nodes
     for (const plug::UiFacade::TreeNodeSpec& node : nodes) add_node(nullptr, node);
     // 声明里带勾选的 ⇒ 先把祖先态算平（不然"父是勾的、子没勾"这种声明会自相矛盾）
     updating_ = true;
-    // ★ 2026-10-31：先**向下**把"父勾子没勾"压平，再向上重算（顺序反了会得到自相矛盾的三态）
     for (QTreeWidgetItemIterator it(this); *it != nullptr; ++it) {
         QTreeWidgetItem* item = *it;
         if (item->checkState(0) != Qt::Checked) continue;
@@ -150,10 +135,7 @@ void FacadeTree::set_children(const std::string& parent_key,
     QTreeWidgetItem* parent = item_of(parent_key);
     if (parent == nullptr) return;
     updating_ = true;
-    // ★★ 2026-10-31：记住父的勾选态，新子项要**继承**（懒建场景下父✓子空是用户报的
-    //   "层级关系出问题"的主因）。
     const Qt::CheckState inherited = parent->checkState(0);
-    // ★ 只有"父✓"时子才被强迫✓；父未勾时保留子自己的声明（否则 1✓1✗ 的组会被压成全不勾）
     const bool inherit_children = (parent->flags() & Qt::ItemIsUserCheckable) != 0 &&
                                   inherited == Qt::Checked;
     // 重复填充同一行 ⇒ 先清掉旧的（插件在展开回调里可能被多次触发）
@@ -230,7 +212,6 @@ void FacadeTree::collect_by_state(QTreeWidgetItem* item, Qt::CheckState state,
 }
 
 std::vector<std::string> FacadeTree::selected_keys() const {
-    // ★ 按**树序**收集（`selectedItems()` 的顺序不作保证）；只取可见行之外的也照收
     std::vector<std::string> out;
     for (QTreeWidgetItemIterator it(const_cast<FacadeTree*>(this)); *it != nullptr; ++it) {
         if ((*it)->isSelected()) {
@@ -276,8 +257,6 @@ void FacadeTree::refresh_ancestors(QTreeWidgetItem* item) {
         int checked = 0;
         int partial = 0;
         int total = 0;
-        // ★★ 2026-10-31（用户：「勾选的谜之判定范围」）：只数**可勾选**的子项。
-        //   不可勾的子项默认是 Unchecked，旧实现把它算进 total ⇒ 父永远到不了 ✓。
         for (int i = 0; i < item->childCount(); ++i) {
             QTreeWidgetItem* child = item->child(i);
             if ((child->flags() & Qt::ItemIsUserCheckable) == 0) continue;
@@ -337,8 +316,6 @@ std::string FacadeTree::selected_key() const {
 
 void FacadeTree::apply_filter_to(QTreeWidgetItem* item, const QString& needle) {
     if (item == nullptr) return;
-    // ★★ P-767：原来那个"父可见"形参是**死参数**（传了不用），已删除；
-    //   显示语义由 `self_match || child_match || needle.isEmpty()` 决定。
     bool self_match = needle.isEmpty();
     if (!self_match) {
         for (int column = 0; column < columnCount(); ++column) {
@@ -348,7 +325,6 @@ void FacadeTree::apply_filter_to(QTreeWidgetItem* item, const QString& needle) {
             }
         }
     }
-    // ★★ P-768：空串（=不过滤）时不能再"先累加再清零"——直接在源头不计数
     if (self_match && !needle.isEmpty()) ++hits_;
     // 命中 ⇒ 显示；未命中但有命中的子孙 ⇒ 也得显示（不然找不到）
     bool child_match = false;
@@ -371,7 +347,6 @@ void FacadeTree::set_filter(const std::string& text) {
 }
 
 
-// ── ★★ P13：行尾动作（与 fs 页**共用**一份委托；口径见 `row_action_delegate.h`）────────
 void FacadeTree::set_on_action(std::function<void(const std::string&)> fn) {
     on_action_ = std::move(fn);
     install_action_delegate();

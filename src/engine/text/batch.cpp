@@ -61,7 +61,6 @@ int depth_of(const std::string& rel) {
     return depth;
 }
 
-// rel 的某一段是否等于 segment（1.x 的 `BACKUP_DIRNAME in relpath.split(os.sep)`）。
 bool has_segment(const std::string& rel, const std::string& segment) {
     if (segment.empty()) return false;
     size_t pos = 0;
@@ -83,7 +82,6 @@ std::vector<std::string> split_patterns(const std::string& text) {
         const size_t comma = text.find(',', pos);
         std::string item =
             text.substr(pos, (comma == std::string::npos ? text.size() : comma) - pos);
-        // strip（1.x `[p.strip() for p in ... if p.strip()]`）
         const size_t b = item.find_first_not_of(" \t\r\n");
         const size_t e = item.find_last_not_of(" \t\r\n");
         item = (b == std::string::npos) ? std::string() : item.substr(b, e - b + 1);
@@ -94,8 +92,7 @@ std::vector<std::string> split_patterns(const std::string& text) {
     return out;
 }
 
-// ★★ P17-95（审计 `02 F-12`）：路径拼接**一律用 `/`** —— 与 `font/package.cpp:45-49` 那份已改好的
-//   join 同口径（`/` 在 Windows 上同样合法，也不会把"分隔符"硬编成一种平台的写法）。
+// 路径拼接统一使用 /；反斜杠会被归一为 /。
 std::string join_path(const std::string& dir, const std::string& rel) {
     if (dir.empty()) return rel;
     std::string out = dir;
@@ -108,8 +105,6 @@ std::string join_path(const std::string& dir, const std::string& rel) {
     return out + tail;
 }
 
-// `fnmatch` 的通配符匹配（`*` / `?` / `[seq]`），**大小写不敏感**（Windows 下
-// `fnmatch.fnmatch` 走 `os.path.normcase`，1.x 的实际行为就是如此）。
 bool fnmatch_ci(const std::string& pat, size_t pi, const std::string& text, size_t ti) {
     while (pi < pat.size()) {
         const char pc = pat[pi];
@@ -178,7 +173,6 @@ double seconds_since(const std::chrono::steady_clock::time_point& start) {
 }  // namespace
 
 bool glob_match(const std::string& pattern, const std::string& text) {
-    // 空 pattern 不匹配任何东西（1.x：空串在 split 后就被丢掉了，到不了这里）。
     if (pattern.empty()) return false;
     return hard_match(pattern, text);
 }
@@ -195,8 +189,6 @@ bool is_excluded(const std::string& rel_path, const std::string& file_name,
         if (hard_match(pattern, file_name)) return true;
         if (hard_match(pattern, rel_path)) return true;
         if (rel_bs != rel_path && hard_match(pattern, rel_bs)) return true;
-        // ③ 1.x 的 `pattern.replace('*','') in rel_path`（`in` 是**大小写敏感**的，
-        //    这里照抄不折大小写；同时喂两种分隔符写法）。
         std::string stripped;
         for (char c : pattern) {
             if (c != '*') stripped.push_back(c);
@@ -229,14 +221,11 @@ std::vector<CollectedFile> collect_files(const std::string& root, const CollectO
         const std::string rel = item.path;
         const std::string name = basename_of(rel);
         const int depth = depth_of(rel);
-        // ① 在备份区里 / ② 本身是 .bak（1.x 在 `os.walk` 那一层就跳过整个 backup
-        //    子树 ⇒ 这两条排在"递归/层数"之前，与 1.x 的先后一致）
         if (has_segment(dirname_of(rel), opt.backup_dirname) ||
             ends_with_ci(name, opt.backup_suffix)) {
             if (report != nullptr) ++report->skipped_backup;
             continue;
         }
-        // ③ 非递归：只认根下文件（1.x `os.walk` + `break`）
         if (!opt.recursive && depth > 1) {
             if (report != nullptr) ++report->skipped_depth;
             continue;
@@ -288,7 +277,6 @@ std::string backup_path_for(const std::string& original, const std::string& sour
     } else {
         rel_text = xrkit::core::path_to_utf8(rel);
     }
-    // 1.x：`rel_path.startswith("..")` ⇒ 退回 basename。
     if (rel_text.empty() || rel_text.rfind("..", 0) == 0) {
         rel_text = xrkit::core::path_to_utf8(orig.filename());
     }
@@ -312,7 +300,7 @@ BackupOutcome backup_file(const std::string& original, const std::string& source
     std::error_code ec;
     if (stdfs::exists(target, ec)) {
         out.ok = true;
-        out.existed = true;  // 1.x 的 `[备份跳过]`（不覆盖已有备份）
+        out.existed = true;
         out.bytes = stdfs::file_size(target, ec);
         return out;
     }
@@ -383,7 +371,6 @@ BackupTaskResult restore_backups(const BackupTaskOptions& opt, const BatchHooks&
     const std::string backup_root = backup_root_of(opt);
     std::error_code ec;
     if (!stdfs::is_directory(xrkit::core::path_from_utf8(backup_root), ec)) {
-        // 1.x：明确提示"未找到backup目录"，绝不静默报 0。
         result.dir_missing = true;
         say("未找到 backup 目录：" + backup_root);
         return result;
@@ -419,7 +406,6 @@ BackupTaskResult restore_backups(const BackupTaskOptions& opt, const BatchHooks&
         }
         BackupItemResult item;
         item.bak = bak;
-        // 1.x：`relpath(bak, backup_root)[:-len('.bak')]` ⇒ 原文件 = 源根 / 该相对路径
         std::string inner = rel;
         if (ends_with_ci(inner, opt.backup_suffix)) {
             inner = inner.substr(0, inner.size() - opt.backup_suffix.size());
@@ -532,7 +518,6 @@ std::string format_duration(double seconds) {
     const long long minutes = (total % 3600) / 60;
     const long long secs = total % 60;
     char buf[64];
-    // Python `str(timedelta)`：`H:MM:SS`；跨天是 `N day, H:MM:SS`（1.x 原样写进 CSV）。
     if (days > 0) {
         std::snprintf(buf, sizeof(buf), "%lld day%s, %lld:%02lld:%02lld", days,
                       days == 1 ? "" : "s", hours, minutes, secs);
@@ -548,7 +533,6 @@ bool write_stats_csv(const std::string& path, const ConvertStats& stats, std::st
         if (error != nullptr) *error = "写不出文件：" + path;
         return false;
     }
-    // utf-8-sig：1.x 用 `encoding='utf-8-sig'` ⇒ 三个字节 BOM 在**文件最前面**。
     static const char kBom[] = "\xEF\xBB\xBF";
     out.write(kBom, 3);
     out << "编码转换统计报告\n";
@@ -597,8 +581,7 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
             out.collect.excluded.push_back(name);
             say("[排除] " + name + "（命中排除模式）");
         } else {
-            // 2026-11-21：单文件也要**绝对化** —— 备份根取 parent_path，相对路径会得到空串
-            // （`a.xml` 的 parent 是 ""），备份直接失败。
+            // 单文件路径也要绝对化，否则备份根可能是空字符串。
             std::error_code abs_ec;
             const stdfs::path abs_src = stdfs::absolute(src_path, abs_ec);
             const std::string full = abs_ec
@@ -623,7 +606,7 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
         return out;
     }
 
-    // ★ 台账（零静默）：递归了几层、扫到多少、各自为什么被刷掉 —— 一句都不许省。
+    // 扫描台账记录递归层数、目录和文件数量，以及跳过原因。
     std::string scan = out.single_file
                            ? "扫描：单个文件"
                            : ("扫描：递归 " + std::to_string(out.collect.depth) + " 层，目录 " +
@@ -659,8 +642,6 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
                e == "iso-8859-1";
     };
 
-    // ★ 2026-11-10（用户）：短文本 + 声明/统计冲突的文件先挂起；整批跑完后按
-    //   “同字节编码中最多的一种”回填（没有单字节证据 ⇒ 多字节无法确认 ⇒ UTF-8）。
     const auto process_file = [&](const CollectedFile& file, const std::string& forced_enc,
                                   bool resolving) -> bool {
         if (hooks.should_stop && hooks.should_stop()) {
@@ -680,11 +661,8 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
         }
         const std::string name = basename_of(file.rel);
 
-        // 备份（1.x：只在**原地**转换且勾选时做，逐文件、在写盘之前）
         if (opt.output_dir.empty() && opt.backup) {
-            // ★ 2026-11-21（用户实测）：**单文件 + 原地 + 备份**时 `source` 是文件路径，
-            //   拿它当根算相对路径会得到 "." ⇒ 备份路径变成 `<文件>/backup/./x.bak`（建不出来）。
-            //   单文件时根取它的**父目录**。
+            // 单文件原地备份时，备份根取文件父目录，避免得到无效路径。
             const std::string backup_root =
                 out.single_file
                     ? xrkit::core::path_to_utf8(
@@ -795,8 +773,6 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
                 chosen = kv.first;
             }
         }
-        // ★ 2026-11-10（用户）：无法确认 ⇒ 默认 UTF-8。延迟文件本身是单字节家族；
-        //   没有单字节多数样本时，仍按“无法确认”落 UTF-8，而不是 1251。
         if (chosen.empty()) chosen = "utf-8";
         out.deferred_encoding = chosen;
         say("延迟判定：" + std::to_string(deferred_files.size()) +
@@ -812,13 +788,13 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
     }
 
     out.duration = format_duration(seconds_since(started));
-    // 1.x 的"转换统计"块（逐字段同源 ⇒ 日志与导出的 CSV 不可能分叉）
+    // 转换统计；日志与 CSV 使用同一组字段。
     say("候选文件总数：" + std::to_string(out.candidates));
     say("本次已处理：" + std::to_string(out.processed));
     say("成功转换：" + std::to_string(out.success));
     say("跳过文件：" + std::to_string(out.skipped));
     say("失败文件：" + std::to_string(out.failed));
-    // ★ 判定置信度的汇总报数（**不是失败**，但绝不能静默 —— 上方逐条已留痕）。
+    // 判定置信度汇总；逐条记录仍在上方。
     say("低置信判定：" + std::to_string(out.low_confidence) + "（纯猜/无证据，逐条见上方标记）");
     say("统计否决声明：" + std::to_string(out.override_decl));
     say("判定≠实际使用编码：" + std::to_string(out.used_mismatch));
@@ -828,9 +804,7 @@ BatchOutcome convert_batch(const BatchOptions& opt, const BatchHooks& hooks) {
     }
     say("总耗时：" + out.duration);
 
-    // 零静默的收口：**部分失败 ⇒ 退出码非 0**（遍历错误、备份失败同样算失败）。
-    // ★★ P17-87（§四·9）：**需要用户确认**单列一档退码 **3**（既不是成功、也不是失败 ——
-    //   "没决定"这件事必须与"做坏了"区分得开，否则调用方会把它当成错误重试）。
+    // 部分失败时退出码非 0；需要用户确认时使用独立的退出码 3。
     const bool bad = out.failed > 0 || out.backup_failed > 0 || !out.collect.errors.empty();
     out.exit_code = out.needs_confirm ? 3 : (bad ? 1 : 0);
     if (!bad && !out.cancelled && !out.needs_confirm) say("全部完成");

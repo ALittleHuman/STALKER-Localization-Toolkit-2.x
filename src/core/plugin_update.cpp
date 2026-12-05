@@ -129,7 +129,6 @@ PluginUpdateState plugin_update_begin(const PluginUpdatePlan& plan) {
     std::string error;
     if (!write_state(plan, out.was_enabled, &error)) {
         update_commit(UpdatePaths{plan.target_dir, plan.staged_dir, plan.transaction});
-        // F-002：写状态失败也要把“自动禁用”撤掉，否则插件永远不再加载。
         if (out.was_enabled) {
             std::vector<plugin::DisabledPluginEntry> now =
                 plugin::read_disabled_plugins(plan.plugins_dir);

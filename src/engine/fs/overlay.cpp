@@ -7,7 +7,7 @@
 
 #include "xrkit/core/path.h"
 #include "xrkit/engine/fs/squashfs.h"
-// ★★ P17-110（复审计 `01 F-07`）：链接/junction 的判断**与解包那条路共用同一份**
+// 链接/junction 判断与解包路径共用同一实现。
 #include "xrkit/engine/fs/link_check.h"
 
 #include <algorithm>
@@ -22,10 +22,6 @@ namespace {
 namespace stdfs = std::filesystem;
 
 std::string basename_lower(const std::string& path) {
-    // ★ H2（全量审计）：同 log.cpp —— `.string()` 是 CP_ACP 窄化；用 `path_to_utf8` 保留 UTF-8。
-    std::string name =
-        xrkit::core::path_to_utf8(xrkit::core::path_from_utf8(path).filename());
-    // ★ H3(b)：Unicode 折叠（覆盖俄文/中文名的大小写同一性）
     return xrkit::core::case_fold_lower(name);
 }
 
@@ -41,7 +37,7 @@ std::vector<std::string> split_path(const std::string& path) {
         }
     }
     if (!cur.empty()) parts.push_back(cur);
-    // ★ R27：与 extract 层同一把尺 —— 丢 `.`、剥段尾的 `.`/空格（Windows 落盘会吞掉它们）
+    // 丢弃 . 段，并剥掉段尾的点和空格。
     std::vector<std::string> normalized;
     normalized.reserve(parts.size());
     for (const std::string& part : parts) {
@@ -52,9 +48,8 @@ std::vector<std::string> split_path(const std::string& path) {
     return normalized;
 }
 
-// ★ R26（2026-11-21）：判"同名"与 extract/tally 用**同一把尺** —— Windows 下折大小写
-//   （`Textures/A.dds` 与 `textures/a.dds` 在盘上会互相覆盖，树上不能算两个节点）。
-//   `case_only` 回传"只是大小写不同" ⇒ 调用方计一条**可见**的碰撞，不静默合并。
+// 判重与 extract/tally 使用同一规则；Windows 下大小写不同的路径视为同名。
+// case_only 表示仅大小写不同，由调用方记录可见的碰撞。
 MergeNode* child_by_name(MergeNode& parent, const std::string& name, bool* case_only) {
     if (case_only != nullptr) *case_only = false;
     for (MergeNode& child : parent.children) {
@@ -73,8 +68,7 @@ MergeNode* child_by_name(MergeNode& parent, const std::string& name, bool* case_
 }
 
 void sort_children(MergeNode& node) {
-    // ★ 用户 2026-09-30：「包内文件的排序有问题。正确的是**文件夹>文件**，然后各自按名称排。」
-    //   原来只按 name 排 ⇒ 目录与文件混在一起。
+    // 文件夹排在文件前，同类按名称排序。
     std::sort(node.children.begin(), node.children.end(),
               [](const MergeNode& a, const MergeNode& b) {
                   if (a.is_dir != b.is_dir) return a.is_dir;   // 文件夹在前
@@ -127,8 +121,7 @@ MergeTree build_tree(const MergeInput& input) {
                 fresh.name = parts[i];
                 fresh.path = acc;
                 fresh.is_dir = !last || is_dir;
-                // ★ 大小随条目进节点（**新建节点这一支也必须写** —— 我第一次只写在"已存在"那一支，
-                //   界面上就是一列 0；锁当场把它抓出来了）
+                // 新节点也要写入条目大小。
                 fresh.size = fresh.is_dir ? 0 : entry.size;
                 fresh.source_index = 0;
                 cur->children.push_back(fresh);
@@ -139,7 +132,7 @@ MergeTree build_tree(const MergeInput& input) {
                     next->is_dir = false;
                     next->children.clear();
                 }
-                next->size = entry.size;   // ★ 大小随条目进节点（界面右列要显示它）
+                next->size = entry.size;   // 界面右列显示的大小
                 next->source_index = 0;
             } else if (!last && !next->is_dir) {
                 // 中间段先前被当成文件（另一份源里它是目录）：类型变化以后者为准
@@ -161,8 +154,6 @@ void MergeTree::merge(const MergeTree& other, int other_source_index) {
         sources.insert(sources.end(), other.sources.begin(), other.sources.end());
     }
 
-    // 逐层合并。**递归只在"两边都是目录"时发生**（照 1.x `_Node.merge`）：
-    // 类型不同就直接以后者为准（该子树整体换掉）。
     const std::function<void(MergeNode&, const MergeNode&)> merge_children =
         [&](MergeNode& dst, const MergeNode& src) {
             for (const MergeNode& src_child : src.children) {
@@ -228,8 +219,7 @@ int MergeTree::checked_file_count() const {
     return count;
 }
 
-// ★★ 2026-10-06（审计 3-1）：勾选态的**快照/回灌**（页面重建整棵树时不许把它丢掉）。
-// 详见 overlay.h 里的说明：勾选态只活在树里，而 `rebuild_tree()` 是"丢掉整棵 + 重放"。
+// 页面重建整棵树时需要保存并恢复勾选态。
 std::vector<std::string> MergeTree::checked_paths() const {
     std::vector<std::string> out;
     for (const MergeNode* node : flatten()) {
@@ -251,7 +241,6 @@ int MergeTree::apply_checked_paths(const std::vector<std::string>& paths) {
 }
 
 int MergeTree::toggle_source(int source_index, bool checked) {
-    // 照 1.x `_db_toggle`：勾选一个包 = 它的**文件**全部打勾（目录跟着显示三态）
     int files = 0;
     int checked_files = 0;
     for (const MergeNode* node : flatten()) {
@@ -311,12 +300,8 @@ void FsSelection::toggle(const std::string& key, bool on) {
 }
 
 const std::vector<FsFormatItem>& fs_formats() {
-    // 顺序照 1.x 的下拉构造：**auto 在第一位**（`fs_app.py:154` 的默认值就是 "auto"）
-    // + 六种 DB 格式 + SquashFS。**key 一律内部键**。
     static const std::vector<FsFormatItem> items = [] {
         std::vector<FsFormatItem> out;
-        // 1.x `fs_app.py:193`：`self.fmt_keys = ["auto"] + [ALL_FMTS[k]["name"] ...]`
-        //   ⇒ auto 永远是第一项；它的"说明文字"由界面那一行标签给（1.x `fmt_desc`）。
         out.push_back({"auto", "auto", false, true});
         const DbFormat all[] = {DbFormat::Xdb, DbFormat::Ru2947, DbFormat::Ww2947,
                                 DbFormat::F2945, DbFormat::F2215, DbFormat::F11xx};
@@ -330,8 +315,6 @@ const std::vector<FsFormatItem>& fs_formats() {
 }
 
 std::optional<DbFormat> format_key_to_db(const std::string& key) {
-    // **只认内部键**：显示名（含空格/括号/CJK）不许解析得出来 ——
-    // 1.x 的事故正是把显示名当下拉取值。
     for (const FsFormatItem& item : fs_formats()) {
         if (item.is_auto || item.is_sqfs) continue;   // auto＝不给格式；sqfs 不是 DB 格式
         if (item.key == key) return db_format_from_any(key);
@@ -365,9 +348,7 @@ int depth_of_rel(const std::string& rel) {
 }  // namespace
 
 bool has_any_file(const std::string& root, int max_entries, std::string* error) {
-    // ★ 2026-11-07（用户：拖入大目录卡很久）：只要"有没有"就停 —— 不做整树收集。
-    //   注意：这里**不用** recursive_directory_iterator（D2 锁：同类遍历只有 collect_tree 一套），
-    //   改用显式栈的目录迭代；到 max_entries 立即返回。
+    // 只判断是否存在文件，找到 max_entries 即停止，不做整树收集。
     std::error_code ec;
     std::vector<std::filesystem::path> stack{core::path_from_utf8(root)};
     int found = 0;
@@ -402,8 +383,7 @@ std::vector<TreeItem> collect_tree(const std::string& root, WalkReport* report) 
     std::error_code ec;
     const stdfs::path base = xrkit::core::path_from_utf8(root);
     if (!stdfs::is_directory(base, ec)) {
-        // ★ 零静默：原先这里**静默返回空**（"目录不存在"与"目录是空的"在返回值上
-        //   一模一样）—— 编码转换页据此会把"路径填错了"报成"没找到可转换的文件"。
+        // 目录不存在与空目录必须区分，并记录错误。
         if (report != nullptr) {
             report->errors.push_back(root + " | 不是可读目录" +
                                      (ec ? "（" + ec.message() + "）" : "（路径不存在或不是目录）"));
@@ -412,7 +392,7 @@ std::vector<TreeItem> collect_tree(const std::string& root, WalkReport* report) 
     }
     for (stdfs::recursive_directory_iterator it(base, ec), end; it != end; it.increment(ec)) {
         if (ec) {
-            // 原来是 `break`（后面还有多少项、为什么停，一个字都不说）。
+            // 遍历中断时记录路径和原因。
             if (report != nullptr) {
                 report->errors.push_back(core::path_to_utf8(it->path()) +
                                          " | 遍历中断：" + ec.message());
@@ -450,16 +430,7 @@ std::vector<TreeItem> collect_tree(const std::string& root, WalkReport* report) 
 }
 
 bool is_package_file_name(const std::string& path) {
-    // 照 1.x：`n = basename(p).lower(); d = n.rfind("."); return d >= 0 and n[d:d+3] == ".db"`
-    // ★★ 2026-10-04 补**第三个家族 `.xdb*`**（用户问「`.xdb`，我们的工具能识别吗？」⇒ 实测**不能**，真缺陷）：
-    //   旧写法只取"点后**两位**"必须等于 `db`/`sq` ⇒ `patch_00.xdb` 的 `xd` 判 false
-    //   ⇒ **拖入 / 扫目录（`ScanDir` 与"封包排除包文件"共用这一份）会把 `.xdb` 静默忽略**。
-    //   依据（实测）：某真机整合包的 `patches/patch_00.xdb`(11.6 MB)、
-    //   `data/core.db`、`data/resources/resources.db00`、`data/levels/levels.db00`，
-    //   `xrkit_cli --dump` 对它们**全部判为 `format=xdb`** ⇒ `.xdb` 就是我们内部的
-    //   `DbFormat::Xdb`，是 `.db*` / `.sq*` 之外**唯一已知的包家族**。
-    //   实现：改为"点后**以** `db` / `sq` / `xdb` **开头**" —— 与旧规则对前两个家族**完全等价**
-    //   （旧的就是取前两位比较），不误认 `x.xdoc`（前两位是 `xd` 但不是 `xdb`）。
+    // 包文件扩展名：点后以 db、sq 或 xdb 开头。
     const std::string name = basename_lower(path);
     const size_t dot = name.rfind('.');
     if (dot == std::string::npos || dot + 1 >= name.size()) return false;
@@ -470,8 +441,8 @@ bool is_package_file_name(const std::string& path) {
 PackCollectResult collect_pack_files(const std::string& base,
                                      const std::vector<std::string>& roots) {
     PackCollectResult out;
-    std::set<std::string> have;   // 去重（1.x 的 `have` 集合）
-    std::set<std::string> dirs;   // ★ B-1：扫到的**目录**（相对 base，'/' 分隔）—— 只用来算"空目录账"
+    std::set<std::string> have;
+    std::set<std::string> dirs;   // 扫到的目录，用于统计空目录
     std::error_code ec;
     const stdfs::path base_path = base.empty() ? stdfs::path() : core::path_from_utf8(base);
     const auto rel_of = [&base_path](const stdfs::path& p) -> std::string {
@@ -491,7 +462,7 @@ PackCollectResult collect_pack_files(const std::string& base,
                 if (it->is_regular_file(ec)) {
                     files.push_back(it->path());
                 } else if (it->is_directory(ec)) {
-                    // ★ B-1：目录也要记下来（不改收集语义，只用来算"空目录"那一笔账）
+                    // 记录目录，用于统计空目录。
                     std::string rel = rel_of(it->path());
                     for (char& c : rel) {
                         if (c == '\\') c = '/';
@@ -505,7 +476,7 @@ PackCollectResult collect_pack_files(const std::string& base,
         std::sort(files.begin(), files.end());
         for (const stdfs::path& file : files) {
             if (is_package_file_name(core::path_to_utf8(file))) {
-                ++out.skipped_package_files;   // 1.x `_is_pack_file`：包文件不参与封包
+                ++out.skipped_package_files;
                 continue;
             }
             std::string rel = rel_of(file);
@@ -521,10 +492,7 @@ PackCollectResult collect_pack_files(const std::string& base,
     std::sort(out.items.begin(), out.items.end(),
               [](const PackFileItem& a, const PackFileItem& b) { return a.rel < b.rel; });
 
-    // ★★ B-1（第三方只读审计 2026-10-18）：**空目录的账**。
-    //   收集侧只产文件（`PackFileItem` 没有 is_dir）⇒ "**子树里一个文件都没有**"的目录封包之后
-    //   会**完全消失**（"有文件在下面"的目录只是没有显式条目，产物里还能靠路径推导出来，不算丢）。
-    //   这里把它数出来交给调用方打出去：**丢了就说丢了**（零静默）。
+    // 统计没有文件的目录，交给调用方显示。
     {
         std::set<std::string> with_files;
         for (const PackFileItem& item : out.items) {
@@ -555,16 +523,8 @@ std::vector<EntryInfo> loose_entries(const std::string& root, std::string& error
         error = "散装层根目录不存在：" + root;
         return out;
     }
-    // ★★ P17-110（复审计 `01 F-07`）：**不许跟着软链接/junction 走 ＋ 必须有上限**。
-    //   修前的事实：这里用 `std::filesystem::is_directory(full, ec)` —— 它**跟随**链接
-    //   （Windows 上 junction 也算目录）⇒ 两件事同时成立：
-    //     ① **走出根**：`<root>/out -> D:\别处` 会被当成普通子目录递归进去，条目表里出现
-    //        根本不属于这个根的东西（GUI 的树/大小列会照它显示）；
-    //     ② **自指成环 = 不终止**：`<root>/self -> <root>` 会被反复递归 —— 修前**没有任何
-    //        深度/条数上限** ⇒ 内存吃满、界面挂死（`loose_entries` 是在 UI 线程被调的）。
-    //   口径：链接**只作为"条目"报出去**（大小按链接本身给 0），**不递归进去**；
-    //   同时加**深度上限**与**条数上限**，到顶就**如实停下来并给理由**（零静默：
-    //   `error` 里写清"到上限了、表是截断的"，调用方就不会把它当完整清单）。
+    // 不跟随软链接/junction，并限制目录深度和条目数。
+    // 链接只作为条目列出，不递归进去；到上限时标记截断并给出原因。
     constexpr int kMaxDepth = 32;        // 深度上限（正常游戏目录远小于此；到顶必是环或病态）
     constexpr size_t kMaxEntries = 200000;   // 条数上限（防"目录级炸弹"把内存吃光）
     bool truncated = false;
@@ -593,7 +553,7 @@ std::vector<EntryInfo> loose_entries(const std::string& root, std::string& error
             }
             const std::filesystem::path full = dir / core::path_from_utf8(name);
             const std::string child = rel.empty() ? name : rel + "/" + name;
-            // ★ 链接：报成条目，但**绝不递归**（见上：走出根 / 自指成环）
+            // 链接只作为条目，不递归。
             const bool linked = is_link_or_junction(full);
             const bool is_dir = !linked && std::filesystem::is_directory(full, ec);
             uint64_t size = 0;
@@ -601,7 +561,7 @@ std::vector<EntryInfo> loose_entries(const std::string& root, std::string& error
                 const auto bytes = std::filesystem::file_size(full, ec);
                 size = ec ? 0 : static_cast<uint64_t>(bytes);
             }
-            out.emplace_back(child, is_dir, size);   // ★ 大小也带出去（1.x 的树有大小列）
+            out.emplace_back(child, is_dir, size);   // 带出大小供界面显示
             if (linked) continue;                    // ← 关键：不进链接
             if (is_dir) {
                 if (depth >= kMaxDepth) {            // 到深度上限：停在这层，如实记账
@@ -616,11 +576,7 @@ std::vector<EntryInfo> loose_entries(const std::string& root, std::string& error
         }
     }
     std::sort(out.begin(), out.end());
-    // ★★ P17-110：到上限就**如实说**（否则调用方会把截断的表当完整清单 —— 那是另一种静默）。
-    // ★★ P17-120（复审计 `P2-5`）：**改成结构化标志** —— 截断**不再写进 `error`**。
-    //   `error` 从此只表示"没读成"；"到上限了"是 `LooseInfo::truncated`。
-    //   ★ 为什么必须改：两个消费点原来只能**猜**（CLI 靠中文前缀、GUI 把任何 error 当硬失败）
-    //     ⇒ 引擎改一个中文字分类就静默失效（用户点名的"会烂的耦合"）。
+    // 截断通过结构化字段返回；error 只表示读取失败。
     if (truncated) {
         std::string reason = "条目表已截断：";
         if (out.size() >= kMaxEntries) {
@@ -643,16 +599,14 @@ std::vector<EntryInfo> package_entries(const std::string& path,
                                        std::string& error,
                                        const plugin::Registry* registry,
                                        DbReadInfo* read_info) {
-    // ★★ S-05 操作级（用户裁决）：**一次引擎操作返回时**就把解密临时件删掉
-    //   （不是每个文件读完就删 —— Windows 句柄；也不是退出才删 —— 会躺半天）。
+    // 解密临时文件在本次引擎操作结束时删除。
     const xrkit::plugin::DecryptSessionScope decrypt_session_scope;
     error.clear();
     std::vector<EntryInfo> out;
-    // ★★ P17-85（01 F-09 收尾）：出参先**清零**（调用方可以复用一个变量；"没填"＝没发生整包读）。
+    // 出参先清零，调用方可以复用同一变量。
     if (read_info != nullptr) *read_info = DbReadInfo{};
 
-    // ★ 2026-10-04 解密闸门（⑫12.1 消费端）：CLI 与 GUI **共用这一枚**（见 overlay.h 的说明）。
-    //   没有活动注册表 ⇒ 下面这段一个字节都不改行为（`source` 就是 `path`）。
+    // CLI 与 GUI 共用解密闸门；没有注册表或没有解密器命中时直接使用原路径。
     const plugin::DecryptGateResult gate = plugin::gate_active_read(path, registry);
     if (!gate.ok) {
         error = gate.error;   // 与 GUI 同一条文案（外面各自决定怎么显示/退出）
@@ -664,8 +618,7 @@ std::vector<EntryInfo> package_entries(const std::string& path,
     SuperBlock super;
     std::string super_error;
     if (read_superblock(source, super, super_error)) {
-        // ★ 把**同一份** registry 传下去：内层若再去问全局钩子，就会把上面这次判定推翻
-        //   （显式传入者优先这条判据就是这么被自检抓出来的）。
+        // 把同一份 registry 传下去，避免内层重新查询全局钩子。
         const ListResult listed = list_entries(source, registry);
         if (!listed.ok) {
             error = listed.error.empty() ? std::string("读不出 SquashFS 条目表") : listed.error;
@@ -678,14 +631,9 @@ std::vector<EntryInfo> package_entries(const std::string& path,
         return out;
     }
 
-    // ② X-Ray DB 六格式：条目表在**文件尾部** ⇒ seek 式只读"块头 + 尾部那一块"。
-    //    ★ 2026-09-30 用户第四轮 ⑦（"现在还是慢得不行"）：旧实现把整文件读进内存，
-    //      实测 1900 MB 的包光读盘就要 8,063 ms（耗时只与文件大小成正比、与条目数无关）。
-    //      `list_db_seek` 的判定/错误文案与旧路径**逐值一致**（对不上就退回整文件读）。
+    // X-Ray DB 的条目表在文件尾部，seek 式读取块头和尾部区域。
     const DbListing listed = list_db_seek(source, db_fallback, registry);
-    // ★★ P17-85（01 F-09 收尾）：**诊断就在这里被丢掉过**（修前只搬 `entries`）——
-    //   现在按"给了出参才填"的纪律抄出去：`header_bytes`（读了多少）＋ `used_seek`
-    //   （走没走 seek）＋ `whole_file_reason`（为什么不得不整包读）三件一起，才叫可观测。
+    // 输出诊断信息：读取字节数、是否走 seek、退回整包读取的原因。
     if (read_info != nullptr) {
         read_info->header_bytes = listed.header_bytes;
         read_info->used_seek = listed.used_seek;
@@ -705,10 +653,7 @@ std::vector<EntryInfo> package_entries(const std::string& path,
 
 }  // namespace xrkit::engine::fs
 
-// ── ★★ 2026-10-06（审计第 4 组）：模块**在编**探针 ─────────────────────────────
-// 为什么放在本模块自己的翻译单元里：`probe_fs()` 能链上来，就说明**这一块真的在二进制里**
-// （把本模块摘掉 ⇒ 链接失败，而不是 `status_line()` 里少报一个数字 —— 见 `probe_decls.h`）。
-// 返回的是本文件内的常量（`extern "C"` 那个短名不给别的模块用），不复用别的模块的符号。
+// 模块在编探针：缺少本模块时链接失败，而不是静默少报功能。
 extern "C" const char* xrkit_engine_probe_fs_tag() { return "xrkit-engine-module-fs"; }
 
 namespace xrkit::engine {

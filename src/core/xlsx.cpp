@@ -1,15 +1,3 @@
-// xrkit::core —— 最小 XLSX 写出器（见头文件里的边界说明）。
-//
-// 结构（最小可用集）：
-//   [Content_Types].xml
-//   _rels/.rels
-//   xl/workbook.xml
-//   xl/_rels/workbook.xml.rels
-//   xl/styles.xml
-//   xl/worksheets/sheet1.xml … sheetN.xml
-//
-// zip 用 **store**（不压缩）：条目小、无依赖；CRC32 自己算（20 行表）。
-// 单元格用 `t="inlineStr"` 内联字符串，省掉 sharedStrings 的一致性负担。
 
 #include "xrkit/core/xlsx.h"
 

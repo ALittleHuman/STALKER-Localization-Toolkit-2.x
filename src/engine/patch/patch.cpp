@@ -13,8 +13,6 @@
 namespace xrkit::engine::patch {
 namespace {
 
-// ── 小工具 ──────────────────────────────────────────────────────────────
-// ★ Python 切片语义：起点越界 ⇒ 空串；长度不够 ⇒ 截断（**不报错**，判态那层再看够不够）
 std::string slice(const std::string& data, uint64_t off, size_t n) {
     if (off >= data.size()) return std::string();
     const size_t start = static_cast<size_t>(off);
@@ -387,7 +385,6 @@ PatchItemState item_state_of(const PatchSite& site, const std::string& data, int
 PatchIdentifyResult identify_buffer(const std::string& data, const std::vector<PatchSite>& sites) {
     PatchIdentifyResult r;
     r.file_size = data.size();
-    // ★ 布局守卫的结果**必须填进结果**（修前漏了：CLI 打的是默认构造值 ⇒ parsed 恒 0）
     r.layout = parse_layout_buffer(data, sites);
     uint64_t tlo = 0, thi = 0;
     touch_span(sites, tlo, thi);
@@ -450,7 +447,6 @@ PatchIdentifyResult identify_buffer(const std::string& data, const std::vector<P
         r.thunk_intact = (got == want);
     }
 
-    // 参考差异数（★ 判定不看它；实测 v3 与 v4 该数完全相同 = 88）
     uint64_t changed = 0;
     for (const PatchSite& s : sites) {
         const std::string expect = hex_to_bytes(s.expect_hex);
@@ -495,9 +491,6 @@ PatchIdentifyResult identify_buffer(const std::string& data, const std::vector<P
         const auto hit = hm.find(s->helper);
         if (hit != hm.end() && target >= 0) {
             const int64_t defect_off = static_cast<int64_t>(hit->second->offset) + kDefectShift;
-            // ★ 两边都是**文件偏移**（`call_target_at` 已经把 delta 减回去了，见它的注释）——
-            //   修前这里多减了一次 delta ⇒ n_call_defect 恒 0 ⇒ v2 被误判成 v1v3。
-            //   （金标准一眼抓出：逐项判态与计数全对，只有 verdict 差一档。）
             if (target == defect_off) ++n_call_defect;
         }
     }
@@ -610,10 +603,6 @@ PatchIdentifyResult identify_buffer(const std::string& data, const std::vector<P
 }
 
 PatchIdentifyResult identify_file(const std::string& path, const std::vector<PatchSite>& sites) {
-    // ★ 必须走 `path_from_utf8`：MSVC 的 `std::ifstream(std::string)` 按 **ANSI** 解路径，
-    //   含中文/西里尔的路径会**直接打不开**（本批实测：全 ASCII 的 orig 样本正常，
-    //   路径里带中文的 v2/v4 样本报"读不到文件"）。给 `std::filesystem::path` 就对。
-    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string data;
     std::string read_error;
     if (!xrkit::core::read_file_capped(path, data, read_error)) {
@@ -642,9 +631,6 @@ std::string hex_off(uint64_t value) {
     return buf;
 }
 
-// 空闲区守卫的第二步：区间起点是否落在前面某条指令的跨度内。
-// ★ 只看"全零"会把 `48 FF 25 F2 10 00 00` 这条 jmp 的 disp32 尾巴（最后两字节就是 00）
-//   当成空闲填充 —— v1/v2/v3 正是据此认定 0xED575C 空闲，退出时跳进未映射地址。
 struct SpanConflict {
     bool found = false;
     uint64_t scan_off = 0;
@@ -753,8 +739,6 @@ std::string computed_call_bytes(const PatchSite& site,
     const std::string expect = hex_to_bytes(site.expect_hex);
     const std::string tail = hex_to_bytes(site.tail_hex);
     std::string body;
-    // ★ 必须 push 一个**字节** 0xE8；写成 `std::string body = "E8"` 会得到两个 ASCII 字符
-    //   `0x45 0x38`（自洽校验当场报"算得 45 38 28 8E…，目录记录的是 E8 28 8E…"）。
     body.push_back(static_cast<char>(0xE8));
     body.push_back(static_cast<char>(rel & 0xFF));
     body.push_back(static_cast<char>((rel >> 8) & 0xFF));
@@ -768,7 +752,7 @@ std::string computed_call_bytes(const PatchSite& site,
         return std::string();
     }
     const size_t pad = expect.size() - body.size() - tail.size();
-    ok = true;   // ★ 修前漏了这一句：成功路径不进任何 err 分支，`ok` 一直留在开头的 false
+    ok = true;
     return body + tail + std::string(pad, '\x90');
 }
 
@@ -827,8 +811,6 @@ PatchBuildResult build_patched(const std::string& data, const std::vector<PatchS
         const std::string expect = hex_to_bytes(s.expect_hex);
         const std::string patched = hex_to_bytes(s.patched_hex);
         if (patched.size() != expect.size()) {
-            // F-034：等长不变量缺失会让 slice(expect.size()) 的守卫通过，
-            // 随后 memcpy/replace 写入 patched.size()，把后续偏移全部错位。
             char buf[256];
             std::snprintf(buf, sizeof(buf),
                           "补丁目录不合法（%s %s）：expect=%zu 字节，patched=%zu 字节；"
@@ -1013,7 +995,6 @@ PatchBuildResult build_patched(const std::string& data, const std::vector<PatchS
 }
 
 PatchBuildResult build_patched_file(const std::string& src, const std::vector<PatchSite>& sites) {
-    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string data;
     std::string read_error;
     if (!xrkit::core::read_file_capped(src, data, read_error)) {
@@ -1040,15 +1021,6 @@ PatchApplyResult apply_patch(const std::string& src, const std::string& out,
     const std::filesystem::path src_abs = std::filesystem::absolute(xrkit::core::path_from_utf8(src), ec);
     const std::filesystem::path out_abs = std::filesystem::absolute(xrkit::core::path_from_utf8(out), ec);
     r.out_path = xrkit::core::path_to_utf8(out_abs);
-    // 绝不覆盖输入（哪怕调用方显式要求）
-    // ★★ P17-95（审计 `01 F-05`）：**先按真实文件系统判"是不是同一个文件"**，再退回词法比较。
-    //   事实（修前）：这里只有 `absolute(...) == absolute(...)` —— 那是**词法**比较：
-    //     · MSVC 的 `path::operator==` **大小写敏感** ⇒ `C:\…\xrEngine.exe` 与 `C:\…\XRENGINE.EXE`
-    //       在 Windows 上**是同一个文件**却判"不同" ⇒ 会去覆盖输入（"永不覆盖输入"被绕过）；
-    //     · 硬链接 / 8.3 短名 / `..` 之类也判不出来。
-    //   改法：两个路径**都存在**时用 `std::filesystem::equivalent`（查真实文件身份）；
-    //   只要有一边不存在（新建输出）就**没有**"同一个文件"可言 ⇒ 退回原来的词法比较
-    //   （`equivalent` 对不存在的路径只会给 error_code，不能因此把正常写盘判成拒绝）。
     const auto same_file = [&]() -> bool {
         std::error_code eq_ec;
         const bool both_exist = std::filesystem::exists(src_abs, eq_ec) &&
@@ -1069,8 +1041,6 @@ PatchApplyResult apply_patch(const std::string& src, const std::string& out,
         r.reason = "拒绝：输出文件已存在 " + r.out_path + " —— 需要明确要求覆盖";
         return r;
     }
-    // 原子写：复用 `core::write_file_atomic`（同目录 .part → 自校验 → 同盘 rename）
-    // ★ 不另写一份：本仓的纪律是"这条纪律写两份就一定会有一份先腐坏"。
     std::vector<uint8_t> payload(built.patched.begin(), built.patched.end());
     std::string err;
     if (!xrkit::core::write_file_atomic(xrkit::core::path_to_utf8(out_abs), payload, true, err)) {

@@ -1,9 +1,3 @@
-// xrkit::core —— Unicode 小写折叠的实现（**唯一一处包含折叠表**）。
-//
-// ★★ H3(a)（2026-10-25）：实现从 `include/xrkit/engine/text/case_fold.h` **原样搬来**，
-//   只做了两件事：① 命名空间改成 `xrkit::core`；② 表从 `engine/text/…inc` 移到
-//   `core/case_fold_table.inc`。**算法与表一个字节都没改** —— 所以本阶段的输出必须与搬前逐字节相同。
-//   表 21.2 KB，只在这里 include：别把它放回头文件（每个 TU 会各背一份常量）。
 
 #include "xrkit/core/case_fold.h"
 
@@ -12,8 +6,6 @@
 namespace xrkit::core {
 namespace {
 
-// 单个码位的小写映射：返回**追加到 out 的字节数**（0 = 无映射，调用方按原样追加）。
-// 多字符映射（`U+0130` 那种）按 UTF-8 直接追加进去。
 std::size_t case_fold_append_one(std::uint32_t cp, std::string& out) {
     // ① 多字符例外（极少数，先查；数量很小）
     for (unsigned int i = 0; i < kCaseFoldMultiCount; ++i) {
@@ -37,7 +29,6 @@ std::size_t case_fold_append_one(std::uint32_t cp, std::string& out) {
             lo = mid + 1;
         } else {
             const std::uint32_t low = kCaseFoldRuns[mid][1] + (cp - first);
-            // 小写结果一律 ≤ U+10FFFF ⇒ 按 UTF-8 编码（这里只需 1~4 字节，手写比依赖 locale 稳）
             char buf[4];
             std::size_t n = 0;
             if (low < 0x80) {
