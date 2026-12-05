@@ -1,3 +1,14 @@
+// xrkit::plugin —— **引擎调用门面的默认表**（插件改装 P7a，用户拍板的方案 3）。
+//
+// ★ 这份实现住在**引擎**层（不是外壳）：它只调用 `xrkit::engine::*`，**不依赖 Qt、也不依赖
+//   外壳的任何服务**；而 CLI（`xrkit_cli.exe --py-plugins`）同样是插件宿主 —— 实现在外壳里时
+//   实测 CLI 里的插件调 `font_size_slots()` 拿到的是 None，而"让 CLI 也装上门面"就得让 CLI
+//   链接外壳 ⇒ 把 Qt 拖进 CLI（J5 那条"引擎不许 include Qt"的意义就没了）。
+// ⇒ 默认表放引擎、外壳可 `set_engine_facade()` 覆盖/扩展。
+//
+// 本文件只做**转发**（门面签名 → 引擎函数），**不在这一层加业务逻辑**：阈值/默认值/文案一律
+// 从引擎拿，别在这里抄第二份 —— 本仓已经因为"旁边再写一份差不多的"被门禁拦下过两次。
+// 枚举一律**转成字符串**（"ok"/"japanese"/"missing"/"unknown"）：数字枚举一变序就静默错。
 
 #include "xrkit/engine/plugin/engine_facade.h"
 
@@ -83,6 +94,9 @@ XmlCompareResult to_facade(const exml::XmlCompareResult& native) {
     out.encoding_a = native.encoding_a;
     out.encoding_b = native.encoding_b;
     out.error = native.error;
+    // ★ 故意**不转** `id_text_a/id_text_b`：那是"明细里要看原文"的内部表，
+    //   而明细文本由引擎的 inline/full_detail 渲染 ⇒ 插件不需要它
+    //   （传过去只会诱使插件自己拼一份明细，两处口径就会分叉）。
     return out;
 }
 
@@ -206,6 +220,7 @@ const char* video_conflict_code(evideo::OutputConflict conflict) {
 }
 
 
+// ── ★★ P14-0b：合并树的**句柄表**（门面只跨值 ⇒ 有状态对象要拿句柄换）──────────
 std::map<int, efs::MergeTree>& tree_handles() {
     static std::map<int, efs::MergeTree>* instance = new std::map<int, efs::MergeTree>();
     return *instance;
@@ -273,7 +288,7 @@ const EngineFacade kFontFacade = {
         return sizes;
     },
 
-    /* 编码转换相关接口：编码表、批量转换、备份和统计 CSV。 */
+    /* ★★ P9a：convert 页那一组（源/目标编码表 + 批量转换 + 备份三件 + 统计 CSV） */
     /* text_encodings：两张表的**唯一一份**在 `engine/text/encodings.cpp` */
     []() {
         TextEncodings out;
@@ -296,7 +311,7 @@ const EngineFacade kFontFacade = {
         native.backup_suffix = options.backup_suffix;
         etext::BatchHooks native_hooks;
         native_hooks.should_stop = hooks.should_stop;
-        native_hooks.gate = hooks.gate;
+        native_hooks.gate = hooks.gate;   // ★ P9b：暂停闸门（返回 false ⇒ 引擎停下）
         native_hooks.message = hooks.message;
         native_hooks.progress = hooks.progress;
         const etext::BatchOutcome result = etext::convert_batch(native, native_hooks);
@@ -324,6 +339,7 @@ const EngineFacade kFontFacade = {
         out.override_decl = result.override_decl;
         out.used_mismatch = result.used_mismatch;
         out.cancelled = result.cancelled;
+        // ★★ P17-122：把"需要确认"作为**具名字段**透出去（不再让上层从 `exit_code` 猜）
         out.needs_confirm = result.needs_confirm;
         out.confirm_question = result.confirm_question;
         out.stop_reason = result.stop_reason;
@@ -339,7 +355,7 @@ const EngineFacade kFontFacade = {
         native.extensions = options.extensions;
         etext::BatchHooks native_hooks;
         native_hooks.should_stop = hooks.should_stop;
-        native_hooks.gate = hooks.gate;
+        native_hooks.gate = hooks.gate;   // ★ P9b：暂停闸门（返回 false ⇒ 引擎停下）
         native_hooks.message = hooks.message;
         native_hooks.progress = hooks.progress;
         const etext::BackupTaskResult result = etext::restore_backups(native, native_hooks);
@@ -365,7 +381,7 @@ const EngineFacade kFontFacade = {
         native.extensions = options.extensions;
         etext::BatchHooks native_hooks;
         native_hooks.should_stop = hooks.should_stop;
-        native_hooks.gate = hooks.gate;
+        native_hooks.gate = hooks.gate;   // ★ P9b：暂停闸门（返回 false ⇒ 引擎停下）
         native_hooks.message = hooks.message;
         native_hooks.progress = hooks.progress;
         const etext::BackupTaskResult result = etext::clear_backups(native, native_hooks);
@@ -453,7 +469,7 @@ const EngineFacade kFontFacade = {
         out.cancelled = stats.cancelled;
         return out;
     },
-    /* XML 对比接口：模式表、两套比较、明细渲染和 CSV。 */
+    /* ★★ P11a：xml 页那一组（模式表 / 两套对比 / 引擎渲染的明细 / CSV） */
     /* xml_modes：内置模式表（下拉与内部键的唯一来源） */
     []() {
         std::vector<XmlMode> out;
@@ -550,6 +566,7 @@ const EngineFacade kFontFacade = {
         XmlDirDiffReport out;
         out.total = report.total;
         out.cancelled = report.cancelled;
+        // ★★ P17-10（02 F-05）：遍历错误必须跟着透出去（插件页 / headless 都读它）
         out.errors = report.errors;
         for (const exml::DirDiffRow& row : report.rows) {
             out.rows.push_back({to_facade(row.result), row.kind});
@@ -661,7 +678,7 @@ const EngineFacade kFontFacade = {
     [](const std::string& key) { return efs::format_key_is_sqfs(key); },
     /* fs_format_is_auto：这个键是不是「auto」（自洽判定；歧义时显式拒绝） */
     [](const std::string& key) { return efs::format_key_is_auto(key); },
-    /* fs_is_package_name：判断文件名是否是包文件。 */
+    /* fs_is_package_name：这个文件名像不像包（1.x `_is_pack_file`） */
     [](const std::string& path) { return efs::is_package_file_name(path); },
     /* fs_pack_ext_for：封包产物的扩展名（sqfs ⇒ .sqfs；其余 ⇒ .<内部键>.db） */
     [](const std::string& key) { return efs::pack_ext_for(key); },
@@ -716,6 +733,8 @@ const EngineFacade kFontFacade = {
     },
     /* fs_loose_entries：散装目录的条目表（error 非空 = 没读成） */
     [](const std::string& root, std::string& error, FsLooseInfo* info) {
+        // ★★ P17-134：把引擎的 `LooseInfo`（截断标志＋可读理由）**透到门面**，
+        //   否则「到上限」这条信号在跨门面时丢失（复审计 09 分册 ③）。
         efs::LooseInfo native;
         const std::vector<efs::EntryInfo> items = efs::loose_entries(root, error, &native);
         std::vector<FsEntry> out;
@@ -733,6 +752,8 @@ const EngineFacade kFontFacade = {
     [](const std::vector<std::string>& paths) { return efs::sort_sources_by_basename(paths); },
     /* fs_tree_build：建合并树 ⇒ 返回**句柄**（用完要 fs_tree_free） */
     [](const std::vector<FsTreeSource>& sources) {
+        // ★ 口径：`build_tree` 只吃**单源**、不做合并 ⇒ 第一个源建树，其余逐个 `merge`
+        //   （`source_index` 就是它们在入参里的下标；后者赢 == 1.x 的加载顺序）
         efs::MergeTree tree;
         for (size_t index = 0; index < sources.size(); ++index) {
             efs::MergeInput input;
@@ -840,14 +861,18 @@ const EngineFacade kFontFacade = {
     },
     /* fs_decrypt_output_dir：解密产物的落点（两边同源，避免"二次解密"） */
     []() { return plugin::decrypt_output_dir(); },
-    /* fs_package_entries：读取包内条目表；info 非空时返回读取字节数、是否使用 seek
-       以及退回整包读取的原因。 */
+    /* fs_package_entries：包内条目表（96 字节超块判 SquashFS / 否则按 DB 自动判定 + 回退键）。
+       ★★ P17-85（01 F-09 收尾）：`info` 非空 ⇒ 把"这次是怎么读的"抄给调用方
+       （读了多少字节 / 走没走 seek / 为什么不得不整包读）—— 界面与 Python 靠它做可观测。 */
     [](const std::string& path, const std::string& db_fallback_key, std::string& error,
        FsPackageInfo* info = nullptr) {
         std::vector<FsEntry> out;
         efs::DbReadInfo read_info;
         for (const efs::EntryInfo& item : efs::package_entries(
                  path, efs::format_key_to_db(db_fallback_key), error,
+                 // ★ 参数注释**不要**写成块注释（哪怕只是在行注释里引用它的字面量也不行）——
+                 //   `check_facade_order.py` 的标签正则会把它当成一个聚合初始化项
+                 //   （本批实测踩到两次：多出一项 `registry` ⇒ 整张门面表从那一项起全部错位）。
                  nullptr, &read_info)) {
             out.push_back({item.path, item.is_dir, item.size});
         }
@@ -947,6 +972,10 @@ const EngineFacade kFontFacade = {
             native.push_back(std::move(one));
         }
         std::vector<efs::DbNameRewrite> rewrites;
+        // ★★ 2026-10-10（P17-67，审计 01 F-13 的**门面接线**）：这一处**同时覆盖两条调用链** ——
+        //   门面自己的 `fs_pack_db` 与 `py_host.cpp:1694` 的 Python 绑定（后者是**经门面**走的）。
+        //   给了 `&pack_err` ⇒ 启用"4 GiB 窄化"两条检查；命中就**先把 error 塞进既有的 `out.error`
+        //   通道直接返回**（`out.ok` 保持 false），绝不 `write_file_atomic` ⇒ 不落空包。
         std::string pack_err;
         const std::vector<uint8_t> raw = efs::pack_db(native, *format, &rewrites, &pack_err);
         if (!pack_err.empty()) {
@@ -1006,6 +1035,7 @@ const EngineFacade kFontFacade = {
             }
             const std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)),
                                             std::istreambuf_iterator<char>());
+            // ★ 先备份（还原要靠它）；备份路径＝<backup_root>/<rel>
             if (!backup_root.empty()) {
                 const std::filesystem::path backup =
                     core::path_from_utf8(backup_root) / core::path_from_utf8(item.rel);
@@ -1018,7 +1048,7 @@ const EngineFacade kFontFacade = {
                         out.failures.push_back(item.rel + "：备份原件失败（" + ec.message() + "）");
                         continue;
                     }
-                    out.overwritten.push_back(item.rel);
+                    out.overwritten.push_back(item.rel);   // ★ 覆盖必须可见
                 }
                 out.backup_dir = backup_root;
             }

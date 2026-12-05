@@ -20,7 +20,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
-#include <QTimer>
+#include <QTimer>   // ★ P17-7（03 F-06）：取消改成**定时器兜底**（不再 waitForFinished 阻塞主线程）
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -52,6 +52,7 @@ QProcess* new_child_process(QObject* parent) {
 
 QString native(const QString& path) { return QDir::toNativeSeparators(path); }
 
+// 1.x `_fmt`：面板里"一条媒体"的那几行（顺序、单位、小数位照 1.x）
 QStringList media_lines(const QString& path, const engine::video::MediaInfo& info) {
     QStringList lines;
     lines << xrkit::shell::tr_zh("  文件: %1").arg(QFileInfo(path).fileName());
@@ -93,6 +94,17 @@ QStringList media_lines(const QString& path, const engine::video::MediaInfo& inf
 // ═══════════════════════════════════════════════════════════════════════════
 
 
+// ★★ 2026-10-07（审计补充 F1-1）：**放弃一个子进程对象**的**唯一**实现。
+//
+// 事实（修前）：`cancel_transcode` 的取消超时支走 `deleteLater(); process_ = nullptr;`
+// 却**没有断开**，而 `finished` 回调读的是**成员** `process_`（此刻已是 nullptr）⇒
+//   ① 对 nullptr 调 `deleteLater()`；② 取消超时后**立刻再点转换** ⇒ 旧对象的回调把
+//      **新**的进程对象删掉。同形还有 `probe_process_` / `encoder_process_` 的
+//      `waitForStarted` 失败支、以及 python 自动安装的 `install_process_`。
+//
+// 口径（同类只维护一套）：**先把成员置空**（回调里的守卫立刻生效）→ **再 disconnect**
+// （`kill`/`waitForFinished`/`deleteLater` 期间绝不把 `finished` 派回来）→ 最后 `deleteLater()`。
+// 析构、取消超时、起不来、回调自身收尾**全部**走这里 ⇒ 静态判据只需要盯住这一个函数。
 void VideoPage::discard_process(QProcess*& slot) {
     QProcess* process = slot;
     slot = nullptr;
@@ -136,13 +148,16 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
         if (error != nullptr) *error = xrkit::shell::tr_zh("已经在转码中");
         return false;
     }
-    cancel_token_.reset();
+    cancel_token_.reset();  // 1.x：新一轮要显式 reset（convert() 自己不清零）
     progress_percent_ = 0;
     last_error_.clear();
     last_cancel_message_.clear();
     stderr_tail_.clear();
     output_path_ = native(utf8(request.output));
 
+    // ★★ P-799（2026-11-01 复核）：产品页**从来没有**版本闸门 —— 8.x 的 theora bug
+    //   在 C++ 这条路上一路放行（插件页有、产品页没有 ⇒ 同一纪律两份、先腐坏一份）。
+    //   文案与插件页同一句（"ffmpeg 版本不受支持（8.x 及以上）"）。
     {
         const engine::video::FfmpegPaths paths_now = ensure_ffmpeg();
         if (engine::video::version_rejected(paths_now.version)) {
@@ -157,11 +172,12 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
     const engine::video::TranscodePlan plan = engine::video::plan_transcode(request);
     duration_sec_ = plan.duration;
     if (plan.argv.empty()) {
+        // ★ P-782：空 argv 不是"没写参数"，而是**产不出 OGM**（缺 libtheora/libvorbis）。
         const QString why = plan.error.empty()
                                 ? xrkit::shell::tr_zh("空命令行")
                                 : QString::fromStdString(plan.error);
         if (error != nullptr) *error = why;
-        last_error_ = why;
+        last_error_ = why;   // ★ P-782：页面必须能看到理由（不是只有出参）
         return false;
     }
     QStringList args;
@@ -181,6 +197,7 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
         // 先把进程对象收干净（口径：跑完 / 取消 / 失败都不能留孤儿进程）
         discard_process(process_);
         if (cancel_token_.cancelled()) {
+            // 1.x：取消就**删掉半成品**（不留"看着像成功"的输出）；删没删掉都要**说出来**
             QString detail;
             if (!output_path_.isEmpty() && QFileInfo::exists(output_path_)) {
                 detail = QFile::remove(output_path_)
@@ -212,6 +229,7 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
                 progress_text_->setText(xrkit::shell::tr_zh("失败：ffmpeg 退出码 %1").arg(code));
             }
             log_to_host(xrkit::shell::tr_zh("视频转换失败：") + last_error_);
+            // 1.x：失败时输出文件**保留**供排障（只有取消才删）
         } else {
             progress_percent_ = 100;
             if (progress_ != nullptr) progress_->setValue(100);
@@ -220,12 +238,16 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
                     xrkit::shell::tr_zh("完成: %1").arg(QFileInfo(output_path_).fileName()));
             }
             log_to_host(xrkit::shell::tr_zh("视频转换完成：") + output_path_);
+            // 1.x：转换完成后**再解析一次产物**，并把结果贴到面板（不是抹掉原对比）
             start_probe(output_path_, ProbeTarget::Result);
         }
         set_running_ui(false);
         refresh_display();  // 失败原文 / 产物那一屏都要在面板上可见（不静默）
     });
     process_->start();
+    // ★★ 2026-10-10（P17-7，审计 03 F-06 Medium）：**主线程不再等 10 秒**（见
+    //   `wait_for_start_probed` 的说明）。同步只判"确定起不来"，晚一拍的失败由下面的
+    //   `errorOccurred` 兜底（两半缺一不可：只缩短等待会把失败变成静默）。
     connect(process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
         if (shutting_down_ || err != QProcess::FailedToStart) return;
         last_error_ = xrkit::shell::tr_zh("启动失败：%1（进程随后才报）")
@@ -240,6 +262,8 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
         last_error_ = xrkit::shell::tr_zh("启动失败：%1（程序 %2）")
                           .arg(process_->errorString())
                           .arg(QString::fromStdString(plan.argv.front()));
+        // ★ 2026-10-07（F1-1）：与 cancel_transcode 同一口径 —— **先置空再断开**
+        //   （`waitForStarted` 超时返回 false 时进程仍可能随后真的起来并派 `finished`）。
         discard_process(process_);
         if (error != nullptr) *error = last_error_;
         if (progress_text_ != nullptr) progress_text_->setText(xrkit::shell::tr_zh("失败：") + last_error_);
@@ -253,7 +277,7 @@ bool VideoPage::start_transcode(const engine::video::TranscodeRequest& request, 
 }
 
 void VideoPage::cancel_transcode() {
-    cancel_token_.cancel();
+    cancel_token_.cancel();  // 令牌先置位（1.x `Converter.cancel()` 的第一件事）
     if (process_ == nullptr) {
         // 没在跑也要说出来（"点了取消但什么都没发生"最容易被当成静默失败）
         last_cancel_message_ = xrkit::shell::tr_zh("已取消：当前没有在跑的转换");
@@ -262,13 +286,31 @@ void VideoPage::cancel_transcode() {
     }
     log_to_host(xrkit::shell::tr_zh("视频转换：用户取消"));
     process_->kill();
+    // ★★ 2026-10-10（P17-7，审计 03 F-06 Medium）：**取消不再在主线程上等 5 秒**。
+    //   事实（修前）：`kill()` 之后紧跟 `waitForFinished(5000)` —— 它跑在按钮回调这条
+    //   **主线程**路径上，ffmpeg 不响应 kill 时界面就冻结 5 秒（Windows 上还会标"无响应"）。
+    //   改法：改成**定时器兜底**（`QTimer::singleShot`，非阻塞）—— 到点还没收干净才走
+    //   "取消超时"那一支；正常情况下 `finished` 回调会先把 `process_` 置空 ⇒ 定时器空转。
+    //   判据：run_ci 的 shell-smoke 静态锁要求 `waitForFinished` 不再出现在取消路径上
+    //   （只允许析构里那个 2 秒的收尾等待）。
     QProcess* const cancelled_process = process_;
     const QString cancelled_output = output_path_;
     const quint64 cancelled_seq = run_seq_;
     QTimer::singleShot(5000, this, [this, cancelled_process, cancelled_output, cancelled_seq] {
+        // 只处理“被取消的那一次”。5 秒内用户又起点转换 ⇒ run_seq_ 已变，
+        // 不能拿成员去杀新进程/删新产物（审计 F-135/R-2）。
         if (run_seq_ != cancelled_seq || process_ == nullptr || process_ != cancelled_process) return;
+        // 5 秒没死透 ⇒ 如实报（不假装停了），并把对象收干净。
+        // ★★ 2026-10-07（审计补充 F1-1）：**必须走 `discard_process`**（先置空、再
+        //   `disconnect()`、最后 `deleteLater()`）。修前这一支只 `deleteLater(); process_ = nullptr;`
+        //   而**没有断开** ⇒ 这个对象还在事件循环里排着队、进程也可能随后才退出 ⇒
+        //   `finished` 会派回来，回调读的**成员** `process_` 已是 nullptr：
+        //     ① 对 nullptr 调 `deleteLater()`；② 取消超时后立刻再点转换 ⇒ 旧对象的回调
+        //        把**新**的进程对象删掉。析构里早就有正确写法可对照（`process->disconnect()`）。
         discard_process(process_);
         last_error_ = xrkit::shell::tr_zh("取消超时：ffmpeg 没在 5 秒内退出（进程已放弃等待）");
+        // ★ 同 F3：超时支不许**留半成品**（正常取消那条路会删，这里原来漏了）——
+        //   否则用户看到的是一个"看着像成功"的输出文件。删没删掉都要说出来。
         if (!cancelled_output.isEmpty() && QFileInfo::exists(cancelled_output)) {
             last_error_ += QFile::remove(cancelled_output)
                                ? xrkit::shell::tr_zh("；已删除半成品文件 %1").arg(cancelled_output)
@@ -281,14 +323,26 @@ void VideoPage::cancel_transcode() {
     });
 }
 
+// ★★ 2026-10-10（P17-7，审计 03 F-06 Medium）：**起进程时的"短窗口探测"（唯一一份）**。
+//   修前四个调用点都是 `waitForStarted(10000)` —— 跑在按钮回调 / `apply_file` /
+//   `request_transcode` 这条**主线程**路径上，进程启动慢（exe 缺依赖、杀软拦截、
+//   网络盘上的 python）时界面冻结，Windows 上被标成"无响应"。审计原文：
+//   「对 10s 的 `waitForStarted` 尤其代价高」。
+//   语义（**保住既有同步契约，同时不再长阻塞**）：
+//     · 返回 true  ⇔ "这一刻没有确凿的启动失败"（可能仍在 Starting）—— 调用方照常往下走；
+//     · 返回 false ⇔ 进程**已经确定没起来**（`NotRunning`，Windows 上 exe 不存在/无权执行
+//       几乎立刻就是这一态）—— 调用方走既有的"失败 + 给理由"那一支。
+//   剩下的"晚一拍才失败"由各调用点接的 `&QProcess::errorOccurred` 兜底（**零静默**：
+//   失败理由一样要写到状态标签 + 宿主日志里）。两半缺一不可 —— 只缩短等待会让失败变静默。
 bool VideoPage::wait_for_start_probed(QProcess* process) {
-    static constexpr int kStartProbeMs = 500;
+    static constexpr int kStartProbeMs = 500;   // 修前 10 000
     if (process == nullptr) return false;
     if (process->waitForStarted(kStartProbeMs)) return true;
     return process->state() != QProcess::NotRunning;
 }
 
 void VideoPage::handle_stderr_text(const QString& text) {
+    // 1.x：**每一行** stderr 上先看取消、再抓 `time=`（顺序不能颠倒）；进度口径在引擎里。
     const std::string raw = text.toUtf8().toStdString();
     size_t start = 0;
     while (start <= raw.size()) {
@@ -338,6 +392,7 @@ engine::video::FfmpegPaths VideoPage::ensure_ffmpeg() {
 }
 
 QString VideoPage::ffmpeg_search_summary() const {
+    // 8.1：只认两处。用户 2026-10-04 红线：「不能静默报错」⇒ 找不着时要**报出试过哪些路径**。
     const std::string config = xrkit::core::load_user_value("ffmpeg", "path");
     const QString app_dir = utf8(xrkit::core::app_dir());
     const QString local = QDir(app_dir).filePath(QStringLiteral("ffmpeg.exe"));
@@ -358,6 +413,7 @@ QString VideoPage::last_stderr_tail() const {
 
 
 bool VideoPage::probe_result_is_stale(ProbeTarget target, const QString& path) const {
+    // 每个目标各有自己的"当前文本"；Result 用输出框（修前只看了源/参考 ⇒ Result 必被误杀）。
     QString current;
     switch (target) {
         case ProbeTarget::Source: current = source_edit_ != nullptr ? source_edit_->text().trimmed() : QString(); break;
@@ -375,6 +431,8 @@ void VideoPage::start_probe(const QString& path, ProbeTarget target) {
     if (path.isEmpty()) return;
     // 共享 busy：降级探针在跑也算忙（否则快速换文件会并发两条探针）
     if (probe_process_ != nullptr || text_probe_process_ != nullptr) {
+        // ★ 2026-11-01（HA 复核）：只挡并发会**丢请求**（A 在跑、选 B 被跳过 ⇒ B 永远"正在解析"）。
+        //   改成 latest wins：取消旧探针，起新的。取消本身留痕（不静默）。
         note_skip(xrkit::shell::tr_zh("换文件 ⇒ 取消上一份参数解析（%1）").arg(native(path)));
         if (probe_process_ != nullptr) {
             probe_process_->disconnect();
@@ -390,6 +448,7 @@ void VideoPage::start_probe(const QString& path, ProbeTarget target) {
     probe_note_.clear();   // 正常路径先清掉旧的降级说明
     const engine::video::FfmpegPaths paths = ensure_ffmpeg();
     if (paths.ffprobe.empty()) {
+        // ★ P-798（复核）：降级条件是"**不可用**"，不只是"没找到"。
         if (paths.found) {
             start_text_probe(path, target, xrkit::shell::tr_zh("没找到 ffprobe"));
             return;
@@ -441,6 +500,7 @@ void VideoPage::start_probe(const QString& path, ProbeTarget target) {
         QStringList{QStringLiteral("-v"), QStringLiteral("quiet"), QStringLiteral("-print_format"),
                     QStringLiteral("json"), QStringLiteral("-show_format"),
                     QStringLiteral("-show_streams"), native(path)});
+    // ★★ P17-7（03 F-06）：晚一拍的启动失败也要有理由（见 `wait_for_start_probed`）
     connect(probe_process_, &QProcess::errorOccurred, this,
             [this, path, target](QProcess::ProcessError err) {
                 if (shutting_down_ || err != QProcess::FailedToStart) return;
@@ -456,6 +516,8 @@ void VideoPage::start_probe(const QString& path, ProbeTarget target) {
             });
     if (!wait_for_start_probed(probe_process_)) {
         const QString reason = xrkit::shell::tr_zh("起不了 ffprobe：%1").arg(probe_process_->errorString());
+        // ★ 2026-10-07（F1-1）：**先置空再断开** —— 否则这个对象随后派 `finished` 时，
+        //   回调读的是成员 `probe_process_`（已经是 nullptr）⇒ 对 nullptr 解引用。
         discard_process(probe_process_);
         if (ensure_ffmpeg().found) {
             start_text_probe(path, target, reason);
@@ -466,6 +528,9 @@ void VideoPage::start_probe(const QString& path, ProbeTarget target) {
 }
 
 void VideoPage::start_text_probe(const QString& path, ProbeTarget target, const QString& why) {
+    // ★ P-798：`ffmpeg -i` 的 stderr 是**给人看的**，但比"什么都拿不到"强。
+    //   逐行回调收集（不要 stderr_tail：它只留尾部，Stream # 行在前会被截掉）。
+    //   退出码非 0 是正常的（真 ffmpeg 没有输出目标时也返回 1）⇒ 只看能否解析出流。
     const engine::video::FfmpegPaths paths = ensure_ffmpeg();
     if (text_probe_process_ != nullptr) {
         note_skip(xrkit::shell::tr_zh("上一份文件的降级探测还在跑 ⇒ 暂不解析 %1").arg(native(path)));
@@ -516,6 +581,9 @@ void VideoPage::start_text_probe(const QString& path, ProbeTarget target, const 
                 discard_process(text_probe_process_);
                 apply_probe_result(path, target, engine::video::MediaInfo(), reason);
             });
+    // ★ 注意：`ffmpeg -i` 是**立刻退出**的（没有输出目标时返回 1）⇒ 不能套用
+    //   `wait_for_start_probed` 的"起来了吗"判据（它会看到 NotRunning 就当起不来）。
+    //   成败只看 finished 回调里解析出的 stderr。
     text_probe_process_->start(QString::fromStdString(paths.ffmpeg),
                                QStringList{QStringLiteral("-hide_banner"), QStringLiteral("-nostdin"),
                                            QStringLiteral("-i"), native(path)});
@@ -554,6 +622,7 @@ void VideoPage::start_encoder_scan() {
     });
     encoder_process_->start(QString::fromStdString(paths.ffmpeg),
                             QStringList{QStringLiteral("-encoders")});
+    // ★★ P17-7（03 F-06）：晚一拍的启动失败也要有理由（见 `wait_for_start_probed`）
     connect(encoder_process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
         if (shutting_down_ || err != QProcess::FailedToStart) return;
         const QString reason = xrkit::shell::tr_zh("起不了 ffmpeg（随后才报）：%1")
@@ -564,6 +633,7 @@ void VideoPage::start_encoder_scan() {
     });
     if (!wait_for_start_probed(encoder_process_)) {
         const QString reason = xrkit::shell::tr_zh("起不了 ffmpeg：%1").arg(encoder_process_->errorString());
+        // ★ 2026-10-07（F1-1）：同 `probe_process_` —— 先置空再断开。
         discard_process(encoder_process_);
         complete_encoder_scan(false, reason);
     }
@@ -594,7 +664,7 @@ void VideoPage::apply_file(const QString& path, bool is_reference) {
     } else {
         source_probed_ = false;
         source_probe_error_.clear();
-        auto_output();
+        auto_output();  // 1.x：只有**源**落地时才重推默认输出名（`_on_source` → `_auto_output`）
     }
     start_probe(path, is_reference ? ProbeTarget::Reference : ProbeTarget::Source);
     if (!encoders_scanned_ && encoder_process_ == nullptr) start_encoder_scan();
@@ -639,6 +709,7 @@ void VideoPage::apply_probe_result(const QString& path, ProbeTarget target,
             break;
     }
     if (bad && target != ProbeTarget::Result) {
+        // 失败**不静默**：进面板 + 进日志（1.x 是弹窗，本项目口径是不阻塞）
         const QString what = target == ProbeTarget::Source ? xrkit::shell::tr_zh("源文件")
                                                            : xrkit::shell::tr_zh("参考 OGM");
         log_to_host(xrkit::shell::tr_zh("视频转换：%1 参数解析失败 —— %2").arg(what).arg(error));
@@ -647,17 +718,23 @@ void VideoPage::apply_probe_result(const QString& path, ProbeTarget target,
     refresh_buttons();
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 输出（**文件**）与默认名（1.x `_auto_output` / `_browse_output`）
+// ═══════════════════════════════════════════════════════════════════════════
 
 QString VideoPage::default_output_path() const {
     const QString source = source_edit_->text().trimmed();
     if (source.isEmpty()) return QString();
     const QFileInfo src(source);
     const QDir source_dir = src.absoluteDir();
-    const QString stem = src.completeBaseName();
+    const QString stem = src.completeBaseName();  // 1.x `Path.with_suffix` 保留主名
     QString out = source_dir.filePath(stem + QStringLiteral(".ogm"));
     const QString reference = reference_edit_->text().trimmed();
     if (!reference.isEmpty()) {
+        // 1.x：有参考 ⇒ 输出落到**参考所在目录**（同主名）
         out = QFileInfo(reference).absoluteDir().filePath(stem + QStringLiteral(".ogm"));
+        // 源与参考同目录同主名时（X.mp4 + X.ogm），上面算出来的输出就是**参考文件本身**。
+        // 1.x 原实现只靠一次"覆盖?"确认挡着 —— 这里直接改到源文件目录，避免默认值指向输入。
         if (QDir::cleanPath(out).compare(QDir::cleanPath(QFileInfo(reference).absoluteFilePath()),
                                          Qt::CaseInsensitive) == 0) {
             out = source_dir.filePath(stem + QStringLiteral(".new.ogm"));
@@ -667,7 +744,7 @@ QString VideoPage::default_output_path() const {
 }
 
 void VideoPage::auto_output() {
-    if (source_edit_->text().trimmed().isEmpty()) return;
+    if (source_edit_->text().trimmed().isEmpty()) return;  // 1.x：没有源就不动输出框
     const QString out = default_output_path();
     if (!out.isEmpty() && output_edit_->text() != out) output_edit_->setText(out);
 }
@@ -675,12 +752,14 @@ void VideoPage::auto_output() {
 void VideoPage::browse_output() {
     // ① 起点 = `resolve_dialog_start`（继承上次的选择 → 唯一源所在目录 → 工具目录）
     const QString start = resolve_dialog_start(output_dialog_start());
+    // ② 默认文件名 = 1.x 规则推出来的那个（`_auto_output`）
     const QString initial = QFileInfo(default_output_path()).fileName();
     const QString picked = ask_save_output(start, initial);
     if (!picked.isEmpty()) output_edit_->setText(native(picked));
 }
 
 QString VideoPage::ask_save_output(const QString& start_dir, const QString& initial_name) {
+    // 1.x `asksaveasfilename(defaultextension=".ogm", filetypes=[("OGM 视频","*.ogm")])`
     QString initial = start_dir;
     if (!initial_name.isEmpty()) initial = QDir(start_dir).filePath(initial_name);
     return QFileDialog::getSaveFileName(this, xrkit::shell::tr_zh("保存为 OGM"), initial,
@@ -693,10 +772,15 @@ QString VideoPage::ask_open_file(const QString& title, const QString& filter,
 }
 
 bool VideoPage::confirm_overwrite(const QString& reason) {
+    // ★ 2026-10-07（审计补充 F1-2）：`-y` 恒在 argv 里 ⇒ 覆盖前必须**先说清楚再问**。
+    //   文案里带引擎给的第一手理由（哪个文件、为什么会覆盖）。答否 ⇒ 一个字都不写。
     return QMessageBox::question(this, xrkit::shell::tr_zh("确认覆盖"),
                                  reason + xrkit::shell::tr_zh("\n\n要覆盖它吗？")) == QMessageBox::Yes;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 参数面板（1.x `_refresh_display` 的字段）
+// ═══════════════════════════════════════════════════════════════════════════
 
 QString VideoPage::info_panel_text() const {
     QStringList lines;
@@ -707,6 +791,7 @@ QString VideoPage::info_panel_text() const {
                                 const engine::video::MediaInfo& info, const QString& error) {
         lines << QStringLiteral("══ %1 ══").arg(title);
         if (!error.isEmpty()) {
+            // 「探测不到」必须**带原因**（用户 2026-10-04 红线）；文件行由这里自己给
             if (!path.isEmpty()) {
                 lines << QStringLiteral("  文件: %1").arg(QFileInfo(path).fileName());
             }
@@ -787,6 +872,7 @@ QString VideoPage::info_panel_text() const {
                                                          : xrkit::shell::tr_zh("将调整"));
         }
         if (plan.encoder_warning) {
+            // 降级必须可见（1.x 会告警：输出编码与参考不一致）
             lines << xrkit::shell::tr_zh("  ⚠ 没有可用编码器表 ⇒ 回退内置 mpeg4（输出编码可能与参考不一致）");
         }
         lines << QString();
@@ -818,7 +904,7 @@ QString VideoPage::info_panel_text() const {
     }
 
     while (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
-    if (lines.isEmpty()) return xrkit::shell::tr_zh("拖入视频文件查看参数");
+    if (lines.isEmpty()) return xrkit::shell::tr_zh("拖入视频文件查看参数");  // 1.x 的空状态文案
     return lines.join(QLatin1Char('\n'));
 }
 
@@ -832,6 +918,7 @@ void VideoPage::note_skip(const QString& reason) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 bool VideoPage::can_transcode() const {
+    // 1.x：未选源 ⇒ 灰；参考没落地也 ⇒ 灰（参考必需，且"灰着且不解释"是有意为之）
     return source_probed_ && reference_probed_ && process_ == nullptr;
 }
 
@@ -856,7 +943,7 @@ void VideoPage::request_transcode() {
         return;
     }
     if (!reference_probed_) {
-        note_skip(xrkit::shell::tr_zh("参考 OGM 不存在 ⇒ 不转换"));
+        note_skip(xrkit::shell::tr_zh("参考 OGM 没落地（1.x 口径：参考必需）⇒ 不转换"));
         refresh_display();
         return;
     }
@@ -870,6 +957,7 @@ void VideoPage::request_transcode() {
         return;
     }
     if (!encoders_scanned_) {
+        // 编码器表还没扫完 ⇒ 等它（1.x 把它放在工作线程里；这里异步做完再开跑）
         pending_transcode_ = true;
         start_encoder_scan();
         if (progress_text_ != nullptr) {
@@ -877,6 +965,7 @@ void VideoPage::request_transcode() {
         }
         return;
     }
+    // 1.x：输出没有 .ogm 后缀就补上
     QString out = output_edit_->text().trimmed();
     if (out.isEmpty()) {
         out = default_output_path();
@@ -886,6 +975,14 @@ void VideoPage::request_transcode() {
         out += QStringLiteral(".ogm");
         output_edit_->setText(out);
     }
+    // ── ★★ 2026-10-07（审计补充 F1-2 / F1-3）：**起跑前的输出目标守卫** ────────────────
+    //   argv 里恒有 `-y`（1.x 原样）⇒ 覆盖是**静默的**。修前这里零存在性检查，而唯一的
+    //   "防自毁"只作用于**默认名**、且只跟**参考**比 ⇒ 源本身是 `.ogm` 时默认输出＝源文件，
+    //   叠上 `-y` 就是把**输入截断**；手打的输出框同理没有任何校验。
+    //   口径（与"零静默"一致）：
+    //     · 输出 == 源 / == 参考 ⇒ **直接拒**（那是输入，改输出名是唯一出路）；
+    //     · 输出是别的已存在文件 ⇒ **问一次**（答否 ⇒ 不跑，且理由可见）；
+    //     · 其余 ⇒ 照跑。
     engine::video::TranscodeRequest request = build_request(paths);
     request.reference_path = reference_path_.toUtf8().toStdString();
     const engine::video::OutputConflict conflict = engine::video::check_output_conflict(request);
@@ -919,6 +1016,9 @@ void VideoPage::request_transcode() {
 
 VideoPage::VideoPage(QWidget* parent)
     : PageBase(QStringLiteral("video"), xrkit::shell::tr_zh("视频转换"), parent) {
+    // ★ 用户 2026-09-27：「先把我截图的文字全删了」—— 页内说明整段删（六页统一）
+    // ★ 用户 2026-10-04：「视频，一般都是一对一的转换，所以基本上都是**单文件形式**」
+    //   ⇒ 三个输入行都是**单文件**（源 / 参考 OGM / 输出 OGM），每行整行可拖（drop_zone.h）。
     const auto make_edit = [this](const QString& name, const QString& placeholder) {
         auto* edit = new QLineEdit;
         edit->setObjectName(name);
@@ -930,6 +1030,7 @@ VideoPage::VideoPage(QWidget* parent)
     output_edit_ = make_edit(QStringLiteral("video_output"), xrkit::shell::tr_zh("输出 OGM 文件"));
 
     const auto row = [this](const QString& label, QLineEdit* edit, std::function<void()> on_browse) {
+        // ★ 2026-10-04 用户第 1 条：整行成容器 ⇒ "拖到相应区域"
         auto* container = ui::make_transparent_row();
         auto* layout = new QHBoxLayout(container);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -958,6 +1059,11 @@ VideoPage::VideoPage(QWidget* parent)
     body_layout()->addWidget(row(xrkit::shell::tr_zh("输出 OGM："), output_edit_,
                                  [this] { browse_output(); }));
 
+    // 拖进来的路径与"选择…"走**同一份**落地实现：只在**真存在的文件**上起探测
+    //（打字打到一半的路径不存在 ⇒ 不探，免得把半截路径解析失败当成结论）。
+    // ★ 同一个文本只处理一次：`QLineEdit::textChanged` 对一次改动**可能来两趟**
+    //   （实测：不挡住的话第二趟会在第一趟的探测刚结束时又起一次探测，把随后那份文件的
+    //   探测挤成"跳过"——面板上就多出一条莫名其妙的跳过记录）。挡住它＝同一件事不重复做。
     QObject::connect(source_edit_, &QLineEdit::textChanged, this, [this](const QString& text) {
         const QString trimmed = text.trimmed();
         if (trimmed == last_source_request_) return;
@@ -977,6 +1083,7 @@ VideoPage::VideoPage(QWidget* parent)
         }
     });
 
+    // ── 「视频参数」面板（1.x `:531-542`）：只读、可选中、等宽 ──
     info_ = new QPlainTextEdit;
     info_->setObjectName(QStringLiteral("video_info"));
     info_->setReadOnly(true);
@@ -996,6 +1103,7 @@ VideoPage::VideoPage(QWidget* parent)
     info_pane->add_content(info_, 1);
     body_layout()->addWidget(info_pane, 1);
 
+    // ── 进度（1.x `:561-562`）──
     progress_ = new QProgressBar;
     progress_->setObjectName(QStringLiteral("video_progress"));
     progress_->setRange(0, 100);
@@ -1022,22 +1130,27 @@ VideoPage::VideoPage(QWidget* parent)
     setup_button_->setObjectName(QStringLiteral("video_setup"));
     QObject::connect(setup_button_, &QPushButton::clicked, this, [this] { request_setup(); });
 
+    // 1.x：取消按钮平时**不出现**，跑起来才出现在主按钮左边（`:579-583`）
     cancel_button_ = add_action(xrkit::shell::tr_zh("取消"));
     cancel_button_->setObjectName(QStringLiteral("video_cancel"));
     cancel_button_->setVisible(false);
     QObject::connect(cancel_button_, &QPushButton::clicked, this, [this] { cancel_transcode(); });
 
+    // 1.x 主按钮（`:574-577`）：未选源时置灰，点击走 start_transcode
     convert_button_ = add_action(xrkit::shell::tr_zh("转换为 OGM"));
     convert_button_->setObjectName(QStringLiteral("video_convert"));
     convert_button_->setEnabled(false);
     QObject::connect(convert_button_, &QPushButton::clicked, this, [this] { request_transcode(); });
 
+    // ★ 用户 2026-11-02：**启动即扫自带 ffmpeg**，不要停在"未检测 ffmpeg"。
+    //   `ensure_ffmpeg()` 只在没有注入结论时碰 locator（夹具路径不受影响）。
     ensure_ffmpeg();
     refresh_status();
     refresh_buttons();
 }
 
 QString VideoPage::video_filter() {
+    // ★ 单一来源：过滤器从 engine::video 的能力清单生成（不许再抄字面量）
     QStringList patterns;
     for (const std::string& ext : engine::video::supported_containers()) {
         patterns << QStringLiteral("*.") + utf8(ext);
@@ -1052,6 +1165,8 @@ QString VideoPage::status_text() const {
         QString text = QStringLiteral("✓ ffmpeg: ") + utf8(resolved.ffmpeg);
         // 内置 ffmpeg 已经可用；ffprobe 只是可选的精确探测件，不再在状态行提示。
         if (resolved.ffmpeg_from_config) text += xrkit::shell::tr_zh("（user.ltx 手动指定）");
+        // ★ 2026-11-02：参考**应当**是 OGM。不是 .ogm 时提示一句（不拒绝）：降级探测下
+        //   拿不到流码率时会走 `-q:v 7`，码率匹配可能退化。
         const QString ref = reference_edit_ != nullptr ? reference_edit_->text().trimmed() : QString();
         if (!ref.isEmpty() && !ref.endsWith(QStringLiteral(".ogm"), Qt::CaseInsensitive)) {
             text += xrkit::shell::tr_zh("（参考不是 OGM：码率匹配可能退化，将走 -q:v 7）");
@@ -1060,6 +1175,7 @@ QString VideoPage::status_text() const {
     }
     switch (locator_.state()) {
         case engine::video::ProbeState::NotProbed:
+            // ★ 探测之前**不显示 ✗**（那就是在断言"没有"，而我们还没查）
             return xrkit::shell::tr_zh("未检测 ffmpeg");
         case engine::video::ProbeState::Found: {
             const engine::video::FfmpegPaths paths = resolve_ffmpeg();
@@ -1070,6 +1186,7 @@ QString VideoPage::status_text() const {
             return text;
         }
         case engine::video::ProbeState::Missing:
+            // 用户 2026-10-04 红线：找不到要**报出试过哪些路径**，不能只给一行泛泛的话
             return xrkit::shell::tr_zh("✗ 没找到 ffmpeg（只认 user.ltx 与程序目录）—— ") +
                    ffmpeg_search_summary();
     }
@@ -1090,6 +1207,8 @@ void VideoPage::refresh_buttons() {
 }
 
 void VideoPage::set_running_ui(bool running) {
+    // 1.x `_set_ui_state`：跑起来就禁主按钮、亮取消；同时禁掉"设置 ffmpeg"
+    //（否则转换途中换掉 ffmpeg，正在跑的进程就成孤儿）
     if (convert_button_ != nullptr) convert_button_->setEnabled(!running && can_transcode());
     if (cancel_button_ != nullptr) cancel_button_->setVisible(running);
     if (detect_button_ != nullptr) detect_button_->setEnabled(!running);
@@ -1129,6 +1248,7 @@ QWidget* VideoPage::request_setup() {
         QStringLiteral("没找到 ffmpeg。请把 ffmpeg.exe 放到程序目录，或用「手动选择」指定 "
                        "ffmpeg.exe / ffprobe.exe 的位置。")));
     auto* buttons = new QHBoxLayout;
+    // ★ 2026-11-02（决策）：自动安装退役 ⇒ 两按钮
     auto* choose = new QPushButton(xrkit::shell::tr_zh("手动选择"));
     auto* later = new QPushButton(xrkit::shell::tr_zh("稍后"));
     buttons->addWidget(choose);

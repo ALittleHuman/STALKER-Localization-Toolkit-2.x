@@ -40,7 +40,9 @@ bool is_file(const fs::path& p) {
     return fs::is_regular_file(p, ec);
 }
 
+// 读整个 ltx（Cyrillic/UTF-8 都当字节读；键值只做 ASCII 比较）
 std::string read_text(const fs::path& p) {
+    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string out;
     std::string read_error;
     if (!xrkit::core::read_file_capped(xrkit::core::path_to_utf8(p), out, read_error)) return {};
@@ -176,6 +178,9 @@ LangPackModel scan_lang_pack(const std::string& root) {
         return model;
     }
 
+    // ③ lang：localization.ltx 的 [string_table] language
+    // ★ 2026-11-09：**不再静默默认 rus** —— 没有 localization.ltx 就留空，
+    //   由页面/用户显式选择（证据来源另记一条，零静默）。
     model.lang.clear();
     if (const fs::path loc = config_dir / "localization.ltx"; is_file(loc)) {
         for (const auto& sec : parse_ltx(read_text(loc))) {
@@ -203,6 +208,8 @@ LangPackModel scan_lang_pack(const std::string& root) {
         model.font_slots.push_back(std::move(slot));
     }
 
+    // ⑤ 资源证据：矢量 fonts/<lang>/*.ttf vs 位图 textures/ui/ui_font_*.dds
+    // ★ 2026-11-09：lang 未知时**不拼空目录**（`fonts/` 根不是语言目录）。
     if (!model.lang.empty()) {
         const fs::path ttf_dir = base / "fonts" / model.lang;
         model.ttf_count = count_ext(ttf_dir, ".ttf");

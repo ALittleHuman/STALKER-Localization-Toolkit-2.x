@@ -1,6 +1,10 @@
+// xrkit_app —— 2.x Qt6 外壳入口（M2）。
+//
+// 只负责正常 GUI 和宿主诊断；离屏自检已拆到独立 xrkit_smoke.exe（RC2 起）。
 
 #include "xrkit/core/log.h"
 #include "xrkit/core/theme.h"
+// ★ P2c：宿主诊断（`--python-host` / `--py-plugins`）走引擎层唯一实现（见下面的分支）
 #include "xrkit/engine/plugin/py_host.h"
 #include "host_update.h"
 #include "hub.h"
@@ -47,6 +51,12 @@ int main(int argc, char** argv) {
     QStringList args;
     for (int i = 1; i < argc; ++i) args << QString::fromUtf8(argv[i]);
 
+    // ★★ 插件改装 P2c/P7d：`--python-host` / `--py-plugins [目录]` / `--ui-facade` /
+//   `--py-plugin-call [目录] [JSON]` —— **不建 QApplication**，
+    //   直接跑宿主诊断后退出。为什么 GUI exe 也要开这两个开关：**发行包里只有
+    //   `xrkit_app.exe`**（没有 CLI），而"包内自带的 Python 到底能不能起来、能不能加载 `.py`"
+    //   必须在**包内**判（见 `scripts/package.ps1` 的包内自检）。与 CLI 的同名动作共用
+    //   引擎层**唯一一份**实现 ⇒ 输出行格式逐字相同、不会分叉。
     if (args.contains(QStringLiteral("--python-host")) ||
         args.contains(QStringLiteral("--py-plugins")) ||
            args.contains(QStringLiteral("--py-plugin-call")) ||
@@ -62,7 +72,14 @@ int main(int argc, char** argv) {
             });
         return probe_rc;
     }
+    // ★ 屏幕自适应诊断：打印「启动时按当前屏幕算出来的缩放与窗口尺寸」然后退出。
+    //   为什么要有它：离屏自检只验了纯函数；这条分支验的是**真实启动路径**
+    //   （QScreen 逻辑 DPI → snap → set_ui_scale → 窗口尺寸），可配合 QT_SCALE_FACTOR 实测。
     const bool scale_report = args.contains(QStringLiteral("--scale-report"));
+    // ★ `--shot <png> [--size WxH] [--page N]`：**把真实窗口抓成图片**再退出。
+    //   为什么要有它（2026-09-30 用户对着 FS 页排版发火）：我在离屏自检里量的几何"都对"，
+    //   但他眼睛看到的是另一回事 —— 几何断言只能证明"我断言的那几条"，证明不了"看起来对不对"。
+    //   有了截图我就能**自己看**，不用让他反复截图。离屏 + `QWidget::grab()` 不需要真实显示器。
     const int shot_arg = args.indexOf(QStringLiteral("--shot"));
     const QString shot_path = (shot_arg >= 0 && shot_arg + 1 < args.size()) ? args[shot_arg + 1]
                                                                            : QString();
@@ -85,6 +102,10 @@ int main(int argc, char** argv) {
     const QString filter_text = (filter_arg >= 0 && filter_arg + 1 < args.size())
                                     ? args[filter_arg + 1]
                                     : QString();
+    // ★ 2026-10-06（D2 批）：`--font-picker` —— 抓图前把汉化包页的**系统字体选择器**打开，
+    //   并把它**自己**也抓成 `<shot>.picker.png`。为什么需要这个开关：那个对话框是一个
+    //   独立的顶层窗口，`hub.grab()` 抓不到它 ⇒ 不这样抓就等于"新做的对话框没有图"。
+    //   （与 `--load` / `--video-in` 同一族诊断开关：让"有内容/有面板"的那种状态能被看见。）
     const bool shot_font_picker = args.contains(QStringLiteral("--font-picker"));
     // `--video-in <源文件>` / `--video-ref <参考 OGM>` / `--video-out <输出 OGM>`：
     //   抓视频页"有输入"的那个状态（空状态与有输入长得完全不同，只看空状态等于没看）。
@@ -97,6 +118,9 @@ int main(int argc, char** argv) {
     const int vout_arg = args.indexOf(QStringLiteral("--video-out"));
     const QString video_out =
         (vout_arg >= 0 && vout_arg + 1 < args.size()) ? args[vout_arg + 1] : QString();
+    // ★ 2026-10-06：`--log-open` —— 抓图前把底部日志抽屉**展开**。
+    //   为什么需要它：D1 批给日志面板加了「导出日志」（原来只有「清空」），而抽屉默认
+    //   折叠 ⇒ 只看截图根本看不见那颗新按钮。与 `--filter`/`--video-in` 同一族诊断开关。
     const bool log_open = args.contains(QStringLiteral("--log-open"));
 
     // 离屏：不依赖真实显示器（门禁机器上也可能没有交互桌面）
@@ -104,6 +128,9 @@ int main(int argc, char** argv) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
 
+    // ★ 高 DPI 策略（屏幕自适应口径，2026-09-27）：让 Qt **保留分数缩放**。
+    //   Qt6 默认 `Round` 会把 125%/133% 这类缩放先取整一次，而我们的 `snap_ui_scale()`
+    //   还会再吸附一档 ⇒ 两处都在取整、结果不可预期。**必须在构造 QApplication 之前**设。
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
@@ -117,6 +144,7 @@ int main(int argc, char** argv) {
     QTimer ui_heartbeat_timer;
     QObject::connect(&ui_heartbeat_timer, &QTimer::timeout, [] { xrkit::shell::ui_heartbeat(); });
     ui_heartbeat_timer.start(1000);
+    // ★ 发布前清障：解释器退出前调用插件的 shutdown/on_unload（Hub 先析构，再跑这里）。
     struct PythonShutdownGuard {
         ~PythonShutdownGuard() { xrkit::plugin::shutdown_python(); }
     } python_shutdown_guard;
@@ -148,6 +176,10 @@ int main(int argc, char** argv) {
             xrkit::shell::adaptive_window_size(avail, xrkit::shell::app_min_window_size());
         const QSize minsz = xrkit::shell::app_min_window_size();
         QTextStream out(stdout);
+        // ★ 关键取证（2026-09-27 实测发现的问题）：Windows 上 Qt6 的 **logicalDotsPerInch 恒为 96**
+        //   （实测：150% 缩放的机器上 logical 可用区 1707x1019、logicalDotsPerInch 仍报 96.0）
+        //   ⇒ 只看逻辑 DPI 的自适应**在真机上等于没做**。这里把三样都打出来，用来定正确口径：
+        //   dpi=logicalDotsPerInch、pdpi=physicalDotsPerInch、dpr=devicePixelRatio、logical=屏幕逻辑尺寸。
         out << QStringLiteral("SCALE-APPLY dpi=%1 pdpi=%2 dpr=%3 scale=%4 screen=%5x%6 window=%7x%8 "
                               "min=%9x%10\n")
                    .arg(screen != nullptr ? screen->logicalDotsPerInch() : -1.0, 0, 'f', 1)
@@ -164,6 +196,10 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // ★ 屏幕自适应 + 用户偏好（主题 / 界面大小）——**这条序列只有一份实现**
+    //   （`xrkit::shell::apply_startup_ui`，理由见那边的 H-1 说明：这段原先是内联的，
+    //   于是"字体与几何同源""界面大小不许翻主题"两条判据在离屏自检里复现不了）。
+    //   顺序与原先逐条一致：先铺主题 → 屏幕自适应 → 保存档覆盖档位 → **再套一次主题**。
     const xrkit::core::ThemeMode mode = xrkit::shell::apply_startup_ui(app);
 
     xrkit::shell::Hub hub;
@@ -272,6 +308,9 @@ int main(int argc, char** argv) {
                     fs_page->search_edit()->setText(filter_text);
                 }
                 QTextStream out(stdout);
+                // ★ 2026-10-04：加 `entries=`（已加载源列出来的条目总数，与 CLI `--dump` 的
+                //   `entries=` 同口径）—— 真机复验要拿它对数字（"GUI 的功能 CLI 全都有"
+                //   不能靠看截图）。
                 out << QStringLiteral("SHOT load=%1 sources=%2 entries=%3 errors=%4\n")
                            .arg(load_path)
                            .arg(fs_page->source_count())
@@ -293,6 +332,10 @@ int main(int argc, char** argv) {
         }
         const bool ok_save = hub.grab().save(shot_path);
         QTextStream out(stdout);
+        // ★ 2026-10-05（D3 批）：编码转换页的下拉**逐项原文**打出来。
+        //   为什么要这一行：离屏环境没有中文字体，截图里 combo 的**展开态**也抓不到；
+        //   而"源/目标下拉里到底有哪几个编码"是这批的核心判据之一（big5/shift_jis/euc-kr
+        //   三项要一一对应引擎的编码名）。数字与原文都得能从 stdout 读出来 ⇒ 打这行。
         if (auto* convert_page = dynamic_cast<xrkit::shell::ConvertPage*>(hub.page_at(1))) {
             const auto names = [](QComboBox* combo) {
                 QStringList list;
@@ -307,6 +350,9 @@ int main(int argc, char** argv) {
                        .arg(QString::fromStdString(convert_page->current_target_encoding()));
             out.flush();
         }
+        // 顺带把**被抓那一页的真实几何**打出来（`名称 x y w h 可见`）—— 截图能看出"丑"，
+        // 但"哪一块占了谁的位置"要看数字（2026-09-30 用户对 FS 页排版发火后加的诊断）。
+        // ★ 2026-10-06：从"只量第 0 页"改成**量被抓的那一页**（D1 批要量文本页/XML 页的新控件）。
         if (xrkit::shell::PageBase* fs = hub.page_at(shot_page >= 0 && shot_page < hub.page_count()
                                                          ? shot_page
                                                          : 0)) {
@@ -323,15 +369,25 @@ int main(int argc, char** argv) {
             };
             dump("page", fs);
             dump("body", fs->body());
+            // ★ 2026-10-06（D1）：前缀不再写死 `fs_` —— 抓哪一页就量那一页的控件
+            // ★ 2026-10-06（D1）：前缀不再写死 `fs_` —— 抓哪一页就量那一页的控件
+            //   （文本页的 `text_stats`、XML 页的 `xml_stats`/`xml_clear`… 都要能量到）。
             const QString prefix = fs->page_id() + QStringLiteral("_");
             for (QWidget* child : fs->findChildren<QWidget*>()) {
                 const QString name = child->objectName();
+                // ★ 2026-10-06（D2）：汉化包页的页 id 是 `fontpack`、控件前缀却是 `font_`
+                //   （历史命名）⇒ 只按页 id 取前缀会**一条都量不到**这页的控件。这里显式
+                //   补上这个别名（纯诊断用；影响不了任何产品行为）。
                 if (name.startsWith(prefix) || name.startsWith(QStringLiteral("page_")) ||
                     name.startsWith(QStringLiteral("font_")) ||
+                    // ★ 2026-10-06（②）：任务壳面板也是这页的控件（`task_panel`/`task_status`）——
+                    //   取消按钮删掉之后，这一页的 `task_cancel` **不该再被量到**（判据用数字说）。
                     name.startsWith(QStringLiteral("task_")) || name == QStringLiteral("card")) {
                     dump("child", child);
                 }
             }
+            // ★ 2026-10-06：离屏无字体（中文渲染成方块）⇒ 光看几何判不了文案。
+            //   把**带对象名的 QLabel 原文**打出来（截图判几何、这行判文案，两处都留证据）。
             for (QLabel* label : fs->findChildren<QLabel*>()) {
                 const QString name = label->objectName();
                 if (!name.startsWith(prefix) && !name.startsWith(QStringLiteral("font_"))) continue;
@@ -342,10 +398,13 @@ int main(int argc, char** argv) {
                            .arg(QString(label->text()).replace(QLatin1Char('\n'),
                                                               QStringLiteral(" ⏎ ")));
             }
+            // ★ 2026-10-06（③）：Hub 自己的日志区（`--log-open` 展开时才有几何）
             dump("hub", hub.log_toggle());
             dump("hub", hub.log_panel());
                     dump("hub", hub.log_clear_button());
             dump("hub", hub.log_box());
+            // ★ 2026-10-02 用户圈着包列表表头打了个「？」（三列总宽 < 面板宽 ⇒ 右半边死区）：
+            //   把**列宽合计 vs 视口宽**打出来，这种"没铺满"的毛病以后用数字判，不靠眯眼看图。
             if (auto* pkg = fs->findChild<QTreeWidget*>(QStringLiteral("fs_package_list"))) {
                 QHeaderView* ph = pkg->header();
                 QString widths;
@@ -362,6 +421,8 @@ int main(int argc, char** argv) {
                            .arg(total)
                            .arg(vp)
                            .arg(total >= vp - 2 ? 1 : 0);
+                // ★ 2026-10-02 用户这次的头号诉求是"左边的包列表也该是文件树" ⇒
+                //   把**层级**打出来（缩进 d / 文本 / 是不是源节点），用数字验收，不靠看图猜。
                 int prow = 0;
                 std::function<void(QTreeWidgetItem*, int)> dump_pkg = [&](QTreeWidgetItem* item,
                                                                          int depth) {
@@ -383,6 +444,7 @@ int main(int argc, char** argv) {
                 }
                 out << QStringLiteral("PROW total_top=%1\n").arg(pkg->topLevelItemCount());
             }
+            // 表头裁字专项诊断（用户 2026-09-30 与 2026-10-01 两次指出"那行字顶部被切"）
             if (auto* tree = fs->findChild<QTreeWidget*>(QStringLiteral("fs_entry_tree"))) {
                 QHeaderView* h = tree->header();
                 out << QStringLiteral(
@@ -419,9 +481,11 @@ int main(int argc, char** argv) {
                    .arg(hub.width())
                    .arg(hub.height())
                    .arg(shot_page);
+        // ★ D2 批：把"选择字体"对话框自己也抓一张（独立顶层窗口，hub.grab() 抓不到）。
         if (shot_font_picker) {
             if (auto* font_page = dynamic_cast<xrkit::shell::FontPackPage*>(
                     hub.page_at(shot_page >= 0 && shot_page < hub.page_count() ? shot_page : 0))) {
+                // ★★ P8a：选择器是宿主唯一一份（`font_picker.cpp`）
                 const QString current_font =
                     font_page->font_edit() != nullptr ? font_page->font_edit()->text()
                                                        : QString();

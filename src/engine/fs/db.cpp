@@ -1,6 +1,6 @@
 #include "xrkit/core/case_fold.h"
 #include "xrkit/engine/fs/db.h"
-#include "xrkit/engine/fs/untrusted_limits.h"   // 统一的不可信输入上限
+#include "xrkit/engine/fs/untrusted_limits.h"   // ★ P17-13（01 F-08）
 
 #include <algorithm>
 #include <array>
@@ -25,10 +25,11 @@ namespace {
 #include "cp1251_tables.inc"
 
 constexpr uint32_t kScramblerMul = 0x8088405u;
-// 取值来自 untrusted_limits.h 的统一上限。
+// ★ P17-13（01 F-08）：取值来自唯一一处定义（untrusted_limits.h），不再各自写死
 constexpr uint64_t kMaxDecompressBytes = XRKIT_DB_MAX_ENTRY_DECOMPRESS_BYTES;
 constexpr uint64_t kMaxLzoRatio = 1024;
 
+// ── cp1251 ↔ UTF-8（DB 里的文件名是 cp1251）──────────────────────────
 std::string cp1251_to_utf8(const uint8_t* p, size_t n) {
     std::string out;
     out.reserve(n * 2);
@@ -65,8 +66,18 @@ const std::array<int16_t, 0x10000>& unicode_to_cp1251() {
     return table;
 }
 
-// 不可表示的码位逐码位替换为 ?，不能截断。
-// 返回值表示是否发生了替换。
+// ★ 2026-10-06 修的真缺陷：**不可表示的码点必须逐码点顶替，绝不截断**。
+//   原来是"遇到不可表示就 `return false`"，而两个调用点（`append_entry_null` /
+//   `append_entry_xdb`）**忽略返回值**、把失败前已追加的那一段当名字写进 HEADER。
+//   于是 UTF-8 名被静默**截断**，甚至截成**空名**：
+//     `sounds/音效`（目录）      → `sounds/`   （与已有的 `sounds` 目录**撞名**）
+//     `sounds/音效/虫鸣.wav`     → `sounds/`   （文件条目也叫 `sounds`，再撞一次）
+//     `中文/说明.txt`            → ``          （**空名条目**）
+//   实测后果（官方 `converter.exe -unpack -2215`）：**栈溢出** `0xC00000FD`
+//   （exit 3221225725 = -1073741571）、产物 0 文件。只含 ASCII 或 cp1251 名的包都不触发。
+//   修法：不可表示 ⇒ 写 `?`（Windows/XR 的惯例顶替符；非 UTF-8 字节同样顶替并前进 1 字节）
+//   ⇒ 名字长度与源路径**一一对应**，既不会空名也不会与别的目录/文件撞名。
+//   返回值语义随之收窄成"这次编码**有没有发生顶替**"，不再是"能不能编"。
 bool utf8_to_cp1251(const std::string& s, std::vector<uint8_t>& out) {
     const auto& rev = unicode_to_cp1251();
     bool lossy = false;
@@ -101,9 +112,9 @@ bool utf8_to_cp1251(const std::string& s, std::vector<uint8_t>& out) {
             ok = false;
         }
         if (!ok || cp >= 0x10000 || rev[cp] < 0) {
-            out.push_back('?');  // 不可表示时替换，不截断
+            out.push_back('?');  // ★ 顶替，不截断（截断 ⇒ 空名/撞名 ⇒ cv 栈溢出）
             lossy = true;
-            i += len;
+            i += len;            // 非 UTF-8 字节时 len == 1 ⇒ 每字节消耗一个 `?`
             continue;
         }
         out.push_back(static_cast<uint8_t>(rev[cp]));
@@ -200,9 +211,9 @@ std::vector<DbEntry> parse_xdb(const std::vector<uint8_t>& d) {
     size_t p = 0;
     while (p + 2 <= d.size()) {
         const uint16_t nf = rd16(d, p);
-        if (nf < 16) break;  // 条目头长度不足，结束解析
+        if (nf < 16) break;  // ★ 终止判据
         p += 2;
-        const size_t nl = nf - 16;  // 名字长度 = 总长度 - 固定字段
+        const size_t nl = nf - 16;  // ★ 名字长度是 nf - 16
         if (p + 12 + nl + 4 > d.size()) break;
         DbEntry e;
         e.size_real = rd32(d, p);
@@ -214,7 +225,9 @@ std::vector<DbEntry> parse_xdb(const std::vector<uint8_t>& d) {
         e.offset = rd32(d, p);
         p += 4;
         e.is_dir = (e.offset == 0 && e.size_real == 0 && e.size_comp == 0);
-        // 文件条目的 offset 不能为 0；解析阶段标记为 malformed。
+        // ★ batch-2 / E3（xdb 侧）：**文件条目 offset 不许为 0**。
+        //   修前这种条目会被 `entries_fit_size` 的 `e.offset == 0` 判掉；但走"显式格式 + 整包读"
+        //   那条路（`unpack_db`）不经过自洽判定 ⇒ 现在在解析阶段就打上 malformed，由 unpack_db 拒。
         if (!e.is_dir && e.offset == 0) e.malformed = true;
         out.push_back(std::move(e));
     }
@@ -241,8 +254,12 @@ std::vector<std::pair<std::string, std::vector<uint32_t>>> parse_null(const std:
     return out;
 }
 
-// null 系格式的字段索引基于“名字 + 字段”元组；本实现把名字拆出后，
-// 调用方传入的是纯字段下标。
+// 注意：1.x 的 `_fmt_null(d, nf, idx)` 里 idx 索引的是 **(名字, 字段0, 字段1, …)** 这个
+// **含名字的元组**；本实现把名字拆成了 kv.first，所以这里必须整体减一：
+//   2945: 1.x idx=(0,2,3,4,2) → 字段 (1,2,3,1)
+//   2215: 1.x idx=(0,1,2,3,1) → 字段 (0,1,2,0)
+// 第一版照抄了 1.x 的索引，于是 sc_i=3 越界读到别的内存（两次运行值都不一样），
+// 只有 11xx（走的是独立函数、索引本来就是字段下标）是对的 —— 这就是当时的线索。
 std::vector<DbEntry> fmt_null(const std::vector<uint8_t>& d, int nf, int off_i, int sr_i, int sc_i,
                               int dir_i) {
     std::vector<DbEntry> out;
@@ -260,7 +277,8 @@ std::vector<DbEntry> fmt_null(const std::vector<uint8_t>& d, int nf, int off_i, 
         e.size_comp = kv.second[static_cast<size_t>(sc_i)];
         e.crc = 0;
         e.is_dir = (kv.second[static_cast<size_t>(dir_i)] == 0);
-        // 目录标志等于 offset 为 0；目录的 size 字段也必须为 0。
+        // ★ batch-2：null 系的目录标志就是 offset 字段；**目录还必须 size 全零**，
+        //   否则是"看起来像目录、却带着文件尺寸"的畸形条目（会让下游按目录跳过检查）。
         if (e.is_dir && (e.offset != 0 || e.size_real != 0 || e.size_comp != 0)) {
             e.malformed = true;
         }
@@ -282,7 +300,9 @@ std::vector<DbEntry> fmt_11xx(const std::vector<uint8_t>& d) {
         e.crc = 0;
         e.is_dir = (e.offset == 0);
         e.use_lzhuf = (uncomp == 0);
-        // 11xx 的目录必须同时满足 offset==0 和 size==0。
+        // ★ batch-2 / E3：11xx 的目录 ⇔ offset==0 **且 size==0**。
+        //   `offset==0 但 size>0` 是自相矛盾的条目（xdb/官方 converter 都把它当坏包）——
+        //   修前它被当目录、然后被自洽判定整条跳过 ⇒ 巨大 size 绕过所有检查。
         if (e.is_dir && (e.size_comp != 0 || e.size_real != 0)) {
             e.malformed = true;
         }
@@ -304,9 +324,13 @@ std::vector<DbEntry> parse_format(const std::vector<uint8_t>& d, DbFormat f) {
     return {};
 }
 
-// 自洽性检查：显式传入文件大小，目录条目也必须满足 offset/size 约束。
+// ── 自洽性（唯一判据，两处共用：拒伪造 HEADER 与 auto_detect）────────
+// ★ seek 式读盘拿不到 `raw` ⇒ 判据改成**显式传文件大小**（语义与 `raw.size()` 完全相同）。
 bool entries_fit_size(uint64_t file_size, const std::vector<DbEntry>& entries) {
     for (const DbEntry& e : entries) {
+        // ★★ batch-2（D2+E3）：**目录条目也要查**（修前是 `if (e.is_dir) continue;`）。
+        //   三格式的目录定义统一收在这里：目录必须 offset/size 全零；解析阶段已经判过
+        //   "格式相关的自相矛盾"（记在 `malformed`），这里再做一次格式无关的兜底。
         if (e.malformed) return false;
         if (e.is_dir) {
             if (e.offset != 0 || e.size_real != 0 || e.size_comp != 0) return false;
@@ -367,7 +391,8 @@ bool validate_header(const std::vector<uint8_t>& hdr, bool comp, DbFormat fmt,
             }
             if (ctrl) continue;
             if (strict) {
-                // 条目名可以是 ASCII 字母或 cp1251 字母（含俄文字母）。
+                // ★ 2026-11-20（E1）：原来要求条目名**全 ASCII**，全俄文名的合法包认不出。
+                //   现在按 cp1251 的"字母"判：ASCII 字母、0xC0-0xFF（А-я）、0xA8/0xB8（Ё/ё）都算。
                 const size_t lim = std::min<size_t>(8, p.size());
                 bool has_letter = false;
                 for (size_t i = 0; i < lim; ++i) {
@@ -405,7 +430,15 @@ bool read_chunks(const std::vector<uint8_t>& raw, DbFormat fmt, Chunks& out) {
         const uint32_t rid = rd32(raw, pos);
         const uint32_t sz = rd32(raw, pos + 4);
         const uint32_t cid = rid & 0x7FFFFFFFu;
-        // 检查块头时同时计入 pos 和块大小，避免越界读取或 32 位窄化。
+        // ★★ 2026-10-06（审计处理批·1-2 / S1-5）：修前判据是 `8ull + sz <= raw.size()` ——
+        //   **漏了 `pos`**，而切片起点是 `pos + 8`：
+        //     · `pos > 0`（逐字节回退或前一个块推进过）时，只要 `pos` 处的 4 字节"看起来像
+        //       块头"（`cid <= 1`），且 `8 + sz <= filesize < pos + 8 + sz`，迭代器末端就越过
+        //       `raw` 末尾 ⇒ **vector 按 sz 字节从越界地址 memcpy**（堆越界读）。
+        //   另一重：`static_cast<long>` 在 Windows x64 是 **32 位**，`pos + 8 + sz > 2^31`
+        //   时截断成负数 ⇒ `raw.begin() + 负值` 是野指针。>2 GiB 的包走整文件回退路径时必踩。
+        //   修法：判据与切片起点**同源**（`pos + 8ull + sz <= raw.size()` —— 后面的 `+ 8`
+        //   都在 uint64 域里算，`8ull` 保证前两项不溢出），并去掉 `long` 窄化。
         if (cid <= 1 && pos + 8ull + sz <= raw.size() && sz > 0) {
             const bool comp = (rid & 0x80800000u) != 0;
             const size_t data_begin = pos + 8;
@@ -415,7 +448,7 @@ bool read_chunks(const std::vector<uint8_t>& raw, DbFormat fmt, Chunks& out) {
             if (cid == 0) {
                 if (!out.has_data) {
                     out.has_data = true;
-                    out.comp = comp;
+                    out.comp = comp;  // DATA 块的 comp 位（1.x 记了但只在 HEADER 用）
                 }
             } else {
                 std::vector<DbEntry> entries;
@@ -446,6 +479,13 @@ bool read_chunks(const std::vector<uint8_t>& raw, DbFormat fmt, Chunks& out) {
     return out.has_header;
 }
 
+// ── seek 式块链行走（大包）───────────────────────────────────────────
+// 与 `read_chunks` 用**同一个**判据认块（`cid <= 1 && sz > 0 && 8 + sz <= 剩余`），
+// 区别只是**不把块体读进来**：读到 8 字节块头就按 `sz` 跳过去。
+// 为什么这样走与旧路径等价：`read_chunks` 在 `pos == 0` 认出 DATA 块时也是
+// `pos += 8 + sz` 跳过去的（逐字节回退只发生在**第一个块头就不合法**时）⇒ 只要
+// 第一个块头合法，两条路走的是**同一条链**、找到的是**同一个 HEADER 块**。
+// 任何一步对不上就返回 false，让调用方退回整文件读（不猜）。
 uint32_t le32_at(const uint8_t* p) {
     return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
@@ -453,7 +493,7 @@ uint32_t le32_at(const uint8_t* p) {
 
 // HEADER 表的合理上界：真档案的条目表是 MB 级；超过这个数说明要么不是标准块结构、
 // 要么是坏值 ⇒ 退回整文件读（绝不为一个 4 GB 的假 sz 分配内存）。
-constexpr uint64_t kMaxSeekHeaderBytes = XRKIT_DB_MAX_SEEK_HEADER_BYTES;   // 统一上限
+constexpr uint64_t kMaxSeekHeaderBytes = XRKIT_DB_MAX_SEEK_HEADER_BYTES;   // ★ P17-13（01 F-08）
 // "找块链起点"的探测窗口与次数上限（**有界**，绝不退化成扫全文件）
 constexpr uint64_t kStartProbeBytes = 4ull * 1024 * 1024;
 constexpr int kMaxStartProbes = 64;
@@ -496,6 +536,11 @@ bool seek_header_chunk(std::ifstream& in, uint64_t file_size, std::vector<uint8_
     // ① 标准档案：第一个块头就在文件开头 ⇒ 直接走链，一个多余字节都不读
     if (walk_chain_from(in, file_size, 0, header, comp)) return true;
 
+    // ② 有些包在块链之前带一段**文本前导**（实测 `地图包\database\patch\xpatch_textures.db0`
+    //    开头是 `[header]\r\nauto_load = true…`）⇒ 旧路径靠"逐字节回退扫描"找到真正的块头。
+    //    这里把那次扫描限制在开头 4 MB 里（前导是几百字节级），并且只在**候选位置**上
+    //    试走链（合法块头要求前 4 字节的 cid∈{0,1}、后 4 字节是合理的 sz）——**有界**，
+    //    绝不退化成"把 2 GB 读进来再扫"。
     const uint64_t probe = std::min<uint64_t>(file_size, kStartProbeBytes);
     std::vector<uint8_t> win(static_cast<size_t>(probe));
     in.clear();
@@ -579,7 +624,8 @@ DbList unpack_db(const std::vector<uint8_t>& raw, DbFormat fmt) {
         data = sc->decrypt(data);
     }
     res.entries = parse_format(data, fmt);
-    // 显式指定格式时也要拒绝畸形条目。
+    // ★★ batch-2（D2+E3）：**显式格式那条路也要拦畸形条目**（修前只有自洽判定在拦，
+    //   而 `unpack_db` 不做自洽 —— 于是"用户在下拉里选定格式"就能绕过全部目录检查）。
     for (const DbEntry& e : res.entries) {
         if (e.malformed) {
             res.error = "条目表畸形：目录条目字段自相矛盾（或文件条目 offset==0）—— 条目「" +
@@ -637,7 +683,7 @@ DbExtract decode_entry_bytes(const uint8_t* p, size_t n, const DbEntry& entry) {
         return res;
     }
 
-    // 解压前检查解压上限和压缩比上限。
+    // ★ 声明尺寸是不可信的归档头字段：两道炸弹闸都过才解压
     if (entry.size_real > kMaxDecompressBytes ||
         (sc > 0 && entry.size_real > sc * kMaxLzoRatio)) {
         res.error = "超过解压上限或压缩比上限（拒绝分配内存）";
@@ -688,8 +734,9 @@ DbExtract extract_entry(const std::vector<uint8_t>& raw, const DbEntry& entry) {
 
 DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallback,
                        const xrkit::plugin::Registry* registry) {
-    // list_db_seek 是内层原语，不在这里清理解密临时文件；
-    // 由外层操作在批处理结束后统一清理。
+    // ★ S-05 操作级：**这里不建作用域** —— `list_db_seek` 是**内层原语**，外层操作
+    //   （`extract_package`/`package_entries`/CLI 的 dump 路径）才有资格决定清理点：
+    //   在这里删，会把「列完条目再去逐条提取」那条批处理（T-02）的临时件提前删掉。
     DbListing res;
     const auto t0 = std::chrono::steady_clock::now();
     const auto stamp = [&res, t0]() {
@@ -699,7 +746,9 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
     };
 
     std::error_code ec;
-    // CLI 与 GUI 共用解密闸门；没有解密器命中时直接使用原路径。
+    // ★ 2026-10-04 解密闸门（⑫12.1 消费端）：`--dump`/`--extract` 走的就是这个入口，
+    //   CLI 与 GUI **共用这一枚**闸门（判据见 registry.h）。没有活动注册表 / 没有解密器
+    //   命中 ⇒ `source == path`，下面逐字节与今天一致。
     const xrkit::plugin::DecryptGateResult gate = xrkit::plugin::gate_active_read(path, registry);
     if (!gate.ok) {
         res.error = gate.error;
@@ -707,7 +756,8 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
         return res;
     }
     const std::string& source = gate.used_plugin ? gate.path : path;
-    // 返回条目偏移所属的文件；解密后必须使用这个路径。
+    // ★★ T-02（第三方只读审计 2026-10-18）：把"条目偏移属于哪份文件"露出去。
+    //   `extract_package` / CLI `--extract` 拿它去逐条提取 —— 修前它们传的是**原始**路径。
     res.read_path = source;
     const auto bytes = std::filesystem::file_size(xrkit::core::path_from_utf8(source), ec);
     if (ec) {
@@ -757,10 +807,21 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
             stamp();
             return res;
         }
+        // 判不出来 / 有歧义：**不在这里下结论** —— 旧路径还会沿着链继续扫（逐字节回退），
+        // 可能找到另一个 HEADER 块，也可能靠 `db_fallback` 裁决。退回整文件读，行为逐值一致。
         res.ambiguous = hits > 1;
 
-        // 显式指定格式时，先在 seek 路径上用该格式校验尾部块；
-        // 通过则直接返回，不读取整个文件。失败后仍按原流程回退。
+        // ★★ P17-127（复审计 `P2-1`）：**显式指定格式时，先在 seek 路径上把它当权威试一次**。
+        //
+        // 事实（修前）：`db_fallback` 只在退到整包读、且 `auto_detect(raw)` 失败之后才被用到
+        //   （本文件 `:860-861`）—— 而到了那里文件**已经被整包读进内存**了。于是对
+        //   "**> 512 MiB 且 seek 认不出**"的包：整包读闸门先拒绝 ⇒ **用户在下拉里选了格式也救不回**
+        //   （复审计 `P2-1` 的原话）。矛盾在于：**seek 路径本来就不需要把文件读进内存**。
+        //
+        // 修法（**不放松闸门**）：显式选了格式 ⇒ 就**只用那个格式**校验尾部块；通过就**直接返回**，
+        //   连整包读都不进 ⇒ 大文件也救得回，而闸门一个字没动。
+        //   ★ 不通过（格式不对 / 尺寸不自洽）⇒ 照旧往下走整包读那条路（含闸门），行为不变。
+        //   ★ 留痕：`whole_file_reason` 记"用的是显式格式、且没走整包读"（零静默）。
         if (hits != 1 && db_fallback.has_value() && *db_fallback != DbFormat::Unknown) {
             std::vector<DbEntry> forced_entries;
             if (validate_header(header, comp, *db_fallback, forced_entries) &&
@@ -780,13 +841,30 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
         }
     }
 
-    // 回退到整文件读取；读取前先检查大小上限。
-    // 尺寸由 filesystem::file_size 获取，失败时拒绝读取。
+    // ── 退回整文件读（= 旧路径，含逐字节回退扫描；错误文案也与旧版一致）──────────
+    // ★★ P17-111（复审计 `01 F-09`）：**先量尺寸，再决定读不读**。
+    //   修前这里直接 `std::vector<uint8_t> raw((istreambuf_iterator<char>(in)), …)` ——
+    //   **无上限**，而这一步发生在"还认不出是不是 DB"之前 ⇒ 随手指一个几 GB 的文件
+    //   就会被整个读进内存（白读 ＋ 可能撑爆进程）。
+    //   口径：超过 `XRKIT_DB_MAX_WHOLE_READ_BYTES` ⇒ **明确拒绝并写清三件事**
+    //   （多大 / 上限多少 / 怎么改），**不许**先啃进内存再说（零静默）。
+    //   ★ 环境变量 `XRKIT_DB_WHOLE_READ_LIMIT` 可覆盖（判据用它造小夹具，不必真造 GB 文件）。
+    //
+    // ★★ P17-118（复审计 `P2-3`）：**尺寸判据不许依赖 `tellg`**（它失败时会 fail-open）。
+    //   事实（修前）：这里用 `in.seekg(0, end)` + `in.tellg()` 量尺寸 —— `tellg` 失败返回 -1，
+    //   被 `end_pos > 0` 折成 **0** ⇒ `file_bytes = 0` ⇒ **闸门放行**（一个读不出尺寸的文件
+    //   反而能整包读）。这正是"闸门 fail-open"，与"零静默"相反。
+    //   改法：用 **`std::filesystem::file_size`**（它**不**依赖流状态；本文件已 include
+    //   `<filesystem>`），失败时走**明确拒绝**（fail-closed）而不是放行。
     std::error_code size_ec;
     const std::uintmax_t stat_size = std::filesystem::file_size(
         xrkit::core::path_from_utf8(source), size_ec);
-    // 区分三种情况：不存在、空文件、存在但无法查询尺寸。
-    // 最后一种直接拒绝，不能当成 0 字节放行。
+    // ★★ 2026-10-14（本批**自己踩到的回归**，记在这里）：第一版把 `size_ec` 一律当"拒绝"，
+    //   结果吃掉了**既有**的"文件是空的"那条链 ⇒ `shell-smoke` 的 01 F-09 **反向夹具**
+    //   （11xx 小包走回退、`used_seek=0` ＋ 理由非空）当场变红：
+    //     `SHELL-SMOKE fail P17-85 回退整包读必须报（used_seek=0 理由=「」读入=0 / 整包=41）`。
+    //   ⇒ 口径要分清三件事：**不存在**（照旧走"文件是空的"）、**空文件**（同上）、
+    //     **量不出但存在**（权限等 ⇒ **fail-closed** 拒绝，不许当 0 字节放行）。
     if (size_ec && std::filesystem::exists(xrkit::core::path_from_utf8(source))) {
         res.whole_file_reason = "量不出文件尺寸（" + size_ec.message() +
                                 "）⇒ **拒绝**退回整包读（闸门不 fail-open；"
@@ -797,12 +875,21 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
     }
     const uint64_t file_bytes = size_ec ? 0u : static_cast<uint64_t>(stat_size);
     res.file_size = file_bytes;   // 既有字段（不加同义字段）
-    // 查询尺寸后显式回绕文件流，确保后续整包读取从文件头开始。
+    // ★★ 2026-10-14（本批**自己踩到的第二个坑**）：改用 `file_size` 量尺寸之后，我**漏掉了**
+    //   原来紧跟在 `tellg` 后面那句 `in.seekg(0, std::ios::beg)` —— 而 `tellg` 那条路
+    //   已经把流**指到文件尾**了 ⇒ 后面那个"整包读"读出来是**空的** ⇒
+    //   `shell-smoke` 的反向夹具看到 `文件是空的：…`（本该是 `seek=0 ＋ note=整包读`）。
+    //   ⇒ 教训：**换掉量尺寸的手段时，它顺带给流留下的状态也要一起管**（这里必须显式回绕）。
     in.clear();
     in.seekg(0, std::ios::beg);
     uint64_t limit = XRKIT_DB_MAX_WHOLE_READ_BYTES;
     if (const char* env = std::getenv("XRKIT_DB_WHOLE_READ_LIMIT")) {
-        // 环境变量只能收紧上限：必须大于 0 且不超过默认值，否则保持默认。
+        // ★★ P17-118（复审计 `P2-2`）：**覆盖值必须有界**，否则"写坏环境变量"= 关掉闸门。
+        //   事实（修前）：`strtoull` 的返回值只判了 `> 0` ⇒ `-1` 会**回绕成 ULONG_MAX**
+        //   （≈1.8e19）⇒ 上限形同虚设（闸门被一个环境变量关掉）；也没有卡上界。
+        //   口径：**下界 > 0、上界为默认值**（想更宽就得改 `untrusted_limits.h` 里的具名常量，
+        //   那要连带复核内存峰值 —— 不能靠一个环境变量偷偷放宽）。
+        //   ★ 负数/非数字 ⇒ `endp != env && *endp == '\0'` 不成立或值为 0 ⇒ **保持默认**。
         char* endp = nullptr;
         const unsigned long long parsed = std::strtoull(env, &endp, 10);
         const bool well_formed = (endp != env) && (endp != nullptr) && (*endp == '\0');
@@ -812,7 +899,12 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
         // else：保持默认（不因为环境变量写坏/想放宽就把闸门放开）
     }
     if (file_bytes > limit) {
-        // 超过上限时拒绝整包读取，并通过 whole_file_reason 返回原因。
+        // ★ P17-115（复审计 `P0-4`）：这里原来多置了一个 `res.whole_read_refused` —— 那个字段
+        //   **全仓没有消费点**（复审计点名），而"拒绝"这件事**已经**由下面这句
+        //   `whole_file_reason` 完整表达，并且**真的有**两个消费点在读它：
+        //   · 界面：`fs_page.cpp:953` → `note_package_read(...)`；
+        //   · Python：`py_host.cpp:1689` 把这个理由放进返回的字典。
+        //   ⇒ 删掉那个没人读的字段（**死字段本身就是误导**），理由照旧写。
         res.whole_file_reason = "文件 " + std::to_string(file_bytes) +
                                 " 字节超过整包读上限 " + std::to_string(limit) +
                                 " 字节 ⇒ 拒绝整包读（这是「认不出格式时的兜底路径」；"
@@ -829,7 +921,11 @@ DbListing list_db_seek(const std::string& path, std::optional<DbFormat> db_fallb
         return res;
     }
     res.header_bytes = raw.size();
-    // 记录退回整包读取的原因，便于界面和 CLI 展示。
+    // ★★ 2026-10-10（P17-70，审计 01 F-09 C 步的引擎半）：**把"为什么走了整包读"写下来**。
+    //   这一段就是 seek 不可用时的退回点（`:774` 之前已经把整个文件读进 `raw`）——
+    //   修前只记了 `header_bytes`（"读了多少"），**没记原因**（"为什么不得不整包读"），
+    //   于是界面/CLI 即便把字节数露出来，用户也不知道是"块头坏了""不是 DB"还是"格式认不出"。
+    //   零静默：理由必须跟着字节数一起可读出去（消费点见 P17-69 先查补充）。
     res.whole_file_reason = "seek 式读取不可用，已退回整包读（读入 " +
                             std::to_string(raw.size()) + " 字节）";
     std::optional<DbFormat> fmt = auto_detect(raw);
@@ -870,8 +966,13 @@ DbExtract extract_entry_seek(const std::string& path, const DbEntry& entry) {
         res.ok = true;   // 合法空文件（与内存版的 `sc == size_real == 0` 分支同结果）
         return res;
     }
-    // 逐条提取也必须经过解密闸门，使用条目偏移所属的文件；
-    // 已在解密产物目录中的路径不会再次解密。
+    // ★★ T-02（第三方只读审计 2026-10-18）：**本入口也必须过解密闸门**。
+    //   修前只有 `list_db_seek` 过闸门 ⇒ `extract_package` 用解密产物里的偏移、却去打开
+    //   **原始密文**：列条目成功、逐条提取报「偏移越界」或读出垃圾字节。
+    //   SquashFS 分支正好相反（每条 `read_file` 都过闸门）⇒ 只有 DB 分支坏。
+    //   口径与 `list_db_seek` / `squashfs.cpp::read_file` 逐字一致：
+    //     没有活动注册表 / 没有解密器命中 ⇒ `source == path`（与修前逐字节一致）；
+    //     已在产物目录里（调用方传的是 `DbListing::read_path`）⇒ 闸门直接放行、不二次解密。
     const xrkit::plugin::DecryptGateResult gate =
         xrkit::plugin::gate_active_read(path, nullptr);
     if (!gate.ok) {
@@ -896,7 +997,9 @@ DbExtract extract_entry_seek(const std::string& path, const DbEntry& entry) {
 
 namespace {
 
-// 编码发生替换时，记录源名和实际写入包内的名字；log 可以为空。
+// ★ 2026-10-06：接住 `utf8_to_cp1251` 的返回值（它的语义已经是"这次编码**有没有发生顶替**"），
+//   发生顶替 ⇒ 把「源名 → 实际写进包里的名字」记进台账（`log` 可空）。
+//   为什么记"写进去的那个名字"而不是只记源名：用户要能对得上产物（`?` 顶替后长什么样）。
 void note_rewrite(const std::string& name, const std::vector<uint8_t>& nb, bool clean,
                   std::vector<DbNameRewrite>* log) {
     if (clean || log == nullptr) return;
@@ -908,7 +1011,8 @@ void append_entry_xdb(std::vector<uint8_t>& h, const std::string& name, uint32_t
     std::vector<uint8_t> nb;
     const bool clean = utf8_to_cp1251(name, nb);
     note_rewrite(name, nb, clean, log);
-    // 条目名长度超过 65535-16 时拒绝，避免长度窄化后生成无法读取的包。
+    // ★ 2026-11-20（R4/R9）：条目名超过 65535-16 会**静默窄化**成另一个长度，
+    //   写出来的包读不回来（读侧也没长度校验）。这里硬拒绝，别让坏包出厂。
     if (nb.size() + 16 > 0xFFFF) return;
     put16(h, static_cast<uint16_t>(nb.size() + 16));
     put32(h, sr);
@@ -931,13 +1035,24 @@ void append_entry_null(std::vector<uint8_t>& h, const std::string& name,
 std::vector<uint8_t> build_header(const std::vector<DbPackItem>& items, DbFormat fmt,
                                  std::vector<DbNameRewrite>* log, std::string* error,
                                  bool* ok) {
-    // 成功与否通过 ok 返回；error 只用于说明失败原因。
+    // ★★ T-04（第三方只读审计 2026-10-18）：**失败由返回值传出，不经 `error` 出参**。
+    //   修前 `pack_db` 靠 `error != nullptr && !error->empty()` 判断失败 ⇒ 不给 `error` 的
+    //   调用方拿到「空包头 ＋ 完整数据块」的包。`ok` 是**必填**的（不给默认值）。
     *ok = true;
     std::vector<uint8_t> h;
     uint32_t off = 8;  // file-absolute offset（在 DATA chunk 头之后）
     for (const DbPackItem& it : items) {
-        // 检查单条目大小和累计偏移是否超过 uint32 上限。
-        // 失败通过 ok 返回，error 只用于说明原因。
+        // ★★ 2026-10-10（P17-65，审计 01 F-13）：**两条 4 GiB 窄化检查**。
+        //   ① 单条目：`it.data.size()` 是 `size_t`，下面那句 `static_cast<uint32_t>` 在单条目
+        //      ≥ 4 GiB 时**静默回绕**；
+        //   ② 累计偏移：`off` 是 `uint32_t` 且只增不减，文件总长越过 4 GiB 时**静默回绕**。
+        //   命中任一条都会产出"能打开、但条目大小/偏移全错"的 DB（比崩掉更难查）。
+        //   ★★ 2026-10-10（P17-68，01 F-13 收官）：**检查已改成无条件** ——
+        //   四处调用点（CLI / 官方 fs 页 / 门面 / py_host）都接上了出错理由（P17-65/66/67），
+        //   所以**没有**"给了 error 才检测"这回事；现在**任何**调用方都不可能拿到
+        //   一个静默窄化的包头（拿不到内容就不会落盘）。
+        //   ★★ T-04（2026-10-18）：失败经 `*ok` 传出，`error` 出参**只用于报理由**
+        //   （修前这条只在 `build_header` 里是对的，`pack_db` 又把闸门写回了看 `error`）。
         {
             if (!it.is_dir && it.data.size() > 0xFFFFFFFFull) {
                 *ok = false;
@@ -967,7 +1082,15 @@ std::vector<uint8_t> build_header(const std::vector<DbPackItem>& items, DbFormat
             } else if (fmt == DbFormat::F2215) {
                 append_entry_null(h, it.path + "\\", {0, 0, 0}, log);
             } else {
-                // 11xx 目录条目的三个字段必须全零；保留目录条目以保存空目录信息。
+                // ★ 2026-10-05：11xx 的目录条目**三个字段必须全零**。
+                //   曾经写 `{1, 0, 0}`（第 1 字段＝`uncompressed`/标志位）——那是**非法**写法：
+                //   官方 `converter.exe -unpack -11xx` 读到这种目录条目会**栈溢出**
+                //   （exit 3221225725 = 0xC00000FD，产物 0 文件，实测复现）。
+                //   cv 变体实测（同一棵含目录树，只改目录条目表示）：
+                //     不写目录条目 / `dir\`+(0,0,0) / `dir`+(1,0,0) ⇒ exit 0 且逐字节 MATCH；
+                //     而 `dir\`+(1,0,0)、`dir\`+(1,0,1)、以及把它排在文件之前 ⇒ 一律栈溢出。
+                //   取 `{0,0,0}` 而不是"干脆不写"：**保留目录条目 ⇒ 不丢空目录信息**。
+                //   读侧不用改：`fmt_11xx` 用 `is_dir = (offset == 0)`，两种写法都判为目录。
                 append_entry_null(h, it.path + "\\", {0, 0, 0}, log);
             }
         } else {
@@ -989,7 +1112,9 @@ std::vector<uint8_t> build_header(const std::vector<DbPackItem>& items, DbFormat
 }  // namespace
 
 std::uint64_t db_pack_max_bytes() {
-    // 封包上限：环境变量只能收紧，不能放宽。
+    // ★★ T-05（第三方只读审计 2026-10-18）：生效上限。解析规则与 `01 F-09` 那条整包读闸门
+    //   **逐条同口径**：下界 > 0、上界为默认值 ⇒ 环境变量**只能往小改**（写坏/想放宽都保持默认，
+    //   闸门不许被一个环境变量关掉）。
     std::uint64_t limit = XRKIT_DB_MAX_PACK_BYTES;
     if (const char* env = std::getenv("XRKIT_DB_PACK_LIMIT")) {
         char* endp = nullptr;
@@ -1004,7 +1129,8 @@ std::uint64_t db_pack_max_bytes() {
 
 namespace {
 
-// 重名键：反斜杠归一为 /，去掉空段和点，Windows 上再做 Unicode 小写折叠。
+// 重名键（与《重名口径表》D1/D2/D4 一致）：`\`→`/`、去尾斜杠、丢空段与 `.`、Windows 折小写。
+// ★ 大小写只在 Windows 折（其它平台保留——官方在 Windows 上落盘就是大小写不敏感）。
 std::string dup_key(const std::string& path) {
     std::string out;
     std::string seg;
@@ -1015,7 +1141,8 @@ std::string dup_key(const std::string& path) {
         }
         if (!out.empty()) out += '/';
 #ifdef _WIN32
-        // 判重使用 Unicode 小写折叠，大小写不同的路径视为重名。
+        // ★ H3(b)：Unicode 折叠 —— 判重与 `--strict` 的名字同一性都用它。
+        //   影响面：俄文/中文名里只有大小写不同的两条，从这里开始算"重名"。
         seg = xrkit::core::case_fold_lower(seg);
 #endif
         out += seg;
@@ -1038,15 +1165,21 @@ std::vector<uint8_t> pack_db(const std::vector<DbPackItem>& in_items, DbFormat f
                              std::vector<DbNameRewrite>* rewrites, std::string* error,
                              std::vector<DbDuplicate>* duplicates, bool strict) {
     if (error != nullptr) error->clear();
-    // 未知格式直接拒绝，与 unpack_db 的处理保持一致。
+    // ★ H4（2026-10-24 全量审计）：**公开 API 的对称性** —— `unpack_db` 明确拒 `Unknown`，
+    //   而 `pack_db` 修前会落到 `build_header` 的 `else` 分支、**静默按 11xx 写**
+    //   （"以为在写 xdb"）。现在两边同口径：Unknown 直接拒，理由点名。
     if (fmt == DbFormat::Unknown) {
         if (error != nullptr) {
-            *error = "未知 DB 格式（DbFormat::Unknown）：pack_db 需要明确格式";
+            *error = "未知 DB 格式（DbFormat::Unknown）：pack_db 需要明确格式 —— "
+                     "修前这里会静默按 11xx 写，调用方却以为自己在写别的格式";
         }
         return {};
     }
-    // 重名检测默认只记录警告；strict 模式才拒绝。
-    // 检测在路径归一化之前进行，记录的是用户原始路径。
+    // ★★ batch-3 / 3a：**重名检测**（官方不查重 ⇒ 默认只警告 + 记录，不失败）。
+    //   为什么不做默认拒绝：1.x 的 `pack_db` 不去重、`unpack_db` 返回完整 list、解包是 last-wins
+    //   ⇒ 官方能吃的包我们也得能吃/能产；拒绝会变成"比官方更严的新限制"。
+    //   ★ 位置：**归一化（`/`→`\`）之前**，这样记录/报出的是**用户给的原始路径**
+    //     （归一化之后再报，`dupdir/a.txt` 会变成 `dupdir\a.txt`，定位时对不上用户看到的清单）。
     {
         std::unordered_map<std::string, std::string> seen;   // key → 第一条原始路径
         for (const DbPackItem& it : in_items) {
@@ -1079,7 +1212,10 @@ std::vector<uint8_t> pack_db(const std::vector<DbPackItem>& in_items, DbFormat f
         items.push_back(std::move(copy));
     }
 
-    // 封包前检查已进入内存的条目总大小，防止超过上限。
+    // ★★ T-05（第三方只读审计 2026-10-18）：**引擎级总量闸门**（兜底，任何调用方都不许绕过）。
+    //   修前：`pack_db` 把全部条目拼进一份连续 `data`，调用方此前已把每个文件读进
+    //   `DbPackItem.data`，`write_file_atomic` 还会再拷一份 ⇒ 峰值 2–3 倍总大小、**无上限**。
+    //   这里量的是"已经进内存的字节数"（调用方那一半在**读之前**量 —— CLI / fs 页各有一道）。
     {
         std::uint64_t total = 0;
         for (const DbPackItem& it : items) {
@@ -1100,7 +1236,12 @@ std::vector<uint8_t> pack_db(const std::vector<DbPackItem>& in_items, DbFormat f
     if (rewrites != nullptr) rewrites->clear();
     bool header_ok = true;
     std::vector<uint8_t> header = build_header(items, fmt, rewrites, error, &header_ok);
-    // 失败信号只看 header_ok，不看 error 是否为空；失败时一律不产出包。
+    // ★★ T-04（第三方只读审计 2026-10-18）：**失败信号只看 `header_ok`，不看 `error` 出参**。
+    //   修前这里是 `if (error != nullptr && !error->empty()) return {};` —— 于是
+    //   `error == nullptr` 的调用方（本仓 smoke 里就有 `pack_db(items, fmt)`）拿到的是
+    //   「空包头 ＋ 完整数据块」：LZHUF 压一个空 header、再拼上数据区，
+    //   产出**能打开、但一个条目都没有**的包（比崩掉更难查）。
+    //   现在的口径：不传 `error` 就**拿不到失败的包**（失败理由只是不报，不改变产物）。
     if (!header_ok) {
         if (error != nullptr && error->empty()) {
             *error = "DB 头构造失败（4 GiB 窄化检查命中）⇒ 不产出包";

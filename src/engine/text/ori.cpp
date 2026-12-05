@@ -37,7 +37,8 @@ std::string lower(std::string s) {
 
 // 容器标记：目录里直接出现这些子目录之一 ⇒ 它是容器
 bool has_container_markers(const fs::path& dir) {
-    // text 也算容器标记，便于识别只包含 text/ui 的配置子树。
+    // `text` 也算容器标记：`gamedata/configs` 这种"只含 text/ui 的中间层"以前会被拒
+    // （复审计 P1：纯文本/配置子树输入）。真正的纯文本目录（直接放 *.xml）走后面的兜底。
     static const char* kMarkers[] = {"configs", "config", "scripts", "script", "gameplay", "fonts", "textures",
                                      "text"};
     std::error_code ec;
@@ -60,6 +61,7 @@ std::string lang_from_ltx(const fs::path& ltx) {
         std::string s = line;
         if (!s.empty() && s.back() == '\r') s.pop_back();
         if (first_line) {
+            // PowerShell/编辑器存出来的 UTF-8 常带 BOM；不去掉第一行 `[string_table]` 就认不出
             if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF &&
                 static_cast<unsigned char>(s[1]) == 0xBB &&
                 static_cast<unsigned char>(s[2]) == 0xBF) {
@@ -96,7 +98,7 @@ std::string lang_from_ltx(const fs::path& ltx) {
 // ——生成阶段不再自己 detect_langs，语言只可能来自这四种。
 std::pair<std::string, std::string> container_lang(const fs::path& container,
                                                    const std::string& fallback) {
-    // 配置目录名按 configs/config 探测。
+    // ★ 2026-11-09：配置目录名按 `configs`/`config` 探测（SoC 用 config），不再写死 configs。
     const std::string cfg = config_dir_name(container);
     if (!cfg.empty()) {
         if (const std::string lang = lang_from_ltx(container / cfg / "localization.ltx");
@@ -191,7 +193,8 @@ OriProfile ori_profile_of(const OriResult& result) {
     return profile;
 }
 
-// 从已知祖先目录拼回相对前缀，例如 gamedata/configs/text/rus。
+// ★ 2026-10-31（BETA.46 复核 P1）：直接拖 `.../configs/text/rus` 时 `rus` 不是已知目录，
+//   前缀会退化成 `rus`；这里沿祖先链把已知目录一层层拼回来（`gamedata/configs/text/rus`）。
 // 本层或下一层是否有 *.xml（`configs/text` 这种"只有语言子目录"的形态要下探一层）
 bool has_xml_within(const fs::path& dir, int depth) {
     std::error_code ec;
@@ -227,7 +230,8 @@ std::string prefix_from_known_ancestors(const fs::path& dir) {
 }
 
 namespace {
-// 手动生成 JSON 时必须转义字符串，避免路径或语言中的特殊字符破坏 profile。
+// ★ 2026-10-31（复审计 P1）：手拼 JSON 必须转义 —— 路径/语言里出现引号或控制字符时
+//   `_xrkit_profile.json` 会坏，下游解析直接失败。
 std::string json_escape(const std::string& in) {
     std::string out;
     out.reserve(in.size() + 8);
@@ -316,7 +320,8 @@ OriResult build_ori_tree(const OriOptions& options) {
     // ── 输入/输出边界（与 IXR 生成器同一口径：绝不删输入）─────────────────
     const fs::path src_abs = fs::weakly_canonical(effective_src, ec);
     const fs::path out_abs = fs::weakly_canonical(out_root, ec);
-    // 输入/输出重叠判断使用路径级 relative，避免反斜杠与分隔符比较不一致。
+    // ★★ 2026-10-30（交接区复审计 O-P0-2）：`weakly_canonical().string()` 在 Windows
+    //   是反斜杠，原来拼 '/' 做前缀比较永远匹配不上子目录关系。改用成分级 relative。
     const bool overlap = (src_abs == out_abs) ||
                          (fs::relative(out_abs, src_abs, ec).string().rfind("..", 0) != 0 &&
                           !fs::relative(out_abs, src_abs, ec).empty()) ||
@@ -327,7 +332,7 @@ OriResult build_ori_tree(const OriOptions& options) {
         return out;
     }
     if (fs::exists(out_abs, ec)) {
-        // 目录遍历统一使用 fs::collect_tree。
+        // 目录遍历只走 `fs::collect_tree`（D2 锁：同类东西只有一套）
         efs::WalkReport out_report;
         const std::vector<efs::TreeItem> existing_items =
             efs::collect_tree(core::path_to_utf8(out_abs), &out_report);
@@ -367,7 +372,8 @@ OriResult build_ori_tree(const OriOptions& options) {
                   if (depth(a) != depth(b)) return depth(a) < depth(b);
                   return a < b;
               });
-    // 保留输入根的名字：gamedata 或 ixr_addons 会作为输出前缀。
+    // ★★ 2026-10-30（复审计 O-P0-1）：选中"根"的名字不能丢 —— 拖 `gamedata` 必须出
+    //   `ori/gamedata/...`，拖 `ixr_addons` 必须出 `ori/ixr_addons/<addon>/...`。
     const std::string src_name = core::path_to_utf8(effective_src.filename());
     std::string out_prefix;
     if (has_container_markers(effective_src)) {
@@ -391,7 +397,7 @@ OriResult build_ori_tree(const OriOptions& options) {
         if (!covered) containers.push_back(cand);
     }
     if (containers.empty()) {
-        // 纯文本目录也按容器处理。
+        // ★ 复审计 P1：直接拖「纯文本目录」（`configs/text/<lang>` 这种）也被当容器处理。
         bool has_xml_directly = false;
         std::error_code xml_ec;
         for (fs::directory_iterator it(effective_src, xml_ec), end; !xml_ec && it != end;
@@ -422,13 +428,13 @@ OriResult build_ori_tree(const OriOptions& options) {
         const fs::path dst = dst_rel.empty() ? out_abs : out_abs / core::path_from_utf8(dst_rel);
         OriContainer info;
         info.rel = rel;
-        // 本容器的配置目录名（configs 或 config）。
+        // ★ 2026-11-09：本容器的配置目录名（configs 或 config）。
         const std::string cfg = config_dir_name(container);
         const std::string cfg_name = cfg.empty() ? "configs" : cfg;
         const auto lang_pair = container_lang(container, options.lang);
         info.lang = lang_pair.first;
         info.lang_source = lang_pair.second;
-        // 没有语言证据时使用回退值，并提示可用 --lang 指定。
+        // ★ 2026-11-09：无证据时不再静默按 rus —— 明确告知用户可显式指定语言。
         if (info.lang_source == "fallback") {
             out.warnings.push_back("容器 " + (rel.empty() ? std::string(".") : rel) +
                                    "：无法确定语言（无 localization.ltx / text 目录），"
@@ -442,12 +448,12 @@ OriResult build_ori_tree(const OriOptions& options) {
                            is_dir(container / cfg_name / "script");
         info.has_gameplay = is_dir(container / "gameplay") ||
                             is_dir(container / cfg_name / "gameplay");
-        // 有字体纹理不能直接判为 ixr，必须有真实 TTF；两者都有则为 mixed。
+        // ★ 复审计 P1：不是"有 fonts.ltx 就是 ixr" —— 必须有真 ttf；两者都有 ⇒ mixed
         bool has_ttf = false;
         {
             const fs::path fonts_dir = container / "fonts";
             if (is_dir(fonts_dir)) {
-                // 遍历统一使用 collect_tree。
+                // 遍历只走 collect_tree（D2 锁：同类遍历只有一套）
                 std::vector<std::string> ttf_names;
                 efs::WalkReport ttf_report;
                 for (const efs::TreeItem& item :
@@ -471,13 +477,14 @@ OriResult build_ori_tree(const OriOptions& options) {
         if (!options.texts_only) {
             out.files_copied += copy_tree_into(container, dst, &out.warnings);
         } else {
-            // 提取模式不复制整树，只产出文本和改写的脚本/配置。
+            // ★ 提取模式：**不复制整树**（用户口径：提取就是提取文本，不是解包）
             out.warnings.push_back("提取模式：不做整树复制（只产文本与被改写的脚本/配置）");
         }
 
-        // 容器本身是 configs 或 text 时，不再重复套一层。
+        // ★ 复审计 P1：容器本身就是 `configs`（或 `text`）时，不能再往里套一层
+        //   `configs/text` —— 否则出现 `ori/gamedata/configs/configs/text/rus` 这种幻影目录。
         const std::string container_name = core::path_to_utf8(container.filename());
-        // 文本表落点分为语言目录、text 目录、configs 目录和其它容器。
+        // ★ 2026-10-31：四态落点 —— 语言目录 / text 目录 / configs 目录 / 其它容器
         const std::string container_parent =
             core::path_to_utf8(container.parent_path().filename());
         fs::path texts_out;
@@ -510,8 +517,9 @@ OriResult build_ori_tree(const OriOptions& options) {
             out.extracted += st.strings;
             out.rewritten += st.files;
         }
-        // gameplay 分支统一落到 configs/gameplay；
-        // 根 gameplay 与 configs/gameplay 使用不同后缀，避免文本表互相覆盖。
+        // gameplay（容器根下的 gameplay 或 configs/gameplay）：统一落 `configs/gameplay`
+        // ★ 复审计：两分支原来共用 `gsgp_gameplay_texts.xml`，第二个直接覆盖第一个。
+        //   按"是否 configs 下"给不同后缀（根 gameplay = gpg，configs/gameplay = gpgc）。
         int gameplay_branch_index = 0;
         for (const fs::path& branch : {container / "gameplay", container / cfg_name / "gameplay"}) {
             if (!is_dir(branch)) continue;
@@ -572,7 +580,9 @@ OriResult build_ori_tree(const OriOptions& options) {
                 fs::create_directories(other_texts, ec);
                 for (const auto& xml : fs::directory_iterator(texts_out, ec)) {
                     if (!xml.is_regular_file(ec)) continue;
-                    // 只补本工具产出的 *_texts.xml，且目标不存在时才复制。
+                    // ★ 2026-11-07：只补"我们产出的字面量表"，**且目标不存在才补**。
+                    //   修前：把 texts_out 里所有文件（含原版 st_*.xml）覆盖式抄到其它语言目录
+                    //   ⇒ 实测把 rus 的俄文用 eng 覆盖（92 个文件），是本次灾难的直接原因。
                     const std::string fname = core::path_to_utf8(xml.path().filename());
                     if (fname.find("_texts.xml") == std::string::npos) continue;
                     const fs::path target_file = other_texts / xml.path().filename();
@@ -586,7 +596,7 @@ OriResult build_ori_tree(const OriOptions& options) {
     }
 
     if (extract_failed > 0) {
-        // 分支提取失败时整体失败，原因逐条在 warnings 中。
+        // 复审计：分支提取失败还报 ok=true 等于骗人 —— 失败原因已经在 warnings 里逐条写
         out.out_dir = core::path_to_utf8(out_abs);
         out.error = "有 " + std::to_string(extract_failed) + " 个分支提取失败（见 warnings）";
         return out;
@@ -595,8 +605,9 @@ OriResult build_ori_tree(const OriOptions& options) {
     out.lang = out.containers.front().lang;
     out.lang_source = out.containers.front().lang_source;
     out.ok = true;
-    // 扫描结果写入产物中的 _xrkit_profile.json，后续生成和页面直接读取。
-    // 写入失败只记录警告。
+    // ★★ 2026-10-30（交接区"扫描一次、后面全自动"）：Profile 落在**产物里**，
+    //   位图 / IXR / 页面直接读 `ori/_xrkit_profile.json`，不必再扫一遍源目录。
+    //   失败写不出来只 warn（不影响产物，但零静默）。
     try {
         std::ofstream profile_file(out_abs / "_xrkit_profile.json", std::ios::binary);
         if (profile_file) {

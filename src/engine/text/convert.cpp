@@ -12,14 +12,19 @@
 namespace xrkit::engine::text {
 namespace {
 
-// 确认钩子的进程级存储，访问时加锁。
-// GUI 注入模态确认；CLI/headless 不注入，引擎返回 needs_confirm。
+// ★★ P17-87（待办总表 §四·9）：**确认钩子**的进程级存储（唯一一份；见 convert.h 的口径说明）。
+//   · 宿主（GUI）注入"弹模态"那个；CLI/headless **不注入** ⇒ `has_encoding_confirm()` 为假 ⇒
+//     引擎返回 `needs_confirm`，由调用方把问句与诊断**原样报出并非零退出**；
+//   · 加锁：页面那条转换跑在**工作线程**（`task_run`），而注入发生在装配期（主线程）
+//     ⇒ 读侧要拿锁（与 `task_shells_mutex` 同族的纪律）。
 std::mutex& confirm_mutex() {
     static std::mutex* instance = new std::mutex();
     return *instance;
 }
 
-// 记录 convert_bytes 因用户修改源编码而重跑的深度，使用线程局部变量防止自递归。
+// ★★ T-09（第三方只读审计 2026-10-18）：**`convert_bytes` 因"用户改了源编码"而重跑的深度**。
+//   `thread_local` 而不是全局：转换跑在**工作线程**，两个线程各自的重跑互不相干；
+//   而"自递归"这件事本身就是同一条调用栈上的问题 ⇒ 线程局部正好。
 int& g_override_rerun_depth() {
     static thread_local int depth = 0;
     return depth;
@@ -67,6 +72,8 @@ bool ends_with_ci(const std::string& text, const char* suffix) {
     return ascii_iequal(text, text.size() - len, suffix);
 }
 
+// 找第一条 `<?xml ... ?>`：`[^>]*\?>` 的语义 = 从 `<?xml` 起到**第一个紧跟在 `?` 之后
+// 的 `>`**；第一个 `>` 前面不是 `?` 就不算匹配（1.x 的正则就是这样）。
 bool find_xml_decl(const std::string& text, size_t limit, size_t& start, size_t& end) {
     const size_t bound = text.size() < limit ? text.size() : limit;
     for (size_t i = 0; i + 5 <= bound; ++i) {
@@ -113,7 +120,7 @@ void replace_encoding_values(std::string& decl, const std::string& target_enc) {
 }
 
 std::string read_binary(const std::string& path, bool& ok) {
-    // 整文件读取使用统一上限。
+    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string body;
     std::string read_error;
     ok = xrkit::core::read_file_capped(path, body, read_error);
@@ -122,7 +129,7 @@ std::string read_binary(const std::string& path, bool& ok) {
 
 }  // namespace
 
-// 确认钩子的注入与查询。
+// ── ★★ P17-87：确认钩子的注入/查询（口径见 convert.h）───────────────────────────
 void set_encoding_confirm(EncodingConfirmFn fn) {
     std::lock_guard<std::mutex> lock(confirm_mutex());
     confirm_storage() = std::move(fn);
@@ -182,23 +189,31 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
     // 入口剥 BOM —— **剥掉不等于忘掉**：这个事实要参与后面的"要不要重写"判断
     bool had_utf8_bom = raw_in.size() >= 3 && raw_in[0] == 0xEF && raw_in[1] == 0xBB &&
                         raw_in[2] == 0xBF;
+    // ★★ T-01（第三方只读审计 2026-10-16）：**宽 BOM 必须先认再交**，
+    //   与 `sniff.cpp` 的 `decode_bytes()` 同语义（那边一直是对的，这边不对称）。
+    //   修前这里只剥 2 字节、**把"它曾是 UTF-16/32"这个事实丢掉** ⇒ 剩余字节里没有 ≥0x80
+    //   （UTF-16LE 的西里尔高字节是 0x04）⇒ 判定链落到「默认 windows-1251 低置信」
+    //   ⇒ 有损解出一串夹 NUL 的乱码，再按目标编码写回、统计还报成功。
     const std::string wide_bom = bom_encoding(raw_in);
     const bool had_wide_bom = (wide_bom == kUtf16 || wide_bom == kUtf32);
     std::vector<uint8_t> raw;
     if (had_utf8_bom) {
         raw.assign(raw_in.begin() + 3, raw_in.end());
     } else if (had_wide_bom) {
-        // 整段交给 codec，BOM 包含 LE/BE 端序。
+        // **整段交给 codec**：BOM 同时承载 LE/BE 端序，剥掉就没了
         raw = raw_in;
     } else {
         raw = raw_in;
     }
 
+    // 手动指定只压过“声明/统计”，**不压过** BOM 与严格 UTF-8 多字节 —— 这是有意的：
+    // 编码混杂（UTF-8 + windows-1251/1252）时，物理证据必须先赢，否则手动选择会把
+    // 文件里的 UTF-8 段也按单字节解掉。
     const std::string manual_probe = lower_ascii(strip(options.source_encoding));
     const bool manual_src = !manual_probe.empty() && manual_probe != "auto";
     SniffResult sniffed;
     if (had_wide_bom && !manual_src) {
-        // BOM 是独立判定步骤，置信度为 1，不再进入统计判定。
+        // BOM 是**一等步骤**（`SniffStep::Bom`），置信度恒 1 ⇒ **不许再进统计判定**
         sniffed.step = SniffStep::Bom;
         sniffed.encoding = wide_bom;
         sniffed.reason = "宽字符 BOM（" + wide_bom + "）：整段交给该 codec，不参与统计判定";
@@ -211,7 +226,8 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
     out.step = sniffed.step;
     out.step_label = sniff_result_label(sniffed);  // ⑨9.7：标签来自判定，不是复算
     out.source_encoding = sniffed.encoding;
-    // 短文本或声明/统计冲突时先记录并跳过，由批处理按多数回填。
+    // ★ 2026-11-10（用户）：短文本 + 声明/统计冲突 ⇒ **先记录并跳过**（不确认、不解码、不写盘）。
+    //   批处理跑完其余文件后，再按“同字节编码多数”回填；单文件调用方看到这个标记应如实报告。
     if (manual_src == false && sniffed.short_ambiguous) {
         out.defer_encoding = true;
         out.defer_reason = sniffed.reason;
@@ -231,8 +247,12 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
         return out;
     }
 
-    // auto 判定需要用户确认，确认发生在解码和写盘之前。
-    // 没有确认器时返回 needs_confirm，由调用方展示问题并非零退出。
+    // ── ★★ P17-87（待办总表 §四·9）：**编码判定一律要由用户显式确认** ────────────────
+    //   口径（用户 2026-10-10 拍板）：「全部上模态对话框」——
+    //     · 只对 **auto**（判定链）触发：手动指定了源编码＝用户已经决定过，不再问；
+    //     · 判定发生在**这里**（sniff 之后、任何解码/写盘之前）⇒ 取消时**一个字节都不会写**；
+    //     · **没有注入确认器**（CLI/headless）⇒ 返回 `needs_confirm`（既非成功也非报错），
+    //       由调用方把 `confirm_question` 与诊断**原样报出并非零退出** —— **不许猜、不许继续**。
     if (lower_ascii(strip(options.source_encoding)) == "auto" || options.source_encoding.empty()) {
         EncodingConfirmRequest request;
         request.path = rel_path;
@@ -263,18 +283,27 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
         const EncodingConfirmOutcome outcome = confirm(request, &chosen);
         if (outcome == EncodingConfirmOutcome::Cancelled) {
             out.confirm_question = request.question;
-            // 用户取消是一个独立状态，批处理据此停止整批。
+            // ★★ T-08（第三方只读审计 2026-10-18）：**把"用户取消"变成一等公民的事实**。
+            //   修前这里只写一句 error 文案 ⇒ 批处理只能把它当"这一份转换失败"，
+            //   于是**逐个弹窗**：500 个文件要取消 500 次。现在打标记，批处理据此**停整批**。
             out.user_cancelled = true;
             out.error = "用户取消了编码确认（这一份未转换）";
             return out;
         }
         if (outcome == EncodingConfirmOutcome::Overridden && !chosen.empty()) {
-            // 用户修改源编码后重新判定，使用与手动指定源编码相同的解码路径。
-            // 重跑使用线程局部计数，最多一次；再次要求重跑时直接报错。
+            // 用户显式改成了别的源编码 ⇒ **重跑判定**（把用户的选择当 override 用），
+            // 这样后面的解码/写盘与"手动指定源编码"那条路**逐字节同一条**（只有一份实现）。
+            //
+            // ★★ T-09（第三方只读审计 2026-10-18）：**这条重跑不许自递归**。
+            //   修前这里直接 `return convert_bytes(...)`，没有重入保护：只要确认回调把
+            //   `chosen` 回成**"auto"**（或任何会被判成"还没决定"的值），递归调用就会**原样**
+            //   再进这一段 ⇒ 无限递归 ⇒ 爆栈（表现为进程直接死掉，没有任何错误信息）。
+            //   现在用**线程局部的重跑计数**卡住：同一线程第二次回到这里 ⇒ 明确报错返回，
+            //   不写盘、不递归（口径：宁可拒绝，也不能把调用方拖进爆栈）。
             if (g_override_rerun_depth() != 0) {
                 out.error =
                     "编码确认回调又要求重跑判定（chosen=" + chosen +
-                    "）—— 已经重跑过一次，拒绝再次重跑";
+                    "）—— 已经重跑过一次，**拒绝再重跑**（否则 convert_bytes 会自递归到爆栈，T-09）";
                 return out;
             }
             const SniffResult again = sniff_encoding(raw, chosen);
@@ -312,6 +341,8 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
 
     bool source_matches_target = false;
     if (sniffed.encoding == target) {
+        // “源已是目标编码”不能只看名字：默认 UTF-8/强制 UTF-8 落到非 UTF-8 字节时
+        // 名字相同但字节无效，直接跳过会把 cp1251 原样复制成“UTF-8”。严格验一遍。
         std::string valid_text;
         std::string valid_err;
         source_matches_target = decode_strict(target, raw.data(), raw.size(), valid_text, valid_err);
@@ -321,6 +352,7 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
         out.skipped = true;
         out.used_encoding = sniffed.encoding;
         if (options.to_output_dir && target != kUtf8) {
+            // 输出到新目录且目标不是 utf-8：**原样复制**（1.x 用 shutil.copy2）
             out.data = raw_in;
             out.wrote = true;
             out.out_bytes = out.data.size();
@@ -352,7 +384,9 @@ ConvertOutcome convert_bytes(const std::vector<uint8_t>& raw_in, const std::stri
     std::string err;
     out.used_encoding = sniffed.encoding;
     if (!decode_replace(sniffed.encoding, text, err)) {
-        // 严格解码失败时回退到 windows-1251，并记录判定与实际编码不一致。
+        // 1.x 在这里 `except Exception` 后**退回 windows-1251** 继续（只记一条警告），
+        // 不是把整个文件判失败。
+        // ★ 零静默：这条回退就是"**判定结论 ≠ 实际使用编码**"，必须报出来 + 计数。
         std::string fallback_err;
         if (!decode_lossy(kWindows1251, raw.data(), raw.size(), text, fallback_err)) {
             out.error = err;
@@ -389,8 +423,10 @@ ConvertOutcome convert_file(const std::string& path, const std::string& out_path
     const std::vector<uint8_t> raw(body.begin(), body.end());
     const std::string rel = out_path.empty() ? path : out_path;
     out = convert_bytes(raw, rel, options);
-    // 确认问句必须指向源文件；convert_bytes 可能收到输出路径。
-    // 问句文案由 sniff.cpp 生成，这里只替换路径。
+    // ★★ P17-87（§四·9）：`convert_bytes` 拿到的 `rel_path` 在"输出到新目录"时是**输出路径**
+    //   （它只用它判 `.xml`）—— 而**问句必须指向用户看得见的那一份（源文件）**，
+    //   否则用户会在对话框里看到 `out\a.xml` 而以为在问输出（本批实测踩到：CLI 报出的 question 里
+    //   写的是输出路径）。问句原文由 `sniff.cpp` 拼，这里**只换路径**、不重拼文案。
     if (out.needs_confirm && !path.empty()) {
         out.confirm_question = sniff_confirm_question(sniff_encoding(raw, options.source_encoding), path);
     }

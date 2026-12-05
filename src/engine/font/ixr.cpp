@@ -38,10 +38,12 @@ IxrTools ixr_resolve_tools() {
     } else if (const xrkit::core::RuntimeDep dep = xrkit::core::resolve_runtime_dep(
                    core::path_to_utf8(app), "python", "python/python.exe", "python/python.exe");
                !dep.path.empty()) {
-        tools.python = dep.path;
+        tools.python = dep.path;   // ★ runtime 路由（迭代期共享 root / 正式版 @APP@）
     } else if (const fs::path packaged = app / "python" / "python.exe"; is_file(packaged)) {
         tools.python = core::path_to_utf8(packaged);
     } else {
+        // ★ 2026-11-06（审计）：**不许回落到 PATH 上的 python** —— Windows 上那常是
+        //   WindowsApps 占位符（exit 9009），错误还发生在生成器里，很难归因。
         tools.error = "找不到包内 python（试过：XRKIT_IXR_PYTHON、<exe>/python/python.exe、"
                       "runtime 路由）—— 发行包应自带；开发态请显式设置 XRKIT_IXR_PYTHON";
         return tools;
@@ -54,7 +56,7 @@ IxrTools ixr_resolve_tools() {
     } else if (const xrkit::core::RuntimeDep dep = xrkit::core::resolve_runtime_dep(
                    core::path_to_utf8(app), "ixr_run", "tools/ixr_run.py", "tools/ixr_run.py");
                !dep.path.empty()) {
-        tools.launcher = dep.path;
+        tools.launcher = dep.path;   // ★ runtime 路由
     } else if (const fs::path packaged = app / "tools" / "ixr_run.py"; is_file(packaged)) {
         tools.launcher = core::path_to_utf8(packaged);
     } else {

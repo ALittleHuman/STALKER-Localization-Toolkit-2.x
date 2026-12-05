@@ -33,7 +33,7 @@ bool is_file(const fs::path& p) {
 }
 
 std::string read_all(const fs::path& p) {
-    // 整文件读取使用统一上限。
+    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string out;
     std::string read_error;
     if (!xrkit::core::read_file_capped(xrkit::core::path_to_utf8(p), out, read_error)) return {};
@@ -92,7 +92,9 @@ bool normalize_empty_table(std::string& xml) {
     return false;
 }
 
-// 递归复制目录，只复制文件并保留相对结构；遍历统一使用 fs::collect_tree。
+// 递归拷目录（只拷文件；保留相对结构）
+// ★ 遍历**转调** `fs::collect_tree()`（D2：递归遍历件全仓只有一套）——
+//   自己再写一遍 `recursive_directory_iterator` 会被 `walk-one` 判红（实测过）。
 void copy_tree(const fs::path& src, const fs::path& dst, bool overwrite, int& copied, int& skipped,
                std::vector<std::string>& warnings) {
     const std::string root = core::path_to_utf8(src);
@@ -128,9 +130,12 @@ void copy_tree(const fs::path& src, const fs::path& dst, bool overwrite, int& co
 
 namespace {
 
-// 长文本按换行切分后逐段统计；只有单段超过上限才警告并写日志。
-// 换行包括字面 \n、\r\n 和真实换行符。
-constexpr size_t kLongTextLimit = 1024;
+// ★★ 2026-10-28（用户）：「有出现一段文本没有换行过的，超过上限需要弹警告并且写日志」。
+//   ★ 2026-11-27（用户）改口径：引擎按「单个字段」计量，所以工具也必须**按换行切分后
+//   逐段**计码位，而不是整段计——这样带换行的长文总长可以正常上去，只有单段超限才报警。
+//   换行既可能是字面转义 `\n` / `\r\n`（反斜杠 + n），也可能是真实换行符，两种都算分隔。
+//   日志形态：`长文本：<文件>|<id>|<码位数>|<段首 40 字>…`
+constexpr size_t kLongTextLimit = 1024;   // 用户 2026-10-28：>512 不算超限
 
 // 按换行把文本切成「单个字段」。支持字面 `\n`、`\r\n` 与真实 CR/LF。
 std::vector<std::string> split_text_fields(const std::string& body) {
@@ -202,7 +207,7 @@ void scan_long_texts(const std::string& xml, const std::string& file_label,
         const size_t close = xml.find("</text>", text_pos);
         if (close == std::string::npos) break;
         const std::string body = xml.substr(text_pos + 6, close - text_pos - 6);
-        // 逐字段判定，总长度不限。
+        // 2026-11-27（用户）：逐字段判定，总长度不限。
         for (const std::string& fld : split_text_fields(body)) {
             const size_t cp = count_codepoints_simple(fld);
             if (cp > kLongTextLimit) {
@@ -259,11 +264,12 @@ LangPackBuildResult build_language_pack(const LangPackBuildOptions& options) {
         return out;
     }
 
-    // pack_layout 使用 <out_root>/gamedata/…；默认使用 <out_root>/<lang>/…。
+    // ★ 2026-11-05（P1-3 `--pack-layout`）：标准布局 = <out_root>/gamedata/…；
+    //   默认仍是 <out_root>/<lang>/…（保持既有调用方行为）。
     fs::path out_dir;
     if (options.pack_layout) {
         const fs::path root = core::path_from_utf8(options.out_root);
-        // 输出根已经是 gamedata 时不再重复拼一层。
+        // ★ 边界（HA）：输出根本身已经是 `…/gamedata` ⇒ 不许再拼一层（避免 gamedata/gamedata）
         const std::string leaf = core::path_to_utf8(root.filename());
         out_dir = (leaf == "gamedata") ? root : (root / "gamedata");
     } else {
@@ -306,8 +312,10 @@ LangPackBuildResult build_language_pack(const LangPackBuildOptions& options) {
             out.warnings.push_back("提取产物目录不存在（跳过后半）：" + options.rewritten);
         } else {
             int copied = 0;
-            // 分支落点：rew/scripts/** → <out>/scripts/**；
-            // rew/gameplay/** → <out>/configs/gameplay/**。
+            // ★★ 2026-10-29（交接区审计 T-P0-2）：STALKER 读的是 `gamedata/configs/gameplay/`，
+            //   `gameplay/` 平铺在根上游戏根本不认。这里按分支落点：
+            //     rew/scripts/**  → <out>/scripts/**
+            //     rew/gameplay/** → <out>/configs/gameplay/**
             for (const char* branch : {"scripts", "gameplay"}) {
                 const fs::path src_branch = rew / branch;
                 if (!is_dir(src_branch)) continue;
@@ -332,7 +340,7 @@ LangPackBuildResult build_language_pack(const LangPackBuildOptions& options) {
 
 
 
-// 从源目录直接装配语言包：提取和摆盘都在引擎层完成。
+// ── ★★ 2026-10-27：从"非空一侧"直接装配（提取 + 摆盘两步都在引擎层）─────────
 LangPackFromGameResult build_language_pack_from_game(const LangPackFromGameOptions& options) {
     LangPackFromGameResult out;
     const fs::path src = core::path_from_utf8(options.source_dir);
@@ -380,7 +388,7 @@ LangPackFromGameResult build_language_pack_from_game(const LangPackFromGameOptio
     fs::path lang_texts = src / "configs" / "text" / options.lang;
     if (!is_dir(lang_texts)) lang_texts = src / "text" / options.lang;
     if (!is_dir(lang_texts)) {
-        // 配置目录名按 configs/config 探测。
+        // ★ 2026-11-09：配置目录名不写死 —— SoC 用 config（单数）。
         const std::string cfg = config_dir_name(src);
         if (!cfg.empty()) lang_texts = src / cfg / "text" / options.lang;
     }
@@ -424,8 +432,9 @@ namespace {
 //   root = "……/configs" 之前的那段前缀（可以是空串）
 //   收：<root>/configs/text/<lang>/**、<root>/configs/{fonts,localization}.ltx、<root>/fonts/**
 //   语言名从路径里**扫出来**；langs 非空时只收命中的语言。
-// 配置目录名统一通过 config_dir_name 探测。
-// 匹配时把 config/ 规范化为 configs/；复制和落盘仍使用原始路径。
+// ★ 2026-11-09：配置目录名统一走 `config_dir_name`（configs 优先，SoC 用 config）。
+//   为复用原有"前缀/后缀"匹配逻辑，先把路径里的 `config/` 规范化成 `configs/` **仅用于匹配**；
+//   复制/落盘仍用原始 `item.path`（保住 `config/...` 的原始布局）。
 std::string normalize_cfg_dir(const std::string& p) {
     std::string out = p;
     if (out.rfind("config/", 0) == 0) out = "configs/" + out.substr(7);
@@ -466,7 +475,7 @@ bool collect_keep(const std::string& rel_raw, const std::vector<std::string>& la
     std::string rest_fonts;
     const std::string root_fonts = path_prefix(rel, "fonts/", &rest_fonts);
     if (root_fonts != std::string("\x01")) {
-        // 只收集与 configs 同根的 fonts 目录，避免收入无关字体。
+        // ★ 只收"与某个 configs 同根"的 fonts（避免把无关目录里的字体也收进来）
         return roots.find(root_fonts) != roots.end();
     }
     return false;

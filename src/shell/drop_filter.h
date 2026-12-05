@@ -1,4 +1,16 @@
 #pragma once
+// xrkit::shell —— 拖放过滤器（对照表 6.4 的落地件）。
+//
+// 口径（1.x 明文写着，2.0 沿用）：**没有 `drop_zone` 控件** —— 拖放直接注册在
+// **既有控件**上。所以这里不造控件，只给已有控件装一个事件过滤器：
+//   · `DragEnter` / `DragMove`：mimeData 里有**本地文件**就 accept（否则不接，
+//     让 Qt 给"禁止"光标 —— 接了又什么都不做才是最坑的）；
+//   · `Drop`：把本地路径交给回调（页面负责"这些路径怎么加载"）。
+// `plugin_ui.cpp` 里那句"…由外壳的 dragEnter/dropEvent 过滤器统一处理（见 drop_filter.h）"
+// 指的就是本文件 —— 之前它并不存在（那句注释一直悬空）。
+//
+// 为什么不是"页面里各写一份 dropEvent"：六页都要拖放，而判据只有一条
+// （"本地文件路径 → 交给页面"），写六份就一定会有一份先腐坏。
 
 #include <QList>
 #include <QObject>
@@ -14,6 +26,7 @@ namespace xrkit::shell {
 
 class FileDropFilter : public QObject {
 public:
+    // 回调收到的是**本机路径**（Qt 的 `QUrl::toLocalFile` 结果，UTF-8 的 QString）
     using Handler = std::function<void(const QStringList& local_paths)>;
 
     explicit FileDropFilter(Handler handler, QObject* parent = nullptr);

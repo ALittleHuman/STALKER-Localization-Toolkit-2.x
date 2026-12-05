@@ -1,3 +1,8 @@
+// xrkit::plugin —— **宿主服务门面的默认表**（2026-10-07 P7b）。
+//
+// ★ 住在**引擎**层：这四件（偏好读写 / exe 目录 / 系统字体目录）只依赖引擎与操作系统，
+//   不依赖 Qt、也不依赖外壳 ⇒ CLI（`xrkit_cli.exe --py-plugins`）与 GUI 两个宿主都能用。
+//   （同 P7a 的教训：把只依赖引擎的东西放外壳，CLI 那个宿主就用不到。）
 
 #include "xrkit/engine/process/run.h"
 #include "xrkit/engine/plugin/host_facade.h"
@@ -92,7 +97,7 @@ const HostFacade kHostFacade = {
     [](const std::string& owner) { return ensure_dir(plugin_data_root(owner)); },
     /* cache_dir：per-plugin 可清理缓存 */
     [](const std::string& owner) { return ensure_dir(plugin_data_root(owner) / "cache"); },
-    /* system_font_dirs：内置页和插件共用的系统字体目录。 */
+    /* system_font_dirs：唯一一份（内置页与插件共用；逐条照 1.x） */
     []() { return efont::system_font_dirs(); },
     /* run_process：**唯一一份**进程语义（CREATE_NO_WINDOW / 真停 / 如实退码 / stderr 尾巴） */
     [](const ProcessRunOptions& options) {

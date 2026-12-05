@@ -41,12 +41,18 @@ struct JVal {
 class JParser {
 public:
     explicit JParser(const std::string& text) : s_(text) {}
-    int depth_ = 0;
+    int depth_ = 0;   // ★ P17-15（01 F-11）：递归深度（`value()` 里判上限）
 
     bool parse(JVal& out, std::string& err) {
         skip_ws();
         if (!value(out, err)) return false;
         skip_ws();
+        // ★★ H8（2026-10-24 全量审计）：**尾随内容必须判错**。
+        //   修前这里直接 `return true` ⇒ `{"current":{}}garbage` 也会解析成功；
+        //   而这个解析器**同时**被 `--version-store` 当"不可信输入"读、被 `--build-package`
+        //   读回写。吞掉尾随垃圾的后果不是"崩"，是**静默按截断后的内容理解**，
+        //   下一次写回就把用户文件里那一段覆盖掉（丢数据且无声）。
+        //   ★ 只允许**空白**尾随（换行/空格是合法 JSON 结尾），其余一律报错并给偏移。
         if (i_ != s_.size()) {
             err = "JSON 尾部有尾随内容（偏移 " + std::to_string(i_) + "，长度 " +
                   std::to_string(s_.size()) + "）：「" + s_.substr(i_, 24) + "」";
@@ -92,6 +98,7 @@ private:
                     case '\\': out.push_back('\\'); break;
                     case '/': out.push_back('/'); break;
                     case 'u': {
+                        // 只处理 BMP 的 \uXXXX ⇒ UTF-8（我们写出来的都是 ASCII，够用）
                         if (i_ + 4 > s_.size()) {
                             err = "JSON：\\u 转义不完整";
                             return false;
@@ -137,6 +144,13 @@ private:
             err = "JSON：意外结束";
             return false;
         }
+        // ★★ 2026-10-10（P17-15，审计 01 F-11 Low）：**递归深度上限**。
+        //   事实（修前）：`value()` 对 `{` / `[` **递归**下降，深度只受输入长度限制 ——
+        //   一份 `[[[[…` 的 100 万层嵌套（几十 KB 文本）就能把这台机器上 1 MB 的线程栈打穿
+        //   （`--version-store` / 界面读 `version.json` 都是不可信输入路径）⇒ 崩而不是报错。
+        //   现在：进一层就 +1，超上限即**带理由返回 false**（调用方已有的 `error` 通道照用）。
+        //   version.json 的真实形状只有 3–4 层；64 层足够宽，又远小于栈能承受的深度。
+        //   判据：`xrkit_smoke.exe` 里的"8000 层嵌套必须报错而不是崩"那条。
         constexpr int kMaxJsonDepth = 64;
         if (++depth_ > kMaxJsonDepth) {
             --depth_;
@@ -207,6 +221,12 @@ private:
             return false;
         }
         out.kind = JVal::Kind::Int;
+        // ★★ 2026-10-06（审计处理批·2-5 / §5.9 / G3）：修前这里裸 `std::stoll`。
+        //   `version.json` 里一个超出 long long 的整数（`99999999999999999999`）会抛
+        //   `std::out_of_range` —— 而这条链的调用方**都没有 try**（`load_version_store` →
+        //   CLI `run_cli` 无顶层 catch → `main`）⇒ 异常穿透 ⇒ `std::terminate`
+        //   （用户看到的是"程序直接没了"；同一文件 `:329` 的**键**解析早就 catch(...) 了）。
+        //   口径：解析不了就**当解析失败**（走既有的"解析失败一个字节都不写"保护），不抛。
         try {
             out.num = std::stoll(s_.substr(i_, j - i_));
         } catch (const std::exception&) {
@@ -254,6 +274,10 @@ bool read_text(const std::string& path, std::string& out, std::string& error) {
 }
 
 bool write_text(const std::string& path, const std::string& text, std::string& error) {
+    // ★★ 2026-10-06（审计处理批·2-5 后半 / §5.9）：修前这里是 `ofstream(trunc)` ——
+    //   **非原子**写这份"用户构建史"（与全仓原子写纪律不一致）：写到一半断电/被杀就留下
+    //   半截 JSON，而它是下一次构建要读回的那份文件。改用仓库现成的 `core::write_file_atomic`
+    //   （`theme.cpp` 的 `user.ltx` 写侧同款）。
     const std::vector<uint8_t> bytes(text.begin(), text.end());
     return core::write_file_atomic(path, bytes, /*atomic=*/true, error, core::WriteVerify::Streamed);
 }
@@ -307,6 +331,10 @@ std::string version_backup_path(const std::string& path) { return path + ".bak";
 bool load_version_store(const std::string& path, VersionStore& out, std::string& error) {
     std::string text;
     if (!read_text(path, text, error)) return false;
+    // ★ 2026-09-27 实测踩到的坑：PowerShell `Set-Content -Encoding UTF8` / 记事本写出来的
+    //   JSON **带 UTF-8 BOM**，解析器在位置 0 就撞上 0xEF ⇒ 报"无法识别的记号"，
+    //   而调用方会把它当成"文件不存在"⇒ **把用户的历史构建记录覆盖掉**。
+    //   这里先把 BOM 吃掉（语义上它就是"文件是 UTF-8"的标记，不是内容）。
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB &&
         static_cast<unsigned char>(text[2]) == 0xBF) {
@@ -413,6 +441,7 @@ bool restore_version_store(const std::string& backup_path, const std::string& pa
     return write_text(path, text, error);
 }
 
+// ── ★★ 2026-10-07（H1-2）：版本号派生写回（见头文件里的口径）──────────────────
 
 namespace {
 
@@ -478,6 +507,7 @@ bool load_version_header(const std::string& path, std::string& prerelease, int& 
             return false;
         }
     } catch (const std::exception&) {
+        // ★ 审计 2-5 同族：解析失败不许抛穿（旧版 `stoll` 会把 CLI 整个 terminate）
         error = "version.h 里 kBuildNumber 解析失败（不是整数）：" + digits;
         return false;
     }
@@ -505,6 +535,10 @@ bool save_version_header(const std::string& path, const std::string& prerelease,
     if (!replace_value_line(text, kChannelLine, "\"" + prerelease + "\"", error)) return false;
     if (!replace_value_line(text, kBuildNumberLine, std::to_string(build_count), error)) return false;
     if (text == before) {
+        // ★ 2026-11-04（审计）：**幂等不是错误**。BETA.103 那次"current 前进、version.h 同值"
+        //   就是在这里被当成失败 ⇒ 回滚判"没写过" ⇒ 序号被吃掉、只能靠"直接打下一号"绕过。
+        //   同值 = 目标状态已达成 ⇒ 直接返回成功（写后读回校验照跑）。
+        //   纪律：不靠"字节有没有变"推断意图（同 P-770 goto 自循环那一族）。
         std::string got_prerelease;
         int got_index = -1;
         if (!load_version_header(path, got_prerelease, got_index, error)) return false;
@@ -539,6 +573,9 @@ bool last_release(const VersionStore& store, std::string& version, std::string& 
     prerelease.clear();
     index = 0;
     error.clear();
+    // F-003：不能只按 index 取最大。序号在每个 version/prerelease 内单独递增，
+    // 新版本从 1 开始；全局最大 index 可能属于旧版本。先比语义版本，再比预发布档位，
+    // 同一档位才比 index。
     const auto version_key = [](const std::string& text) {
         std::array<int, 3> key{0, 0, 0};
         size_t pos = 0;

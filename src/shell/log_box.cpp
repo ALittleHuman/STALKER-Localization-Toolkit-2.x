@@ -13,7 +13,7 @@ LogBox::LogBox(QWidget* parent) : QPlainTextEdit(parent) {
     setObjectName(QStringLiteral("log_box"));
     setReadOnly(true);              // 4.4：只读（程序可写，用户不可改）
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    setMaximumBlockCount(0);
+    setMaximumBlockCount(0);        // 不用 Qt 的逐行上限，按 1.x 的**整块截断**自己管
     setMinimumWidth(1);             // 4.4：`width=1` —— 宽度不参与布局撑开
     setMaximumWidth(QWIDGETSIZE_MAX);
 }
@@ -36,7 +36,11 @@ void LogBox::flush() {
     cursor.movePosition(QTextCursor::End);
     if (!document()->isEmpty()) cursor.insertText(QStringLiteral("\n"));
     cursor.insertText(text);
+    // ★★ C-13：**落盘镜像**必须在插入文档之后 —— 界面上看到的每一条都要在文件里。
+    //   （以前这里没有回调，所以 `logs/*.txt` 只有引擎行，UI 行一条都没有 ⇒ 5 份 0 字节）
     if (persist_) persist_(text);
+    // ★ 2026-10-22（用户口径）：`flush_count_` 必须**在 persist 之后**递增 —— 它要当
+    //   "已落盘"的同步信号用；放在前面就变成"文本刷新了但文件还没写"。
     ++flush_count_;
     enforce_limit();
 }

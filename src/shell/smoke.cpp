@@ -9,16 +9,18 @@
 #include "xrkit/core/plugin_update.h"
 #include "xrkit/core/version.h"
 #include "xrkit/core/log.h"
+// ★ 2026-10-06（审计 3-3）：自检要直接断言"两种路径写法判成同一份"这条判重口径
 #include "xrkit/core/path.h"
 #include "xrkit/engine/fs/db.h"
-#include "xrkit/engine/fs/lzhuf.h"
-#include "xrkit/engine/fs/untrusted_limits.h"
+#include "xrkit/engine/fs/lzhuf.h"   // ★ P17-17（01 F-14）：编码上限判据
+#include "xrkit/engine/fs/untrusted_limits.h"   // ★ P17-17：那三个上限的具名常量
 #include "xrkit/engine/fs/squashfs.h"
 #include "xrkit/engine/plugin/loader.h"
 #include "xrkit/engine/plugin/engine_facade.h"
+// ★ P17-14（01 F-15）：保留设备名判定与写盘拦阻要看真实现
 #include "xrkit/core/atomic_write.h"
-#include "xrkit/core/build_version.h"
-#include "xrkit/engine/process/run.h"
+#include "xrkit/core/build_version.h"   // ★ P17-15（01 F-11）：JSON 深度上限判据
+#include "xrkit/engine/process/run.h"   // ★ P17-11（01 F-04）：命令行引号判据要 `run()` / 拼命令行
 #include "xrkit/engine/text/encoding.h"
 #include "host_update.h"
 #include "hub.h"
@@ -134,6 +136,10 @@ constexpr const char* kExpectedTitles[] = {"文件系统", "编码转换",
                                            "文本工具", "视频转换", "汉化包生成"};
 constexpr int kExpectedCount = 5;
 
+// ★★ 2026-10-02 包列表**树化**（用户：「左边的包列表的结构应该也是一个文件树」）之后，
+//   "第 0 行"不再等于"第 0 个源" —— 源节点散在树里、中间还夹着**纯分组节点**。
+//   所以夹具要按**节点上的源下标**（`data(0, Qt::UserRole)` ≥0）来找源，别再数顶层行。
+// 包列表树里的**源节点**总数（纯分组节点不算）
 int package_source_node_count(QTreeWidget* list) {
     int total = 0;
     std::function<void(QTreeWidgetItem*)> walk = [&](QTreeWidgetItem* item) {
@@ -211,6 +217,12 @@ QString exe_version_field(const QString& name) {
 }
 #endif
 
+// ★★ 2026-10-06（审计处理批·0-3 之 B1-7）：`user.ltx` 的"备份→改动→复原"三处用例，
+//   修前判据是 `QFile(ltx).size() == ltx_before.size()`，两个漏洞：
+//     ① **读备份失败时** `ltx_before` 是空 ⇒ 判据退化成 `0 == 0` ⇒ 数据被破坏却判"还原成功"；
+//     ② 即便读成功也**只比长度不比内容** ⇒ 同长度写坏（截断/错位）照样绿。
+//   这里按"内容逐字节相等"判，并把"备份到底读到没有"作为**前置**（没读到就明说无从校验）。
+//   返回：{0,1} = 是否还原成原样；false 时 `why` 写明原因（不存在/长度变/内容变/备份缺失）。
 bool user_ltx_restored(const QString& path, bool existed, const QByteArray& before, QString* why) {
     const bool now_exists = QFileInfo::exists(path);
     if (now_exists != existed) {
@@ -237,6 +249,15 @@ bool user_ltx_restored(const QString& path, bool existed, const QByteArray& befo
     return true;
 }
 
+// 取样式表里**某条规则**的规则体（`{` 到配对 `}`，`.simplified()`）。
+//   `last` = true ⇒ 取**最后一条**同名规则。★ 这是 QSS 的语义要求：Qt 里后写的规则赢，
+//   所以"生效的那一条"永远是最后一条（`theme.cpp:447-451` 的注释自己写明了这点）。
+//   ★★ 2026-10-06（审计处理批·0-3 之 B1-3/B1-4）：修前 QSS 锁用的是 `indexOf`
+//      （取**第一条**）、表头锁用的是 `lastIndexOf` 之后的 `qss.mid(at)`（取**到文末的整段**），
+//      两个都抓不住"生效的那一条" ⇒ 把生效规则改回缺陷写法/整条删掉，锁仍然绿。
+//   ★ 选择器匹配必须**以规则头为准**（选择器后面只能有空白、然后就是 `{`）：
+//      `QComboBox QAbstractItemView` 是 `QComboBox QAbstractItemView::item { … }` 的**真前缀**，
+//      用纯子串查找会取到错误的那条规则（实测：下拉③ 因此读到 `::item` 的规则体而误判红）。
 QString qss_rule_body(const QString& sheet, const QString& selector, bool last) {
     int found = -1;
     for (int at = sheet.indexOf(selector); at >= 0; at = sheet.indexOf(selector, at + 1)) {
@@ -266,6 +287,20 @@ QString qss_rule_body(const QString& sheet, const QString& selector, bool last) 
     return QString();
 }
 
+// ══ 共享前置：**插件页"内容就绪"的有界等待**（用户 2026-10-20 裁定）════════════════
+// 契约（四条全满足才算就绪）：
+//   ① `page != nullptr`；
+//   ② `page->layout() != nullptr && layout()->count() > 0`；
+//   ③ **连续两次泵事件之间，子树控件数不变**（不再长东西）；
+//   ④ 页或它的主视口 `width() > 0`（★ offscreen 下**不许用 `isVisible()`**：
+//      父窗没 `show()` 时它恒假，会把"就绪"判成"没就绪"）。
+// 每轮：`layout()->activate()` ＋ `processEvents(AllEvents, 10)` ＋ `msleep(5)`。
+// 超时：把 `objectName / childCount / layout count / page size` 写进 `why`，
+//       **由调用方 `check()` 判红** —— 助手不替断言、不重试、不延长超时。
+// 调用方**必须**在等待后重新取子控件指针（等待期间可能有 deleteLater/重建）。
+// ★★ 2026-10-22（用户口径）：**判据完成条件的统一 helper**。
+//   `wait_until(pred, ms)`：QElapsedTimer ＋ processEvents ＋ msleep(5)，返回 bool。
+//   调用方**超时照旧 `check(false)`**（不重试、不加固定 sleep），并把当时读到的值写进 notes。
 bool wait_until(const std::function<bool()>& pred, int ms) {
     QElapsedTimer timer;
     timer.start();
@@ -319,6 +354,9 @@ bool wait_page_ready(QWidget* page, int ms, QString* why) {
 
 }  // namespace
 
+// ★★ 2026-10-21（用户口径第 4 条，之前漏做）：**运行时写的 .py 夹具一律走 QSaveFile ＋ 读回校验**。
+//   修前用裸 `QFile::open(WriteOnly|Truncate)`：`write()` 返回字节数**不证明** Hub 扫目录时文件完整
+//   （缓存/杀软/中断都可能让"看起来写了"）。读回要比 **size ＋ SHA-256**，不是只看 size。
 bool write_fixture_safely(const QString& path, const QByteArray& source) {
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly)) return false;
@@ -453,7 +491,9 @@ void test_plugin_update(SmokeResult& result,
 SmokeResult run_smoke() {
     SmokeResult result;
 
+    // ★ 2026-11-10（P0-2）：管理器唤起只记 dry-run 日志（不真起进程，离屏可验分支）。
     qputenv("XRKIT_PLUGIN_MANAGER_DRY_RUN", "1");
+    // ★ 2026-10-22（用户口径）：每轮开始**删掉两份 trace**，避免跨轮残留。
     if (qEnvironmentVariableIsSet("XRKIT_PAGE_TRACE") &&
         qEnvironmentVariable("XRKIT_PAGE_TRACE") == QStringLiteral("1")) {
         QFile::remove(QDir::temp().filePath(QStringLiteral("page_trace_shell.txt")));
@@ -461,15 +501,22 @@ SmokeResult run_smoke() {
         QFile::remove(QDir::temp().filePath(QStringLiteral("page_trace.txt")));
     }
 
+    // ★ 2026-10-22（用户口径）：**菜单就绪**用宿主的回调当同步信号（两处菜单共用）。
     QHash<QString, int> menu_ready_actions;
+    // ★ 2026-10-23（用户口径）：钩子是**全局**的，必须带 **page** 才能分清
+    //   "钩子没发" 与 "采集串到别的页"。
     set_menu_ready_hook([&menu_ready_actions](const char* menu_id_raw, int actions,
                                               const char* page_raw) {
+        // ★★ 2026-10-23（用户口径）：page **由调用点给**（菜单构建时捕获），
+        //   不再问 `current_page_id()`；`(page, menu_id)` 才是稳定键。
         const QString page = QString::fromStdString(page_raw != nullptr ? page_raw : "");
         const QString menu_id = QString::fromLatin1(menu_id_raw);
         menu_ready_actions.insert(page + QStringLiteral("|") + menu_id, actions);
         if (page.isEmpty()) menu_ready_actions.insert(menu_id, actions);   // 仅诊断
     });
 
+    // ★★ 用户 2026-10-21：**启动时打一行 `on_ui_thread` 的真实判定 ＋ `QCoreApplication::thread()`** ——
+    //   以后任何一次红，都能立刻看出"是不是被线程闸门拒了"（而不是靠猜）。
     {
         QCoreApplication* app = QCoreApplication::instance();
         result.notes.append(
@@ -490,19 +537,31 @@ SmokeResult run_smoke() {
     };
     test_update_transaction(result, check);
     test_plugin_update(result, check);
+    // ★★ 2026-10-23（用户口径）：**第三态**。"这一条本轮没条件跑"既不记 PASS 也不记 FAIL，
+    //   而是单独计数（收尾行 `not_covered=K`）＋ 留一条可见的 note（含原因）。
     const auto not_covered = [&result](const QString& what) {
         ++result.not_covered;
         result.notes.append(QStringLiteral("NOT-COVERED ") + what);
     };
 
+    // ★★ 2026-10-06（③）：落盘日志的目录 —— **先把自检的落盘目录改成临时目录**，
+    //   免得门禁每跑一次就往构建目录里写一堆 `logs/log_*.txt`。默认口径先在这里钉住。
     const QString smoke_log_dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_logs"));
     check(hub_log_dir() == QDir(QCoreApplication::applicationDirPath()).filePath(
                                QStringLiteral("logs")),
-          QStringLiteral("③ 默认落盘目录 = exe 目录/logs")
+          QStringLiteral("③ 默认落盘目录 = exe 目录/logs（1.x `app_dir()/logs`；实得 %1）")
               .arg(hub_log_dir()));
     QDir(smoke_log_dir).removeRecursively();
     set_hub_log_dir(smoke_log_dir);
 
+    // ★★ 2026-10-10（P17-11，审计 01 F-04 Medium）：**命令行引号必须按 Windows 规矩翻倍反斜杠**。
+    //   事实（修前）：`quote_arg` 只把 `"` 转义成 `\"`，反斜杠原样输出 ⇒ 参数**以反斜杠结尾**时
+    //   （`C:\dir with space\`）得到 `"C:\dir with space\"` —— 收尾那个反斜杠把**收尾引号**吃掉，
+    //   `CommandLineToArgvW` 会把后面的参数全并进这一个参数（命令跑歪）。
+    //   期望值**不是手写的**：逐条由 Python 的 `subprocess.list2cmdline` 生成
+    //   （1.x 拼命令行用的就是它 ⇒ 这是"与 1.x 同口径"的机器口径），
+    //   并且另外在 4000 条随机串（字母集 `a b 空格 反斜杠 引号 制表符`）上做过逐字节对拍：
+    //   0 条不一致（见批报告 P17-11）。判红办法：把反斜杠翻倍那两处删掉 ⇒ 立刻红。
     {
         struct QuoteCase {
             const char* arg;
@@ -540,7 +599,7 @@ SmokeResult run_smoke() {
             }
         }
         check(bad_quotes == 0,
-              QStringLiteral("命令行引号与 `subprocess.list2cmdline` 逐字节一致"
+              QStringLiteral("P17-11 01 F-04：命令行引号与 `subprocess.list2cmdline` 逐字节一致"
                              "（%1 条里 %2 条不符%3）")
                   .arg(static_cast<int>(sizeof(quote_cases) / sizeof(quote_cases[0])))
                   .arg(bad_quotes)
@@ -553,12 +612,20 @@ SmokeResult run_smoke() {
         echo.args = {"/c", "echo", "C:\\dir with space\\"};
         const xrkit::engine::process::RunResult echoed = xrkit::engine::process::run(echo);
         check(echoed.exit_code == 0,
-              QStringLiteral("端到端：以反斜杠结尾且含空格的参数能让子进程正常起来"
+              QStringLiteral("P17-11 01 F-04 端到端：以反斜杠结尾且含空格的参数能让子进程正常起来"
                              "（exit=%1 err=%2）")
                   .arg(echoed.exit_code)
                   .arg(QString::fromStdString(echoed.error)));
     }
 
+    // ★★ 2026-10-10（P17-14，审计 01 F-15 Low）：**Windows 保留设备名不许当文件名**。
+    //   事实（修前）：`write_file_atomic` 直接往目标写 ⇒ 名字是 `CON`/`NUL`/`COM1` 这类
+    //   **设备**时，写入**不报错而是被设备吃掉**（`NUL` 直接吞、`CON` 打到控制台），
+    //   调用方还会以为产物落盘了 —— 一条静默数据丢失路径。
+    //   判据两半：① 名字判定表（`console.txt`/`COM0`/`CON_X` 合法，`CON`/`con.txt`/`Com1.log` 非法）；
+    //             ② `write_file_atomic` 真调一次 ⇒ 必须返回 false 且理由里带"保留设备名"，
+    //                并且**不许**把文件/设备产物留在磁盘上。
+    //   判红办法：把 `write_file_atomic` 里那道拦删掉 ⇒ ②立刻红（那条写入会返回 true）。
     {
         struct NameCase {
             const char* name;
@@ -585,7 +652,7 @@ SmokeResult run_smoke() {
             }
         }
         check(bad_names == 0,
-              QStringLiteral("保留设备名判定表（12 条里 %1 条不符%2）")
+              QStringLiteral("P17-14 01 F-15：保留设备名判定表（12 条里 %1 条不符%2）")
                   .arg(bad_names)
                   .arg(bad_detail.isEmpty() ? QString() : QStringLiteral("；首条：") + bad_detail));
 
@@ -597,7 +664,7 @@ SmokeResult run_smoke() {
         const bool wrote = xrkit::core::write_file_atomic(
             (guard_dir + QStringLiteral("/CON.txt")).toStdString(), guard_data, true, guard_error);
         check(!wrote && guard_error.find("保留设备名") != std::string::npos,
-              QStringLiteral("写 `CON.txt` 必须被拒且给出理由（wrote=%1 err=%2）")
+              QStringLiteral("P17-14 01 F-15：写 `CON.txt` 必须被拒且给出理由（wrote=%1 err=%2）")
                   .arg(wrote ? 1 : 0)
                   .arg(QString::fromStdString(guard_error)));
         const std::vector<uint8_t> control_data{4, 5, 6};
@@ -605,12 +672,18 @@ SmokeResult run_smoke() {
         const bool control_ok = xrkit::core::write_file_atomic(
             (guard_dir + QStringLiteral("/normal.txt")).toStdString(), control_data, true,
             control_error);
-        check(control_ok, QStringLiteral("对照：普通名字仍要能写（ok=%1 err=%2）")
+        check(control_ok, QStringLiteral("P17-14 01 F-15 对照：普通名字仍要能写（ok=%1 err=%2）")
                               .arg(control_ok ? 1 : 0)
                               .arg(QString::fromStdString(control_error)));
         QDir(guard_dir).removeRecursively();
     }
 
+    // ★★ 2026-10-10（P17-15，审计 01 F-11 Low）：**JSON 递归深度必须有上限**。
+    //   事实（修前）：`JParser::value()` 对 `{`/`[` 递归下降，深度只受输入长度限制 ⇒
+    //   一份 `[[[[…` 的深层嵌套（几十 KB 文本）就能把 1 MB 线程栈打穿 ⇒ **崩而不是报错**
+    //   （`version.json` 是"用户/第三方放到程序目录"的不可信输入）。
+    //   判据两半：① 8000 层嵌套 ⇒ 必须**返回 false 并给出理由**（而不是崩）；
+    //             ② 对照：仓库里真实的 `version.json` 仍要能正常读进来（防"一刀切拒掉"）。
     {
         const QString deep_dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_json_depth"));
         QDir(deep_dir).removeRecursively();
@@ -628,7 +701,7 @@ SmokeResult run_smoke() {
             deep_written && xrkit::core::load_version_store(deep_path.toStdString(), deep_store,
                                                             deep_error);
         check(!deep_loaded && deep_error.find("嵌套层数超过上限") != std::string::npos,
-              QStringLiteral("8000 层嵌套 JSON 必须报错而不是崩"
+              QStringLiteral("P17-15 01 F-11：8000 层嵌套 JSON 必须报错而不是崩"
                              "（loaded=%1 err=%2）")
                   .arg(deep_loaded ? 1 : 0)
                   .arg(QString::fromStdString(deep_error)));
@@ -649,18 +722,24 @@ SmokeResult run_smoke() {
             shallow_written && xrkit::core::load_version_store(shallow_path.toStdString(),
                                                                real_store, real_error);
         check(shallow_written && real_error.find("嵌套层数超过上限") == std::string::npos,
-              QStringLiteral("对照：上限之内的嵌套不许被判成「超深」"
+              QStringLiteral("P17-15 01 F-11 对照：上限之内的嵌套不许被判成「超深」"
                              "（60 层 loaded=%1 err=%2）")
                   .arg(shallow_loaded ? 1 : 0)
                   .arg(QString::fromStdString(real_error)));
         QDir(deep_dir).removeRecursively();
     }
 
+    // ★★ 2026-10-10（P17-17，审计 01 F-14 Low）：**lzhuf 编码缓冲尺寸必须先判上限**。
+    //   事实（修前）：`out(size * 2 + 64)` 直接按输入长度×2 分配（`size * 2` 可能回绕），
+    //   且 `static_cast<int>(size)`/`static_cast<int>(out.size())` 是窄化 ⇒ 荒谬入参会带着
+    //   错尺寸进 LZHUF 内部写（越界写的典型形状），而不是当场被拒。
+    //   判据：① 超上限 / 空指针 ⇒ **当场返回空**（故意用 `nullptr` + 超大 size 调，能安全地
+    //   证明"先判后碰"：真去碰了就会在这里崩）；② 对照：正常输入仍要能编码-解码往返。
     {
         const std::vector<uint8_t> too_big = xrkit::engine::fs::lzhuf_encode(
             nullptr, static_cast<size_t>(XRKIT_LZHUF_MAX_DECLARED_BYTES) + 1);
         check(too_big.empty(),
-              QStringLiteral("超上限入参必须当场返回空（实得 %1 字节，"
+              QStringLiteral("P17-17 01 F-14：超上限入参必须当场返回空（实得 %1 字节，"
                              "真去碰了 nullptr 这里就崩了）")
                   .arg(too_big.size()));
         const std::vector<uint8_t> payload{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
@@ -672,7 +751,7 @@ SmokeResult run_smoke() {
                             xrkit::engine::fs::lzhuf_decode(encoded.data(), encoded.size(), decoded,
                                                             dec_error);
         check(dec_ok && decoded == payload,
-              QStringLiteral("对照：正常输入仍要能往返（encoded=%1 dec_ok=%2 err=%3）")
+              QStringLiteral("P17-17 01 F-14 对照：正常输入仍要能往返（encoded=%1 dec_ok=%2 err=%3）")
                   .arg(encoded.size())
                   .arg(dec_ok ? 1 : 0)
                   .arg(QString::fromStdString(dec_error)));
@@ -680,6 +759,11 @@ SmokeResult run_smoke() {
 
     // ① 真实清单 vs 契约（少一页/改个名字都要红）
     {
+        // ★ 2026-09-27（用户："先把我截图的文字全删了"）：副标题**允许留空**（他截到的那两句已删）
+        //   ⇒ 判据从"六页都要有"改成"**要么没有、要么有实质文案**"（留空串/空白串占位＝红）。
+        //   这是**用户的删除指令**造成的口径变更，不是为了让谁变绿而放松 —— 原来那条
+        //   "六页都要有说明文案"是上一轮 `docs/2.0.0-界面重构口径(排版与配色).md` 的口径，
+        //   现被用户当面推翻（他的话就是更高一级的口径）。
         int bad_sub = 0;
         for (int i = 0; i < builtin_page_count(); ++i) {
             const char* sub = builtin_page(i).subtitle;
@@ -704,6 +788,10 @@ SmokeResult run_smoke() {
                   .arg(QString::fromUtf8(kExpectedTitles[i])));
     }
 
+    // ★ 2026-09-27（用户："先把我截图的文字全删了"）：**被他点名删掉的那些文字不许回来** ——
+    //   六页卡片顶部那几段说明、两页的副标题、占位符/下拉项里的括注。
+    //   判据是**逐字串**（他给的正是字面文字），命中即红；不抽样：六页的每个 QLabel / 占位符 /
+    //   下拉项都扫一遍。
     {
         const QStringList banned = {
             QStringLiteral("六步判定链"),      // 编码转换页说明 + 下拉项括注
@@ -715,9 +803,12 @@ SmokeResult run_smoke() {
             //   独有的那半句。这条经验：**锁的判据要挑"只有被删对象才有"的字串**。
             QStringLiteral("看条数与出现次数"),  // XML 页说明（独有的那半句）
             QStringLiteral("只看文件夹自己的名字"),  // 文本提取页说明
-            QStringLiteral("与 逐字节一致"),     // 汉化包页说明
+            QStringLiteral("与 1.x 逐字节一致"),     // 汉化包页说明
             QStringLiteral("产出可直接分发的压缩包"),  // 汉化包页副标题
             QStringLiteral("勾选后解包或重打包"),      // 文件系统页副标题
+            // ★ 2026-10-04（用户：「**我截图的文字全部删除。**」）四页副标题也删了 ⇒ 一并进锁。
+            //   判据仍照 2026-09-27 那条经验：**挑只有被删对象才有的字串**
+            //   （用 `批量转换` 会打到合法文案；cp1251 / ffmpeg / XML 这类词更是满地都是）。
             QStringLiteral("逐条对比转换前后"),  // 编码转换页副标题（独有的那半句）
             QStringLiteral("提取可翻译文本"),      // 文本提取页副标题（独有的那半句）
             QStringLiteral("结构与条目差异"),      // XML 校对页副标题（独有的那半句）
@@ -762,6 +853,12 @@ SmokeResult run_smoke() {
                   .arg(hit.join(QStringLiteral(" / "))));
     }
 
+    // ② Hub 真的按这份清单建了控件（列表项 = 页栈页数 = 清单条数）
+    //   ★★ P16-2a/P16-2b（**切打包口径**）：同一页槽位有**两种合法实现** ——
+    //      开发态（插件未随目录/未随包）＝**内置页**；开发版包里随包装载＝**插件版页**
+    //      （`replaces` 把内置页顶替掉、只隐藏）。所以这里**逐槽位显式列出两种 id 与两种标题**，
+    //      第三种一律红 —— 不许用通配/前缀/“有个 id 就算”的放宽写法。
+    //      这就是设计笔记预告的 P7c「半迁移 vs 内置六页判据」冲突的**一次面对**。
     struct SlotExpect {
         const char* builtin_id;
         const char* builtin_title;
@@ -771,6 +868,8 @@ SmokeResult run_smoke() {
     static const SlotExpect kSlots[] = {
         {"fs", "文件系统", "fs_py", "文件系统"},
         {"convert", "编码转换", "convert_py", "编码转换"},
+        // ★ 2026-10-27 用户：内置页改名「文本工具」；插件夹具仍叫「XML 校对」。
+        //   两版如实登记，不许谁去"顺手统一"—— 两版都要能在各自形态下判绿。
         {"xml", "文本工具", "xml_py", "XML 校对"},
         {"video", "视频转换", "video_py", "视频转换"},
         {"fontpack", "汉化包生成", "fontpack_py", "汉化包生成"},
@@ -875,6 +974,14 @@ SmokeResult run_smoke() {
     }
     check(hub.stack()->currentIndex() == 0, QStringLiteral("默认停在第一页"));
 
+    // ★★ 插件改装 P1（Hub 机制层）：**页注册表是"页"的唯一一份状态**。
+    //   修前的事实（这就是本块要锁住的东西）：
+    //     · 内置六页硬编码在 `hub.cpp:kBuiltinPages[]` + `page_factory.cpp:create_page()` 的
+    //       if 链里，插件页另走 `hub.cpp` 的 `plugin_pages_` 列表 ⇒ **同一件事两份实现**；
+    //     · Hub 为了给 fs/xml 注入注册表得 `dynamic_cast<FsPage*>`/`<XmlPage*>` ⇒ "Hub 不含业务"不成立。
+    //   规格 §四.2 的判据：**每类注册点 ↔ 消费点一一对应**（缺一即红）；§五：覆盖必须显式、
+    //   失败可回退。所以本块逐条量：注册→出现、注销→消失、重复→被拒且留痕、
+    //   `replaces`→只隐藏且能一键还原、**追加插件页不许重建已有页**。
     {
         const QString empty = QDir::temp().filePath(QStringLiteral("xrkit_smoke_pagehost"));
         QDir(empty).removeRecursively();
@@ -885,6 +992,7 @@ SmokeResult run_smoke() {
               QStringLiteral("P1 页注册表：内置页数 = 清单条数（%1 / %2）")
                   .arg(builtin_count)
                   .arg(builtin_page_count()));
+        // ① 三处计数**同长同序**：标签条 / 页栈 / 页表（修前插件页会打破这个不变量）
         check(host_hub.page_tabs()->count() == builtin_count &&
                   host_hub.stack()->count() == builtin_count,
               QStringLiteral("P1 标签条/页栈/页表三处计数一致（%1 / %2 / %3）")
@@ -921,7 +1029,7 @@ SmokeResult run_smoke() {
                   .arg(host_hub.page_title(builtin_count))
                   .arg(host_hub.page_owner(builtin_count)));
         check(host_hub.stack()->widget(0) == first_page_before,
-              QStringLiteral("追加插件页**不许重建**已有页（0 号页对象必须原样）"));
+              QStringLiteral("P1 ★追加插件页**不许重建**已有页（0 号页对象必须原样）"));
         check(host_hub.plugin_pages_added() == 1,
               QStringLiteral("P1 插件页计数 = 1（实得 %1）").arg(host_hub.plugin_pages_added()));
 
@@ -942,6 +1050,7 @@ SmokeResult run_smoke() {
                   .arg(host_hub.page_tabs()->count())
                   .arg(host_hub.stack()->count()));
 
+        // ⑤ 重复 id **被拒且留痕**（零静默：修前那种"注册了却不生效"不许回来）
         PageSpec dup;
         dup.id = "fs";
         dup.title = QStringLiteral("假的文件系统");
@@ -954,6 +1063,10 @@ SmokeResult run_smoke() {
         }
         check(dup_diag, QStringLiteral("P1 拒绝注册的理由必须留痕（fatal 诊断）"));
 
+        // ★★ P17-88（§四·8② 运行期那一半）：**"身份"与"暗号"必须一致** ——
+        //   `Hub::page_kind(i)`（走注册表里显式宣告的 kind）数出来的内置页，
+        //   必须与 `page_owner(i) == <builtin>`（那条老哨兵字符串比法）**完全对上**。
+        //   这条把"暗号提明白"钉成可判的事实：两边一旦分叉，就说明有人绕过了注册入口的权限判据。
         {
             int kind_builtin = 0;
             int owner_builtin = 0;
@@ -962,28 +1075,36 @@ SmokeResult run_smoke() {
                 if (host_hub.page_owner(i) == QString::fromUtf8(kBuiltinPageOwner)) ++owner_builtin;
             }
             check(kind_builtin == owner_builtin && kind_builtin == builtin_count,
-                  QStringLiteral("身份与暗号必须一致（kind=Builtin %1 / owner=<builtin> %2 / "
+                  QStringLiteral("P17-88 身份与暗号必须一致（kind=Builtin %1 / owner=<builtin> %2 / "
                                  "内置六页 %3）")
                       .arg(kind_builtin)
                       .arg(owner_builtin)
                       .arg(builtin_count));
         }
 
+        // ★★ P17-88（待办总表 §四·8② 的**运行期那一半**）：`owner`/`kind` 是**权限边界** ——
+        //   注册入口对"跨用"**当场拒绝并留痕**。原状：只靠哨兵字符串比字符串、入口不检查
+        //   ⇒ 任何调用方把 owner 传成 `<builtin>` 就能把一页注册成"内置页"（暗号冒充）。
+        //   判据两半（**都要有牙**）：
+        //     ① 冒充内置页（`kind=Builtin` 而 owner 是插件名）⇒ **必须拒 + 留痕**；
+        //     ② 反方向（`kind=Plugin` 而 owner 是内置哨兵）⇒ **也必须拒 + 留痕**；
+        //     ③ 自洽的两边都要照常成功（否则"边界"会变成"谁都不许注册"）；
+        //     ④ `page_kind()` 如实回报（判据/宿主据此区分，不再比哨兵字符串）。
         {
             PageSpec fake_builtin;
-            fake_builtin.id = "case_fake_builtin";
+            fake_builtin.id = "p1788_fake_builtin";
             fake_builtin.title = QStringLiteral("假内置页");
             fake_builtin.band = kBuiltinPageBand;
             check(!host_hub.pages().register_page(kBuiltinPageOwner, PageKind::Plugin, fake_builtin,
                                                   [](QWidget*) -> QWidget* { return new QWidget(); }),
-                  QStringLiteral("kind=Plugin ＋ owner=<builtin> 必须被拒（不许把插件页挂到内置身份）"));
+                  QStringLiteral("P17-88 kind=Plugin ＋ owner=<builtin> 必须被拒（不许把插件页挂到内置身份）"));
             PageSpec claim_builtin;
-            claim_builtin.id = "case_claim_builtin";
+            claim_builtin.id = "p1788_claim_builtin";
             claim_builtin.title = QStringLiteral("冒充内置页");
             claim_builtin.band = kBuiltinPageBand;
             check(!host_hub.pages().register_page("probe5.dll", PageKind::Builtin, claim_builtin,
                                                   [](QWidget*) -> QWidget* { return new QWidget(); }),
-                  QStringLiteral("kind=Builtin ＋ owner=插件名 必须被拒（不许冒充内置页）"));
+                  QStringLiteral("P17-88 kind=Builtin ＋ owner=插件名 必须被拒（不许冒充内置页）"));
             bool border_diag = false;
             for (const PageDiag& diag : host_hub.pages().take_diagnostics()) {
                 if (diag.fatal && (diag.message.find("冒") != std::string::npos ||
@@ -991,14 +1112,14 @@ SmokeResult run_smoke() {
                     border_diag = true;
                 }
             }
-            check(border_diag, QStringLiteral("跨用被拒的理由必须留痕（fatal 诊断）"));
+            check(border_diag, QStringLiteral("P17-88 跨用被拒的理由必须留痕（fatal 诊断）"));
             // ③ 自洽的两边照常成功
             PageSpec ok_builtin;
-            ok_builtin.id = "case_ok_builtin";
+            ok_builtin.id = "p1788_ok_builtin";
             ok_builtin.title = QStringLiteral("正常内置页");
             check(host_hub.pages().register_page(kBuiltinPageOwner, PageKind::Builtin, ok_builtin,
                                                  [](QWidget*) -> QWidget* { return new QWidget(); }),
-                  QStringLiteral("kind=Builtin ＋ owner=<builtin> 必须照常成功"));
+                  QStringLiteral("P17-88 kind=Builtin ＋ owner=<builtin> 必须照常成功"));
             // ④ 身份如实回报（先按**注册表里真实存在的页**核对，别假设某个 id 一定在）
             {
                 std::string kinds;
@@ -1010,17 +1131,17 @@ SmokeResult run_smoke() {
                     if (reg->kind == PageKind::Builtin) ++builtin_kind;
                     if (reg->owner == kBuiltinPageOwner) ++builtin_owner;
                 }
-                check(host_hub.pages().page_kind("case_ok_builtin") == PageKind::Builtin &&
+                check(host_hub.pages().page_kind("p1788_ok_builtin") == PageKind::Builtin &&
                           host_hub.pages().page_kind("不存在") == PageKind::Plugin &&
                           builtin_kind == builtin_owner && builtin_kind > 0,
-                      QStringLiteral("`page_kind` 必须如实回报（内置=Builtin / 未知=Plugin；"
+                      QStringLiteral("P17-88 `page_kind` 必须如实回报（内置=Builtin / 未知=Plugin；"
                                      "实得：%1｜kind=Builtin 的 %2 个 / owner=<builtin> 的 %3 个）")
                           .arg(QString::fromStdString(kinds))
                           .arg(builtin_kind)
                           .arg(builtin_owner));
             }
             // 收尾：把这一页撤掉，别影响后面的判据
-            host_hub.pages().unregister_id("case_ok_builtin");
+            host_hub.pages().unregister_id("p1788_ok_builtin");
             host_hub.pages().take_diagnostics();
         }
 
@@ -1067,6 +1188,13 @@ SmokeResult run_smoke() {
         QDir(empty).removeRecursively();
     }
 
+    // ★★ 2026-10-04 用户第 1 条（原话）：「**首先，所有目录都需要拖拽，而且是拖拽到相应区域。**」
+    //   判据分三层，全部**可判红**：
+    //     ① 结构：每一页"要选目录/文件"的输入（QLineEdit）都落在**比它更大**的一个拖放区域里，
+    //        那个区域真的装了 `FileDropFilter`（区域 ≠ 输入框本身 —— 旧做法就是挂在框上）：
+    //        ⚠ 判据**不能用** `acceptDrops()`：Qt6 的 `QLineEdit` 默认就是 true（实测断言过）；
+    //     ② 行为：对**每个**区域构造真 `QDropEvent` ⇒ **该区域对应的那个输入框被填上**；
+    //     ③ 反馈：DragEnter 后区域带上 `drop_hover`（QSS 高亮它），Drop 后撤掉。
     {
         QTemporaryDir drop_tmp;
         const QList<QWidget*> page_widgets = {
@@ -1199,6 +1327,10 @@ SmokeResult run_smoke() {
         for (QWidget* page : page_widgets) delete page;
     }
 
+    // ★★ 2026-10-04 用户第 2 条（原话）：「比如**解包的目标目录**，点击"选择"，**默认定向到工具
+    //   所在的目录**。**改成定向到输入的目录**。**如果输入目录多元或没有输入，那才定向到本身
+    //   所在的文件夹**。然后**其他定向保持现有逻辑**，即**继承上次的选择**。」
+    //   判据：三条优先级各一条断言（决策不许被改回去），且"求默认起点"只有**一份共用函数**。
     {
         QTemporaryDir pick_tmp;
         const QString exe_dir = QDir::cleanPath(QCoreApplication::applicationDirPath());
@@ -1233,6 +1365,8 @@ SmokeResult run_smoke() {
                   .arg(last_dialog_start_dir()));
     }
 
+    // ★★ 2026-10-04 逐页钉住"选择"的起点（三条规则在**真实页面**上各来一遍）——
+    //   页面把这些字段交给**共用函数**算（`resolve_dialog_start`），这里断言算出来的值。
     {
         QTemporaryDir start_tmp;
         const QString exe_dir = QDir::cleanPath(QCoreApplication::applicationDirPath());
@@ -1372,6 +1506,8 @@ SmokeResult run_smoke() {
         // （5）汉化包生成：字体/输出 ← 文本 XML 目录
         {
             FontPackPage page;
+            // ★ 2026-10-06（D2 批，1.x `:129-149`）：字体框在**构造时**就填好了默认字体
+            //   （上次用过的 → 系统雅黑 → 仓库根）⇒ 先测"继承上次的选择"这条优先级。
             const QString preset = page.font_edit()->text().trimmed();
             page.xml_edit()->setText(src_dir);
             check(preset.isEmpty() ||
@@ -1393,7 +1529,7 @@ SmokeResult run_smoke() {
             FsPage page;
             page.add_source(pack_file, {{"a.txt", false}});
             check(start_of(page.unpack_output_dialog_start()) == pkg_dir,
-                  QStringLiteral("② 文件系统：解包目标起点 = **来源包所在目录**"));
+                  QStringLiteral("② 文件系统：解包目标起点 = **来源包所在目录**（用户原话那条）"));
             reset_last_dialog_start();
             const QString first = start_of(page.unpack_output_dialog_start());
             check(last_dialog_start_calls() == 1 && last_dialog_start_dir() == first,
@@ -1407,16 +1543,19 @@ SmokeResult run_smoke() {
         }
     }
 
+    // ③ 日志栏存在、只读（1.x 口径：日志不归主窗口那根滚动条管）
     check(hub.log_view() != nullptr, QStringLiteral("日志栏存在"));
     check(hub.log_view() != nullptr && hub.log_view()->isReadOnly(),
           QStringLiteral("日志栏只读"));
     hub.log_line(QStringLiteral("smoke"));
     {
+        // ★ 方案一（界面重排）：日志从标题栏改成底部折叠按钮
         check(hub.log_toggle() != nullptr && !hub.log_toggle()->text().isEmpty(),
               QStringLiteral("日志折叠按钮存在（实测 %1）")
                   .arg(hub.log_toggle() != nullptr ? hub.log_toggle()->text() : QStringLiteral("(无)")));
         check(hub.log_clear_button() != nullptr, QStringLiteral("日志面板要有清空按钮"));
         check(hub.log_keep_button() != nullptr, QStringLiteral("日志面板要有保留按钮"));
+        // ★ 2026-11-09（用户截图）：两个按钮**竖排**（不水平排，省横向空间）。
         auto* log_buttons = hub.log_panel() != nullptr
                                 ? hub.log_panel()->findChild<QVBoxLayout*>(
                                       QStringLiteral("log_buttons"))
@@ -1425,11 +1564,13 @@ SmokeResult run_smoke() {
               QStringLiteral("日志两个按钮要在同一个竖排布局里（不水平排）"));
         check(hub.findChild<QAction*>(QStringLiteral("plugin_manager_action")) != nullptr,
               QStringLiteral("菜单里要有插件管理器入口"));
+        // ★ 2026-11-10：入口打开的是**独立进程**；本体旁边（或 tools\）必须有这个 exe。
         const QString app_dir = QCoreApplication::applicationDirPath();
         const bool pm_present =
             QFileInfo(app_dir + QStringLiteral("/xrkit_plugin_manager.exe")).exists() ||
             QFileInfo(app_dir + QStringLiteral("/tools/xrkit_plugin_manager.exe")).exists();
         check(pm_present, QStringLiteral("独立插件管理器 exe 要在本体旁边（或 tools\\）"));
+        // ★ 2026-11-10（P0-2）：唤起条件抽成纯函数，4 种组合逐一判。
         check(plugin_manager_launch_reason(false, 0, 0).isEmpty(),
               QStringLiteral("管理器条件：无触发时不该唤起"));
         check(plugin_manager_launch_reason(true, 0, 0).contains(QStringLiteral("上次未正常退出")),
@@ -1446,6 +1587,8 @@ SmokeResult run_smoke() {
         const int after = hub.log_box() != nullptr ? hub.log_box()->blockCount() : 0;
         check(before > 0 && after < before,
               QStringLiteral("点清空要真的清掉（%1 -> %2 行）").arg(before).arg(after));
+        // ★ 本块插在原有的「日志能追加」断言**之前**，而清空会把内容清掉 ⇒ 这里补回一行，
+        //   免得把后面那条既有断言弄红（顺序敏感是这种"就地插断言"的固有坑）。
         hub.log_line(QStringLiteral("smoke"));
         if (hub.log_box() != nullptr) hub.log_box()->flush();
     }
@@ -1518,6 +1661,10 @@ SmokeResult run_smoke() {
         check(qss_warnings == 0,
               QStringLiteral("⑤ 应用样式表时 Qt 报了 %1 条 QSS 警告（应为 0）").arg(qss_warnings));
 
+        // ③ 强调色（蓝）**只许出现在三处**：主按钮 / 当前标签项 / 进度条 ——
+        //   口径见 `docs/2.0.0-界面重构口径(排版与配色).md` 第二节（用户原话
+        //   "配色里为什么这么多蓝色"）。判据是**逐规则**看：凡是含 accent 色的规则，
+        //   选择器必须在白名单里；多一处就红（不许"看着差不多"）。
         const QStringList accent_allowed = {
             QStringLiteral("QPushButton#primary"), QStringLiteral("QPushButton#primary:hover"),
             QStringLiteral("QPushButton#primary:pressed"),
@@ -1540,11 +1687,17 @@ SmokeResult run_smoke() {
                   .arg(accent_strays.join(QStringLiteral(" / "))));
     }
 
+    // ④-b ★ 2026-10-06：**主题 / 界面大小要"记住上次的选择"**（用户原话：「主题和字体大小
+    //   目前并没有保留继承的功能（即下次开启又是默认的方案）」）。判据是"先证红再改绿"那种：
+    //   ① 改主题 ⇒ `user.ltx` 里 `[theme] mode` 变成新值 ⇒ **重新读回**（= 重启路径）拿到同一主题；
+    //   ② 界面大小档位同样；③ 另**预置一个别的键**（`[ffmpeg] path`），断言那次改动**只动了该动的键**。
+    //   ⚠ 这一段会真的写 `user.ltx` ⇒ 结束后**原样复原**（发行包会在包目录里跑 `xrkit_smoke.exe`，
+    //     留一个 user.ltx 进去等于往包里塞用户设置）。
     {
         const QString ltx = QString::fromStdString(xrkit::core::user_ltx_path());
         const bool ltx_existed = QFileInfo::exists(ltx);
         QByteArray ltx_before;
-        bool ltx_backed_up = false;
+        bool ltx_backed_up = false;                     // ★ 备份到底读到没有（B1-7）
         if (ltx_existed) {
             QFile before(ltx);
             if (before.open(QIODevice::ReadOnly)) {
@@ -1626,11 +1779,23 @@ SmokeResult run_smoke() {
                   .arg(ltx_ok_4b ? QStringLiteral("一致") : ltx_why_4b));
     }
 
+    // ④-c ★★ 2026-10-06（H-1 / H-2）：**启动序列本身**必须能在自检里复现（判红锁）。
+    //   为什么这一段非有不可：修前那条序列**内联在 `src/shell/main.cpp` 的 main() 里**，
+    //   而 `xrkit_smoke.exe` 走的是另一条分支、压根不经过交互式启动 ⇒ 这两条判据在门禁里
+    //   **验不到**，于是两条都真机红：
+    //     · H-1 `apply_theme` 在"保存档覆盖 ui_scale"**之前**调用、之后没重套 ⇒
+    //       控件几何按 1.2、字体按 1.0（用户红线："字体大小也要保留继承"）；
+    //     · H-2 `apply_ui_size` 读 `app.property("xrkit_theme")`，而那个属性**只有**
+    //       `Hub::apply_theme_mode`（手动切主题）才写 ⇒ 浅色用户第一次点「界面大小」
+    //       读到空串 ⇒ 走 Dark ⇒ 整界面被拍回暗色（用户红线："主题……要保留继承"）。
+    //   现在的判据钉在**与 main 共用的那个函数**上（`apply_startup_ui`）：预置
+    //   `[theme] mode=light / scale=1.2` → 调它 → 断言"字体与几何同源"+"点界面大小仍是浅色"。
+    //   ⚠ 会写 user.ltx ⇒ 跑完**原样复原**（发行包会在包目录里跑 `xrkit_smoke.exe`）。
     {
         const QString ltx = QString::fromStdString(xrkit::core::user_ltx_path());
         const bool ltx_existed = QFileInfo::exists(ltx);
         QByteArray ltx_before;
-        bool ltx_backed_up = false;
+        bool ltx_backed_up = false;                     // ★ 备份到底读到没有（B1-7）
         if (ltx_existed) {
             QFile before(ltx);
             if (before.open(QIODevice::ReadOnly)) {
@@ -1651,33 +1816,33 @@ SmokeResult run_smoke() {
         const double font_at_12 = qApp->font().pointSizeF();
         check(started == xrkit::core::ThemeMode::Light &&
                   xrkit::core::theme_mode() == xrkit::core::ThemeMode::Light,
-              QStringLiteral("④-c /启动序列读回浅色偏好并把它设成 core 的真值"));
+              QStringLiteral("④-c H-1/H-2 启动序列读回浅色偏好并把它设成 core 的真值"));
         check(qAbs(xrkit::core::ui_scale() - 1.2) < 1e-9,
-              QStringLiteral("④-c 保存档压过屏幕自适应（ui_scale 应 1.2，实得 %1）")
+              QStringLiteral("④-c H-1 保存档压过屏幕自适应（ui_scale 应 1.2，实得 %1）")
                   .arg(xrkit::core::ui_scale()));
         check(px(100) == 120,
-              QStringLiteral("④-c 几何按 1.2（px(100) 应 120，实得 %1）").arg(px(100)));
+              QStringLiteral("④-c H-1 几何按 1.2（px(100) 应 120，实得 %1）").arg(px(100)));
         check(qAbs(font_at_12 - font_at_1 * 1.2) < 1e-6,
-              QStringLiteral("④-c **字体与几何同源**：字号也要按 1.2（1.0 时 %1pt / 1.2 时 "
+              QStringLiteral("④-c H-1 **字体与几何同源**：字号也要按 1.2（1.0 时 %1pt / 1.2 时 "
                              "%2pt，期望 %3pt）")
                   .arg(font_at_1, 0, 'f', 4)
                   .arg(font_at_12, 0, 'f', 4)
                   .arg(font_at_1 * 1.2, 0, 'f', 4));
 
-        // **如实重现启动态** —— 进程刚起来时 `xrkit_theme` 属性是空的（启动路径只写 core）
+        // H-2：**如实重现启动态** —— 进程刚起来时 `xrkit_theme` 属性是空的（启动路径只写 core）
         qApp->setProperty("xrkit_theme", QVariant());
         QString problem;
         hub.apply_ui_size(1.1, &problem);   // 用户点「界面大小」= 走 Hub 这条真实路径
         check(problem.isEmpty(),
-              QStringLiteral("④-c 点「界面大小」没报错（problem=「%1」）").arg(problem));
+              QStringLiteral("④-c H-2 点「界面大小」没报错（problem=「%1」）").arg(problem));
         check(xrkit::core::theme_mode() == xrkit::core::ThemeMode::Light,
-              QStringLiteral("④-c 点「界面大小」**不许翻主题**（core 真值应仍是 light，实得 %1）")
+              QStringLiteral("④-c H-2 点「界面大小」**不许翻主题**（core 真值应仍是 light，实得 %1）")
                   .arg(QString::fromUtf8(
                       xrkit::core::theme_mode_name(xrkit::core::theme_mode()))));
         check(qApp->palette().color(QPalette::Window).name().compare(
                   QString::fromUtf8(xrkit::core::theme_color(xrkit::core::ThemeMode::Light, "bg")),
                   Qt::CaseInsensitive) == 0,
-              QStringLiteral("④-c 点「界面大小」之后 palette 仍是浅色令牌（实得 %1）")
+              QStringLiteral("④-c H-2 点「界面大小」之后 palette 仍是浅色令牌（实得 %1）")
                   .arg(qApp->palette().color(QPalette::Window).name()));
 
         // 复位（后面的用例仍按"暗色 + 1.0"跑），并把 user.ltx 原样还原
@@ -1702,6 +1867,10 @@ SmokeResult run_smoke() {
                   .arg(ltx_restore_ok ? QStringLiteral("一致") : ltx_why));
     }
 
+    // ★★ 2026-10-06（审计处理批·0-3 之 B1-7 自证）：上面 ④-b/④-c/D2-字体 三处"还原"判据
+    //   现在都走 `user_ltx_restored()`（逐字节比 + 备份缺失即红）。这里给它**正反两个夹具**，
+    //   证"同长度写坏也会红"这句话不是空话（旧判据只比长度 ⇒ 同长度写坏绿）。
+    //   靶子是临时目录，**不碰**真实 user.ltx。
     {
         const QString probe_path =
             QDir::temp().filePath(QStringLiteral("xrkit_smoke_ltx_restore_probe.txt"));
@@ -1739,16 +1908,24 @@ SmokeResult run_smoke() {
     check(px(24) == 36, QStringLiteral("px(24) @1.5 = 36"));
     xrkit::core::set_ui_scale(1.0);
 
+    // ⑥ 设置文件落在 **exe 所在目录**，且与游戏同名的 `user.ltx` **分开**（H-02）
+    //   ★★ H-02（第三方只读审计 2026-10-18）：修前这里断言的是 `user.ltx` —— 而那个名字
+    //     **与游戏自己的配置文件同名**，工具放进游戏根目录时会把它重写一遍
+    //     （键还在、但注释与空行全丢）。现在设置写 `xrkit_user.ltx`；旧名字只用于有条件迁移。
     const QString path = QString::fromUtf8(xrkit::core::user_ltx_path());
     check(QFileInfo(path).fileName().compare(QStringLiteral("xrkit_user.ltx"), Qt::CaseInsensitive) == 0,
-          QStringLiteral("设置文件名 = xrkit_user.ltx（不与游戏同名，）"));
+          QStringLiteral("设置文件名 = xrkit_user.ltx（不与游戏同名，H-02）"));
     check(QFileInfo(path).absolutePath() == QCoreApplication::applicationDirPath(),
           QStringLiteral("设置文件与 exe 同目录"));
+    // ★ 旧名字仍然指向 `user.ltx`（迁移源就是它；不能两处各写一份路径）
     const QString legacy = QString::fromUtf8(xrkit::core::legacy_user_ltx_path());
     check(QFileInfo(legacy).fileName().compare(QStringLiteral("user.ltx"), Qt::CaseInsensitive) == 0 &&
               QFileInfo(legacy).absolutePath() == QCoreApplication::applicationDirPath(),
-          QStringLiteral("迁移源仍是 exe 旁的 user.ltx（）"));
+          QStringLiteral("迁移源仍是 exe 旁的 user.ltx（H-02）"));
 
+    // ⑦ 滚动三闸门（M2-2）：对照表 ①1.1~1.8 —— **没有滚动条就不许滚**、装得下不占条、
+    //    同一滚轮事件只有一个条子动、全局路由到第一个能滚的视口。
+    //    ★ 夹具用**裸顶层 + 矮窗口**（3.5：Hub 式布局永远压不矮 ⇒ 永远测不出）。
     {
         const auto send_wheel = [](QWidget* target, int delta) {
             ScrollViewport::reset_wheel_claims();
@@ -1770,9 +1947,14 @@ SmokeResult run_smoke() {
         small_vp->set_body(small_body);
         small_vp->sync_layout();
         short_top.show();
-        small_vp->show();
+        small_vp->show();   // ★ 必须 show：`bar_shown` 四看里有"已 mapped"，不 show 会**假通过**
         QApplication::processEvents();
 
+        // ★ 用户 2026-09-30：「很多UI控件可以稍微硬朗一些，现在有点太圆润了。」
+        //   圆角令牌本来就小（r2/r3）⇒ 圆润来自平台原生样式 + **这几类控件我们原本没写 QSS**。
+        //   判据：标签栏/分组框/表头/菜单现在必须有规则（修前一条都没有 ⇒ 红）。
+        //   （样式名探不出来：Fusion 被 QStyleSheetStyle 包住，objectName/name 都回 QStyleSheetStyle，
+        //    除非引 Qt 私有头 ⇒ 改为钉住这些控件有 QSS，再靠既有的 QSS 警告必须为 0 那条守语法。）
         {
             const QString qss =
                 xrkit::shell::stylesheet_for(xrkit::core::ThemeMode::Dark);
@@ -1790,6 +1972,8 @@ SmokeResult run_smoke() {
                                              : missing.join(QStringLiteral(","))));
         }
 
+        // ★ 用户 2026-09-30：「主题之外，再增加一个调整 UI 控件大小（包括里面的字体）的下拉」
+        //   判据：缩放 1.25 ⇒ `ui_scale()==1.25`、字体点数变大、`px(100)==125`；再调回 1.0 ⇒ 复原。
         {
             const double font_before = QApplication::font().pointSizeF();
             const double scale_before = xrkit::core::ui_scale();
@@ -1803,6 +1987,8 @@ SmokeResult run_smoke() {
                       .arg(font_after)
                       .arg(xrkit::core::px(100)));
             xrkit::shell::apply_ui_size(*qApp, 1.0);   // 复原，别影响后面的判据
+            // ★ 用户 2026-09-30：「小有点偏小，默认有点偏大，大和特大就不用说了。」⇒ 档位必须是
+            //   0.9 / 1.0 / 1.1 / 1.2（修前是 0.85/1.0/1.25/1.5 ⇒ 这条红）。
             {
                 const auto& choices = xrkit::shell::ui_size_choices();
                 const bool ladder_ok =
@@ -1818,11 +2004,17 @@ SmokeResult run_smoke() {
                           .arg(choices.size() > 2 ? choices[2].scale : -1.0)
                           .arg(choices.size() > 3 ? choices[3].scale : -1.0));
             }
+            // ★ 用户 2026-09-30：「包和内容物的字体大小太小。」⇒ 内容区（树/列表）字号必须由样式表
+            //   单独放大，且走令牌（跟着界面大小一起缩）。修前没有任何 item view 的字号规则 ⇒ 红。
             {
                 const QString qss = xrkit::shell::stylesheet_for(xrkit::core::ThemeMode::Dark);
                 check(qss.contains(QStringLiteral("QTreeWidget, QTreeView, QListView { font-size")) ||
                           qss.contains(QStringLiteral("font-size: @{font_content}")),
                       QStringLiteral("内容区字号要单独放大（样式表里要有 font_content 规则）"));
+                // ★★ P17-96（审计 `03 F-13`）：等宽字体族**必须来自主题表 `font_mono`**，
+                //   不许在 QSS 模板里硬编。判据两头：① 解析后的样式表里出现
+                //   **主题表里那个 family**（不是硬编的某个名字）；② 模板里不再有硬编的字体名。
+                //   ★ 有牙：把 `theme_tables.inc` 的 `font_mono` 家族改掉 ⇒ ① 立刻红（QSS 会跟着变）。
                 {
                     std::string mono_family;
                     for (int i = 0; i < xrkit::core::theme_font_count(); ++i) {
@@ -1834,7 +2026,7 @@ SmokeResult run_smoke() {
                     check(!mono_family.empty() &&
                               qss.contains(QStringLiteral("font-family: ") +
                                            QString::fromStdString(mono_family)),
-                          QStringLiteral("等宽字体族没走主题表 `font_mono`（期望样式表里出现「%1」）")
+                          QStringLiteral("P17-96 等宽字体族没走主题表 `font_mono`（期望样式表里出现「%1」）")
                               .arg(QString::fromStdString(mono_family)));
                 }
             }
@@ -1849,6 +2041,9 @@ SmokeResult run_smoke() {
         send_wheel(small_body, -120);
         check(small_vp->offset_vertical() == 0, QStringLiteral("装得下时偏移恒为 0"));
 
+        // ⑦-a2 **控件级拦**（1.1 的真正考点）：body 里放一个"会自己滚"的原生滚动区
+        //（QPlainTextEdit），它的条子不可见时**不许它自己滚** —— 1.x 的原文是
+        // "Tk 的 Text/Listbox 类绑定根本不看我们的条子"，Qt 的 QAbstractScrollArea 同理。
         auto* text_host = new QWidget;
         text_host->setMinimumSize(200, 40);
         auto* native_text = new QPlainTextEdit(text_host);
@@ -1865,6 +2060,10 @@ SmokeResult run_smoke() {
         native_text->verticalScrollBar()->setValue(0);
         check(ScrollViewport::bar_shown(text_vp->vbar()) == false,
               QStringLiteral("控件级拦：视口条子不可见（前置条件）"));
+        // ★ 2026-09-29 **口径更新**（用户："小滚动条在不隐藏的时候也没法滚，还是控制的整个界面的
+        //   滚动条"）：原生滚动区**条子可见且能滚**时，必须**它自己滚**，事件被吃掉、
+        //   **外层不许跟着动**。旧口径是"可见 ⇒ 不干预，让它冒泡"，正是用户报的那个现象。
+        //   判红办法：把 `route_wheel` 里"可见且能滚 ⇒ 自己滚"那一段去掉（恢复 return false）。
         check(send_wheel(native_text, -120),
               QStringLiteral("控件级拦：事件被吃掉（不再冒泡给外层）"));
         check(native_text->verticalScrollBar()->value() > 0,
@@ -1899,12 +2098,15 @@ SmokeResult run_smoke() {
                       .arg(tb->height()));
         }
 
+        // ★★ P5（2026-10-07 自检抓到）：**拖条子/点箭头也必须挪画布** —— 修前普通视口没有
+        //   `valueChanged` 连接（只有"自带滚动的画布"那条路接过），所以**只有滚轮能动画面**，
+        //   拖滑块完全没反应。这条锁就是那个用户可见缺陷。
         {
             tall_vp->vbar()->setValue(0);
             const int y_top = tall_body->y();
             tall_vp->vbar()->setValue(tall_vp->vbar()->maximum());
             check(tall_body->y() < y_top,
-                  QStringLiteral("条子拖到底 ⇒ 画布上移").arg(y_top));
+                  QStringLiteral("条子拖到底 ⇒ 画布上移（修前 y 恒为 %1）").arg(y_top));
             tall_vp->vbar()->setValue(0);
             check(tall_body->y() == y_top, QStringLiteral("条子回顶 ⇒ 画布回原位"));
         }
@@ -1918,6 +2120,11 @@ SmokeResult run_smoke() {
         for (int i = 0; i < 60; ++i) send_wheel(tall_body, 120);
         check(tall_vp->offset_vertical() == 0, QStringLiteral("连续上滚夹在 0"));
 
+        // ⑦-c2 ★ 用户实测缺陷的**能红断言**（2026-09-27）：连续两个滚轮事件（**不重置认领表**）
+        //      都必须真的动。旧实现拿 `QWheelEvent` 的**对象地址**当事件身份，而 Qt 会复用槽位
+        //      ⇒ 第二个事件地址与上一个相同 ⇒ 被判成"已被认领"并**撤销滚动** ⇒ 表现就是
+        //      "滚下去之后滚不回来"。注意：上面那个 `send_wheel` 每次都 `reset_wheel_claims()`，
+        //      所以它天然测不出这个缺陷 —— 这条断言**故意不重置**。
         {
             const auto send_wheel_raw = [](QWidget* target, int delta) {
                 QWheelEvent event(QPointF(5, 5), target->mapToGlobal(QPoint(5, 5)), QPoint(0, 0),
@@ -2024,6 +2231,13 @@ SmokeResult run_smoke() {
         check(outer->offset_vertical() > outer_before,
               QStringLiteral("嵌套：装得下的内层把滚轮让给外层"));
 
+        // ⑦-g ★★ 用户 2026-09-30 真机缺陷的**能红断言**（原话：「把日志调出来，光标放在小滚动条
+        //      的窗口内滚轮就不是控制小滚动条而是控制大滚动条，把日志收起就正常。日志内也是正常。」）
+        //      机制：树/文本框是 `QAbstractScrollArea` 而**不是** `ScrollViewport`，旧实现第一圈
+        //      "找第一个能滚的视口"会把它们整圈跳过 ⇒ 直接命中**祖先页视口**并把它滚了；
+        //      "日志一收起就正常"正是因为那时外层视口装得下（range==0），才轮到内层自己滚。
+        //      判据用**公开决策入口**（`decide_wheel`，无副作用）—— 该滚谁的条子。
+        //      判红办法：把 `decide_wheel` 改回"先只找 ScrollViewport、找不到再看原生滚动区"。
         {
             QWidget native_top;
             native_top.resize(400, 200);
@@ -2086,6 +2300,8 @@ SmokeResult run_smoke() {
         }
     }
 
+    // ⑧ 分栏（M2-3）：对照表 ②（2.1~2.5/2.7）+ ④（4.2/4.3）。
+    //    用户原话："拖拽的时候预览框不能只是一条线，而是要把那部分相应的背景也进行填充"。
     {
         QWidget pane_host;
         pane_host.resize(400, 200);
@@ -2206,6 +2422,8 @@ SmokeResult run_smoke() {
         for (int i = 0; i < 500; ++i) log.append_batched(QStringLiteral("line %1").arg(i));
         check(log.pending() == 500 && log.toPlainText().isEmpty(),
               QStringLiteral("4.4 攒批：80 ms 内不动文档（pending=%1）").arg(log.pending()));
+        // ★ 2026-10-22：把固定 160ms 换成**完成条件**（等 flush 真的发生），
+        //   与其它几处同一口径：超时仍判红，但不因机器负载误判。
         wait_until([&log]() { return log.flush_count() > 0; }, 2000);
         check(log.flush_count() == 1, QStringLiteral("4.4 攒批：500 行只落一次（flush=%1）")
                                           .arg(log.flush_count()));
@@ -2226,17 +2444,24 @@ SmokeResult run_smoke() {
               QStringLiteral("4.1 日志栏有自己的条子"));
         check(qobject_cast<ScrollViewport*>(hub.centralWidget()) == nullptr,
               QStringLiteral("4.1 Hub 中央区不是窗口级视口（无窗口级滚动条）"));
+        // ★ 方案一（界面重排）：日志默认折叠，点折叠按钮才展开；不再用两栏 minsize
+        //   用 isHidden() 而非 isVisible()：离屏下 Hub 没 show，isVisible() 恒 false（父窗隐藏）
         check(hub.log_panel() != nullptr && hub.log_panel()->isHidden(),
               QStringLiteral("日志面板默认折叠"));
         if (hub.log_toggle() != nullptr) hub.log_toggle()->click();
         check(hub.log_panel() != nullptr && !hub.log_panel()->isHidden(),
               QStringLiteral("点折叠按钮后日志面板展开"));
 
+        // ★★ 2026-10-06（③）Hub 日志**落盘 + 导出**（1.x `stalker_toolkit.py:355-391`）——
+        //   改动前 `导出` / `set_log_file` 在 hub.cpp 里**零命中** ⇒ GUI 日志一条都不落盘。
         {
             // 先把 `core::set_log_file` 的全局状态**清空**再建 Hub：
             // 这样"Hub 构造期挂了落盘文件"这条判据就是**在测 Hub 自己**（拆掉 ctor 里那行 ⇒ 红），
             // 而不是被上一个 Hub 顺手挂上的状态兜着。
             xrkit::core::set_log_file(std::string());
+            // ★ 判据要**确定性**：先把目录清空（否则上一轮自检留下的 `log_*.txt` 会让
+            //   "第一次导出"也走自增分支，就测不到"同秒冲突"这条路径了）。清空之后，
+            //   本块里连着两次导出必然落在**同一秒的同一个基名**上 ⇒ 第二次必然自增。
             QDir(smoke_log_dir).removeRecursively();
             QDir().mkpath(smoke_log_dir);
             Hub log_hub;
@@ -2245,8 +2470,12 @@ SmokeResult run_smoke() {
                   QStringLiteral("③ Hub 启动即挂上落盘日志（%1，active=%2）")
                       .arg(log_hub.log_file_path())
                       .arg(log_hub.log_file_active() ? 1 : 0));
+            // ★★ 决策 5.5（用户 2026-10-19）：**「导出日志」按钮已删除** ——
+            //   落盘日志本来就含全部内容（引擎行 ＋ 界面行），导出是重复实现。
+            //   修前这条断言的是"按钮存在"；现在**反过来**判"按钮不许回来"（防回潮）。
             check(log_hub.findChild<QPushButton*>(QStringLiteral("log_export")) == nullptr,
                   QStringLiteral("③ 「导出日志」按钮**已删除**（落盘已含全部内容；别把重复实现加回来）"));
+            // 界面行必须进落盘文件（修前：`Hub::log_line` 只进 LogBox ⇒ 文件 0 字节）
             const QString marker = QStringLiteral("SMOKE-MARKER-LOGFILE-%1")
                                        .arg(QDateTime::currentMSecsSinceEpoch());
             log_hub.log_line(marker);
@@ -2266,6 +2495,9 @@ SmokeResult run_smoke() {
             }
         }
 
+        // ★ 6.x 排版口径（用户 2026-09-27："排版有很大问题"）—— **几何断言，不看截图**。
+        //   为什么用 SplitPane 夹具而不是 Hub：离屏下 **Hub 的几何不落地**（实测子控件高度为 0），
+        //   而真正决定比例的机制就是 SplitPane 的分配算法（富余给谁、受不受上限约束）。
         {
             SplitPane pane(SplitPane::Orient::Vertical);
             auto* page_pane = new QWidget;
@@ -2305,6 +2537,13 @@ SmokeResult run_smoke() {
               }),
               QStringLiteral("13.1 首次 run 被接受"));
         check(task.running(), QStringLiteral("13.1 running 在**线程启动前**就置位"));
+        // ★★ 2026-10-06（审计处理批·0-3 之 B1-1）：修前这一条是
+        //   `check(!task.run(QStringLiteral("第二次"), nullptr) || true, …)`
+        //   —— 两个洞：① `|| true` 让整句**恒真**（无论结果如何都绿）；
+        //   ② 传的是 `nullptr` worker，而 `task_shell.cpp` 在 worker 为空时**直接 return false**、
+        //      根本没走到"重入拒绝"那条分支 ⇒ 名字声称的"重入被拒"一点都没被测到。
+        //   现在喂**真的 worker**，并且把"第二次必须被拒"钉死在返回值上；
+        //   真正的牙齿（`rejected_count()==1`）由下一句保留 —— 两句一起才有意义。
         const bool second = task.run(QStringLiteral("第二次"),
                                      [](const ProgressSink&, const MessageSink&) {});
         check(!second, QStringLiteral("13.1 重入被拒（第二次 run 必须返回 false）"));
@@ -2357,24 +2596,37 @@ SmokeResult run_smoke() {
         result.notes.append(QStringLiteral("13.3 事件序列 = %1（p=进度 m=消息 e=错误 f=结束）")
                                 .arg(order));
 
+        // ★★ 2026-10-10（P17-4，审计 03 F-08 Low）：**线程表不许只增不减**。
+        //   修前事实：`TaskShell::run` 每次 `threads_.emplace_back(...)`，已结束的线程保持
+        //   joinable 直到析构（长会话 = 同一页反复跑任务 ⇒ 线程对象无界增长、栈/句柄长期占着）。
+        //   修法：每次 run 之前回收**已完成**的（join + 摘除），"跑完了"由 worker 自己置的原子位判。
+        //   判据：顺序跑 5 轮、每轮等它收工 ⇒ 槽位数不许长到 5（修前就是 5 ⇒ 红）。
         {
+            // ★★ 变量名避开 Qt 的 `slots` 宏！上一版叫 `slots` 直接 C2059/C4091
+            //   （Qt 把 `slots` 定义成空宏 ⇒ 声明被吃掉）—— 当场记在这里。
             TaskShell seq_shell;
             for (int round = 0; round < 5; ++round) {
                 const bool ok = seq_shell.run(QStringLiteral("槽位 %1").arg(round),
                                               [](const ProgressSink& progress, const MessageSink&) {
                                                   progress(100);
                                               });
-                check(ok, QStringLiteral("前提：第 %1 轮任务起得来").arg(round));
+                check(ok, QStringLiteral("P17-4 前提：第 %1 轮任务起得来").arg(round));
                 for (int i = 0; i < 100 && seq_shell.running(); ++i) {
                     QThread::msleep(5);
                     QApplication::processEvents();
                 }
             }
             check(seq_shell.worker_slots() <= 1,
-                  QStringLiteral("顺序跑 5 轮后线程槽位 %1 个")
+                  QStringLiteral("P17-4 03 F-08：顺序跑 5 轮后线程槽位 %1 个（修前＝只增不减 ⇒ 5 个）")
                       .arg(seq_shell.worker_slots()));
         }
 
+        // ★★ 2026-10-10（P17-5，审计 03 F-07 Medium）：**`report_*` 从 worker 调必须安全**。
+        //   修前：这四个公开入口直接 `apply_*`（`bar_->setValue` / `status_->setText`）⇒
+        //   从工作线程调就是跨线程碰控件（偶发崩溃）。判据两条：
+        //     ① worker 里调完**当场不许改控件**（说明它排队了，不是直落）；
+        //     ② 事件泵一次之后控件必须被改，**且那条事件记的线程位是"在主线程"**。
+        //   判红办法：把 `report_message` 换回直调 `apply_message` ⇒ ① 立刻红。
         {
             TaskShell report_shell;
             const QString before_text = report_shell.status_label()->text();
@@ -2385,25 +2637,28 @@ SmokeResult run_smoke() {
             reporter.join();
             const QString right_after = report_shell.status_label()->text();
             check(right_after == before_text,
-                  QStringLiteral("worker 里调 `report_message` **不当场**改控件"
-                                 "—— 实得 %1")
+                  QStringLiteral("P17-5 03 F-07：worker 里调 `report_message` **不当场**改控件"
+                                 "（修前直落 ⇒ 当场就变）—— 实得 %1")
                       .arg(right_after == before_text ? QStringLiteral("未变")
                                                       : QStringLiteral("当场变了")));
             QApplication::processEvents();
             check(report_shell.status_label()->text().contains(QStringLiteral("来自 worker")),
-                  QStringLiteral("排队之后控件被改（实得「%1」）")
+                  QStringLiteral("P17-5 03 F-07：排队之后控件被改（实得「%1」）")
                       .arg(report_shell.status_label()->text().left(40)));
             check(report_shell.progress_bar()->value() == 66,
-                  QStringLiteral("worker 里的 `report_progress` 排队落地（实得 %1）")
+                  QStringLiteral("P17-5 03 F-07：worker 里的 `report_progress` 排队落地（实得 %1）")
                       .arg(report_shell.progress_bar()->value()));
             bool saw_main_message = false;
             for (const TaskShell::Event& e : report_shell.take_events()) {
                 if (e.kind == 'm' && e.on_main_thread) saw_main_message = true;
             }
             check(saw_main_message,
-                  QStringLiteral("那条消息事件确实**在主线程**执行（线程位自证）"));
+                  QStringLiteral("P17-5 03 F-07：那条消息事件确实**在主线程**执行（线程位自证）"));
         }
 
+        // ★★ 2026-10-06（①）取消：**真停 + 留痕 + 理由可见**
+        //   事实（改动前）：`task_shell.cpp` 里 `cancel_->setEnabled(...)` 三处、
+        //   **一处 `connect` 都没有** ⇒ 六页那颗「取消」是一颗**死按钮**。
         {
             // ⚠ 声明顺序：worker 线程按引用捕获下面这几个原子 ⇒ 它们必须**先于** TaskShell
             //   声明（TaskShell 的析构会 join 线程；后声明的先销毁 ⇒ 反了就是 use-after-free）。
@@ -2441,6 +2696,7 @@ SmokeResult run_smoke() {
                                    cancel_shell.cancel_button()->isEnabled()
                                ? 1
                                : 0));
+            // 点那颗**以前是死的**按钮
             if (cancel_shell.cancel_button() != nullptr) cancel_shell.cancel_button()->click();
             check(cancel_shell.cancel_requested() && cancel_shell.cancel_requests() == 1,
                   QStringLiteral("① 取消：点按钮真的置上取消位（requests=%1）")
@@ -2490,6 +2746,11 @@ SmokeResult run_smoke() {
         }
     }
 
+    // ★★ 2026-10-06（②，用户拍板）**封包与字库的「取消」整块删除**
+    //   用户原话：「**封包和字库的取消，在这里本质是完全没有的，故直接删除即可。**」
+    //   口径：这两页**连按钮对象都不许存在**（藏起来/置灰/点不动的"取消"仍是假的取消）；
+    //        其余三页（编码转换 / 文本提取 / XML 校对）共用任务壳的那颗取消**照旧保留**。
+    //   反向锁的形态：删掉 `CancelButton::No` 的参数（＝按钮又回来了）⇒ 立刻红。
     {
         FsPage fs;
         FontPackPage fontpack;
@@ -2510,6 +2771,15 @@ SmokeResult run_smoke() {
               QStringLiteral("② 取消：文本工具页的取消**保留**（提取模式共用同一任务壳）"));
     }
 
+    // ★★ 2026-10-07（审计补充 F3「孤儿顶层控件」，效应等同用户可见缺陷）
+    //   修前：`xml_page.cpp:166` / `text_page.cpp:111` / `convert_page.cpp:241` 三页都写
+    //   `status_ = new QLabel(task_->status());` —— `TaskShell::status()` 返回的是 **QString**
+    //   （控件访问器叫 `status_label()`），于是 `QLabel(const QString&, QWidget* = nullptr)`
+    //   造出一个**无父**标签 ⇒ 它是个**顶层窗口**、从不进布局（全仓 `addWidget(status_)`
+    //   零命中）⇒ 全页消息（空目录 / 导出成功失败 / 复制 id / 还没选源）用户**一个字都看不见**，
+    //   而且没人拥有它（泄漏）。
+    //   判据＝标签**有父**、在页内（`isAncestorOf`）、不是窗口、页显示后**真的可见且占位**。
+    //   （静态面由门禁 `check_page_status_labels.py` 独立成步，这条是"真画出来没有"的行为面。）
     {
         ConvertPage convert;
         XmlPage xml;
@@ -2691,6 +2961,8 @@ SmokeResult run_smoke() {
                                                  : -1)
                                         .arg(page_min_h()));
             }
+            // 5.1：页自己那层视口的 fit 必须是 content（静态内容，条子由本视口造）；
+            // XML 页例外：结果表/详情是弹性内容，按窗口高度铺满（2026-11-11 用户 UI 口径）。
             if (page->viewport() == nullptr ||
                 (page->viewport()->fit() != ScrollViewport::Fit::Content &&
                  !(page->page_id() == QStringLiteral("xml") &&
@@ -2735,6 +3007,10 @@ SmokeResult run_smoke() {
               QStringLiteral("5.1/规则2 页体在视口内、操作栏在视口外（%1 处不符）")
                   .arg(order_bad));
 
+        // 规则 2 的实测：压到 `page_min_h()` 时操作栏**必须还在**（1.x 的坑是窗口一矮，
+        // 贴底那一排被内容挤没，用户找不到"开始"）。
+        // 夹具必须是**裸 Toplevel**：Hub 式布局（页列表+页栈+竖分栏）永远压不矮，
+        // 挂在 Hub 上量这一条等于量不到（M2-2 踩过同一个坑）。
         int shrink_bad = 0;
         for (int i = 0; i < builtin_page_count(); ++i) {
             PageBase* page = create_page(i);
@@ -2761,6 +3037,8 @@ SmokeResult run_smoke() {
                   .arg(page_min_h())
                   .arg(shrink_bad));
 
+        // 5.1 的另一面：**标签条（页列表/页栈）不许被包进任何滚动视口** ——
+        // 被包进去的话一滚主导航就滚走了（1.x 明文锁过这一条）。
         check(!inside_viewport(hub.page_tabs()) && !inside_viewport(hub.stack()),
               QStringLiteral("5.1 标签条与页栈不在任何滚动视口里"));
         result.notes.append(QStringLiteral("⑤ 六页框架：page_min_h=%1（缩放 %2），视口 fit=content")
@@ -2768,6 +3046,8 @@ SmokeResult run_smoke() {
                                 .arg(xrkit::core::ui_scale()));
     }
 
+    // ⑥ 文件系统页的**界面形态**（M2-6b2）。这几条都是 1.x 出过事故的地方：
+    // 两套状态混成一套、下拉存显示名、拖放另造一个 zone、解包有两条不同源的路。
     {
         namespace efs = xrkit::engine::fs;
         FsPage page;
@@ -2780,6 +3060,8 @@ SmokeResult run_smoke() {
         const std::vector<efs::FsFormatItem>& formats = efs::fs_formats();
         check(combo != nullptr && combo->count() == static_cast<int>(formats.size()),
               QStringLiteral("6.13 格式下拉条数 = 格式表条数（%1）").arg(formats.size()));
+        // ★★ 2026-10-06（④）：1.x `fs_app.py:154` 的默认值就是 "auto"、`:193` 的
+        //   `fmt_keys` 第一位也是 "auto" ⇒ 2.x 补上它，且**必须在第一项**。
         check(combo != nullptr && combo->itemData(0).toString() == QStringLiteral("auto"),
               QStringLiteral("6.13 auto 是格式下拉第一项（实得 %1）")
                   .arg(combo != nullptr ? combo->itemData(0).toString() : QStringLiteral("<无下拉>")));
@@ -2808,6 +3090,7 @@ SmokeResult run_smoke() {
                   QStringLiteral("6.13 说明标签随所选格式变化（auto=「%1」/ 具体=「%2」）")
                       .arg(auto_hint, other_hint));
         }
+        // ④ 封包下拉**不含 auto**（1.x `fs_app.py:196` `[k for k in fmt_keys if k != "auto"]`）
         {
             int auto_items = 0;
             QComboBox* pack_combo = page.pack_format_combo();
@@ -2828,6 +3111,8 @@ SmokeResult run_smoke() {
         for (int i = 0; combo != nullptr && i < combo->count(); ++i) {
             const std::string key = combo->itemData(i).toString().toStdString();
             const std::string label = combo->itemText(i).toStdString();
+            // ★ 2026-10-06（④）：`auto` 也是一个**引擎认得的内部键**（它＝不给格式），
+            //   所以"取值合法性"这条判据要把它算进来（`format_key_to_db` 仍不认它 —— 见上）。
             const bool key_ok = efs::format_key_is_sqfs(key) ||
                                 efs::format_key_to_db(key).has_value() ||
                                 efs::format_key_is_auto(key);
@@ -2841,6 +3126,7 @@ SmokeResult run_smoke() {
               QStringLiteral("6.13 下拉取值是内部键、显示名解析不出来（%1 项不符）").arg(key_bad));
         check(sqfs_items == 1, QStringLiteral("6.13 SquashFS 在下拉里恰好一条"));
 
+        // 6.4：**没有 drop_zone** —— 拖放挂在既有控件上（1.x 明文写着）
         bool any_drop_zone = false;
         for (QWidget* child : page.findChildren<QWidget*>()) {
             if (child->objectName().contains(QStringLiteral("drop_zone"))) any_drop_zone = true;
@@ -2849,7 +3135,22 @@ SmokeResult run_smoke() {
         check(page.package_list() != nullptr && page.package_list()->acceptDrops(),
               QStringLiteral("6.4 拖放直接挂在包列表上（acceptDrops）"));
 
+        // ★★ 2026-10-01 用户第 6 条（原话）：「包列表和文件列表引用的子组件是不是不一样？…
+        //   所以，使用同一个小组件来完成。包列表的内容和文件列表的结构实际上是一样的。
+        //   统一使用文件列表的那个，因为那个已经打磨过。」
+        //   可判红的形式：两者**同一套关键配置**（原来包列表是 `QListWidget`，这几条天然对不上）。
         {
+            // 对齐的是**组件模板**那一组属性：列数 / ExtendedSelection / uniformRowHeights /
+            // alternatingRowColors / 表头策略（三列 Interactive + 同一个 minimumSectionSize）。
+            // **`acceptDrops` 不算"对齐项"**：它是**实例级特性**（包列表是拖放目标，`drop_filter_`
+            // 只挂在它身上；条目树就算设了也没有 handler ⇒ 拖上去没反应，反而误导）——
+            // 所以这里只单独要求包列表可接收拖放（6.4 的要求），不拿它跟条目树比。
+            // ★ 2026-10-02：口径**有意放宽一处**（用户圈着表头打了个「？」之后）。
+            //   旧写法要求"两列表三列都 Interactive、拉伸交给条目树末列"，而**包列表要的是"名称列吃
+            //   剩余宽度、大小/✕ 靠右钉住"**（否则表头右边 ~400px 是死区 —— 正是用户圈的那块）。
+            //   ⇒ 对齐改成"**同一套表头行为**：恰好一列吃剩余宽度（哪一列由各表自己的语义定）＋
+            //   其余列一律 Interactive（用户 09-29 要的可拖不许丢）＋ minimumSectionSize 相同"。
+            //   放宽的只是"哪一列拉伸"；"同一个组件、同一族行为"没有放宽。
             const auto header_stretch_columns = [](QTreeWidget* tree) {
                 if (tree == nullptr || tree->header() == nullptr) return -1;
                 int stretched = 0;
@@ -2864,6 +3165,8 @@ SmokeResult run_smoke() {
                 if (tree->header()->stretchLastSection()) ++stretched;
                 return stretched;
             };
+            // ★★「？」的硬判据：**列的总宽必须铺满视口**，否则右半边就是死区（改回去立刻红：
+            //   真机 318 < 717，包列表这一条会红，而条目树那边仍然是铺满的 —— 差异看得见）。
             const auto header_fills_viewport = [](QTreeWidget* tree) {
                 if (tree == nullptr || tree->header() == nullptr) return false;
                 int total = 0;
@@ -2886,6 +3189,13 @@ SmokeResult run_smoke() {
                           page.entry_tree()->alternatingRowColors() &&
                       header_stretch_columns(page.package_list()) == 1 &&
                       header_stretch_columns(page.entry_tree()) == 1 &&
+                      // ★★ 2026-10-02 用户：「为什么包树和文件树的形式不同。文件树的形式已经相当
+                      //   成熟，包树直接引用树的统一函数就行啊。」⇒ 装配已收敛成同一个
+                      //   `apply_pair_tree_spec`，这里把它**对外可测的那几项**钉住：
+                      //   · 两树的"展开语义"必须一致：**单击展开、双击不展开**；
+                      //   · 两树都**要有根装饰**（包列表在平表时代留了 `setRootIsDecorated(false)`，
+                      //     树化 + 默认收起之后**顶层节点的孩子就再也点不出来了**）——
+                      //     把这条去掉立刻红。
                       page.package_list()->expandsOnDoubleClick() == false &&
                       page.entry_tree()->expandsOnDoubleClick() == false &&
                       page.package_list()->rootIsDecorated() &&
@@ -2909,6 +3219,7 @@ SmokeResult run_smoke() {
                       .arg(page.entry_tree()->header()->minimumSectionSize())
                       .arg(page.package_list()->acceptDrops() ? 1 : 0));
             QApplication::processEvents();
+            // ★★ 2026-10-02 用户「？」：**表头/行必须铺满面板**（三列总宽 < 视口宽 ⇒ 右边是死区）。
             check(header_fills_viewport(page.package_list()) &&
                       header_fills_viewport(page.entry_tree()),
                   QStringLiteral("第6条 表头铺满面板无死区（包列表列宽 %1 / 视口 %2，条目树 %3 / 视口 %4）")
@@ -2930,18 +3241,36 @@ SmokeResult run_smoke() {
                       .arg(page.entry_tree()->viewport()->width()));
         }
 
+        // ★★ 2026-10-01 用户第 3 条（原话）：「并且扫描时有Bug的，选择包模式的时候，是扫不出
+        //   金球奖的db的。这是个Bug。不要想着增加后缀的样式（.db0，.db_base等），因为这是
+        //   遍历不完的。然后点击"所有文件"才能看见那些包。」
+        //   判据：过滤器里必须有 `*.db*` / `*.sq*` 这两段通配，且**不许**再枚举具体后缀
+        //   （枚举是"扫不出"的根因：`gamedata.db_textures_1` 不在任何一张名单里）。
         {
             const QString filter = FsPage::package_dialog_filter();
+            // ★★ 2026-10-04 补 `*.xdb*`：用户问「`.xdb`，我们的工具能识别吗？」⇒ 旧过滤器要求字面 `.db`
+            //   ⇒ "选包"对话框里看不见 `.xdb`。**删掉这条断言立刻红**。
             check(filter.contains(QStringLiteral("*.db*")) &&
                       filter.contains(QStringLiteral("*.sq*")) &&
                       filter.contains(QStringLiteral("*.xdb*")) &&
                       !filter.contains(QStringLiteral("*.db0")) &&
                       !filter.contains(QStringLiteral("*.db_base")),
-                  QStringLiteral("加包过滤器=「%1」（含 *.db* / *.sq* / *.xdb*，不枚举具体后缀）")
+                  QStringLiteral("第3条 加包过滤器=「%1」（含 *.db* / *.sq* / ★*.xdb*，不枚举具体后缀）")
                       .arg(filter));
         }
 
+        // ★ 2026-09-30 结构重排（用户第四轮 ①「你不认为，堆起来很丑吗？」+ 授权「按自己审美来改」）
+        //   判据＝**工具行归位**：工具行与它服务的那个列表**同一父控件**、且行在列表**上面**；
+        //   两个面板一起进同一个分隔条。**修前第一条就红**：条目工具行（搜索/全选）的父控件是
+        //   解包页、而且落在分隔条**下面**（看着像页级控件）。
         {
+            // ★★ ①-a0 **空状态**（一个包都没有）的排版 —— 2026-09-30 用户对着 FS 页发火的真根因：
+            //   条目树在空状态被 `setVisible(false)`，而 **Qt 布局不给隐藏控件分配空间** ⇒
+            //   那 340 px 全落进 `entry_bar`（普通 QWidget、垂直策略默认 Preferred）⇒ 里面的按钮被
+            //   QHBoxLayout **垂直居中** ⇒ 看上去就是"搜索行孤零零飘在两块空白中间"。
+            //   修法：工具行钉成 `QSizePolicy::Fixed` + 条目树**永远可见**（空树带表头本身就是
+            //   "这里会出现包内条目"的指示，不是解释文字 ⇒ 不违反"界面不要解释段"）。
+            //   判红办法：把这两处改回去 ⇒ 下面第一条立刻红（实测会从 42 变成 386）。
             FsPage empty_page;
             empty_page.resize(900, 700);
             empty_page.show();
@@ -2959,6 +3288,12 @@ SmokeResult run_smoke() {
                       empty_page.entry_pane()->isHidden(),
                   QStringLiteral("① 空状态下**整个条目面板收掉**（解包页空状态＝两行 + 一个列表填满，"
                                  "与封包页同形）"));
+            // ①-a1 操作栏按钮**贴右**（`add_action` 里 stretch 在 index 0 ⇒ 必须追加，不许前插）
+            //
+            // ★★ 2026-10-06（审计处理批·0-3 之 B1-6）：修前这句是
+            //   `if (action_bar() && unpack_all_button()) { check(贴右) }` ——
+            //   条件不成立时**断言静默消失**：`action_bar()` 变 nullptr（正是"操作栏丢了"这种回归）
+            //   反而一条失败都不记。现在把条件本身也写成判据（缺件即红），几何检查才在块内做。
             const bool right_ok = empty_page.action_bar() != nullptr &&
                                   empty_page.unpack_all_button() != nullptr;
             check(right_ok,
@@ -2971,12 +3306,19 @@ SmokeResult run_smoke() {
                 const int right_gap =
                     empty_page.action_bar()->width() - (last->x() + last->width());
                 check(right_gap >= 0 && right_gap <= xrkit::core::px(12),
-                      QStringLiteral("① 操作栏按钮贴右")
+                      QStringLiteral("① 操作栏按钮贴右（右侧留白 %1 ≤ %2；修前按钮被顶到左下角）")
                           .arg(right_gap)
                           .arg(xrkit::core::px(12)));
             }
             empty_page.hide();
 
+            // ★★ 2026-10-01 用户三连（都在这一个夹具里判）：
+            //   ①「在筛选的时候，文件夹下会多出一个空的行」⇒ 真因＝`make_entry_item` 给"有子节点的
+            //     目录"塞的**懒建占位子项**没被摘掉，筛选是一次性建树 ⇒ 它留在第一位当空行。
+            //   ②「我不知道搜索字段和结果有什么直接关系」⇒ 旧实现拿**整条路径** contains，
+            //     `ai` 会命中 `crouch_down_aim.anm` 这种"凑巧有这两个字母"的；现改成**按名字匹配**
+            //     （文件与目录一视同仁）+ 命中项加粗。
+            //   ③「DB栏能拖动多选，文件栏不行」⇒ 条目树补 ExtendedSelection。
             {
                 FsPage filter_page;
                 filter_page.add_source(QStringLiteral("smoke_filter"),
@@ -3012,6 +3354,8 @@ SmokeResult run_smoke() {
                 filter_page.hide();
             }
 
+            // ★ 几何必须在**装了东西**的状态下量：空夹具的树是隐藏的（历史现象），不适合量几何。
+            //   所以这里用一个**有内容**的独立夹具，不动上面的 `page`。
             FsPage geo_page;
             geo_page.add_source(QStringLiteral("smoke_src"),
                                 {efs::EntryInfo{std::string("dir"), true, 0},
@@ -3091,6 +3435,14 @@ SmokeResult run_smoke() {
                     .arg(small_entry));
         }
 
+        // ★ 2026-09-30 用户第四轮 ⑦（「现在还是慢得不行。最起码，要追上 X-Ray Engine 这个优化
+        //   奇烂的老东西吧。」）：DB 列条目改 **seek 式**（只读块头 + 尾部条目表）。
+        //   旧实现整文件读进内存 —— 实测 1900 MB 的包光读盘 8,063 ms（只与文件大小成正比）。
+        //   判据三条，全部落在**真实字节**上：
+        //     ① 撑到 32 MB 的包，`list_db_seek` 必须走 seek 且实际读进来的字节 ≪ 文件大小；
+        //     ② 条目表与内存版 `unpack_db` **逐字段一致**（路径/offset/两个尺寸/is_dir/use_lzhuf）；
+        //     ③ 单条目 `extract_entry_seek` 与内存版 `extract_entry` **逐字节一致**。
+        //   判红办法：把 `list_db_seek` 的 seek 分支短路掉（直接走整文件读）⇒ ① 立刻红。
         {
             namespace efs = xrkit::engine::fs;
             const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_dbseek"));
@@ -3146,6 +3498,13 @@ SmokeResult run_smoke() {
                       .arg(seek.file_size)
                       .arg(seek.used_seek ? 1 : 0));
 
+            // ★★ P17-85（01 F-09 收尾）：**出参那条链真的接通了**（引擎 → 门面 → 消费点）。
+        //   验两件，正好是 F-09 的一对正反面：
+        //     ① **正常包**（xdb，能 seek）⇒ `used_seek==true` 且**理由为空**（"没退回就不许报理由"）；
+        //     ② **回退包**（`11xx` ＋ 显式格式 ⇒ 自洽判定有歧义 ⇒ 必经整包读回退）⇒
+        //        `used_seek==false` 且 `whole_file_reason` **非空**、`header_bytes` == 整包大小。
+        //   判红办法：把 `overlay.cpp` 里"抄诊断进出参"那三行删掉 ⇒ ②的 `used_seek` 会静默留 false、
+        //   同时①的理由仍为空 ⇒ ①照旧绿、**②那条 `reason` 空 ⇒ 红**（正是"加了出参没人填"的形状）。
         {
             const auto entries_dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_f09_readinfo"));
             QDir(entries_dir).removeRecursively();
@@ -3155,11 +3514,11 @@ SmokeResult run_smoke() {
             item.path = "a.txt";
             item.data = {1, 2, 3, 4};
             one.push_back(item);
-            std::string reason;
+            std::string reason;   // ★ 名字别叫 `QString reason`：那个会**遮蔽**（并改变类型）传给 pack_db 的出参
             // ① 正常包：不带格式 ⇒ 唯一自洽（xdb）⇒ seek 成功
             const std::vector<uint8_t> normal = efs::pack_db(one, efs::DbFormat::Xdb, nullptr, &reason);
             check(!normal.empty() && reason.empty(),
-                  QStringLiteral("前提：xdb 夹具包打得出来（reason=%1）")
+                  QStringLiteral("P17-85 前提：xdb 夹具包打得出来（reason=%1）")
                       .arg(QString::fromStdString(reason)));
             const QString normal_path = entries_dir + QStringLiteral("/normal.db");
             {
@@ -3175,18 +3534,19 @@ SmokeResult run_smoke() {
             const std::vector<efs::EntryInfo> normal_entries = efs::package_entries(
                 normal_path.toStdString(), std::nullopt, list_error, nullptr, &normal_info);
             check(list_error.empty() && !normal_entries.empty(),
-                  QStringLiteral("前提：正常包列得出条目（err=%1，实得 %2 条）")
+                  QStringLiteral("P17-85 前提：正常包列得出条目（err=%1，实得 %2 条）")
                       .arg(QString::fromStdString(list_error))
                       .arg(static_cast<int>(normal_entries.size())));
             check(normal_info.used_seek && normal_info.whole_file_reason.empty() &&
                       normal_info.header_bytes > 0,
-                  QStringLiteral("正常包不许报「整包读」（used_seek=%1 理由=「%2」读入=%3 B）")
+                  QStringLiteral("P17-85 正常包不许报「整包读」（used_seek=%1 理由=「%2」读入=%3 B）")
                       .arg(normal_info.used_seek ? 1 : 0)
                       .arg(QString::fromStdString(normal_info.whole_file_reason))
                       .arg(normal_info.header_bytes));
+            // ② 回退包：11xx ＋ 显式格式 ⇒ 歧义 ⇒ 整包读（P17-73 找到的那条）
             const std::vector<uint8_t> amb = efs::pack_db(one, efs::DbFormat::F11xx, nullptr, &reason);
             check(!amb.empty() && reason.empty(),
-                  QStringLiteral("前提：11xx 夹具包打得出来（reason=%1）")
+                  QStringLiteral("P17-85 前提：11xx 夹具包打得出来（reason=%1）")
                       .arg(QString::fromStdString(reason)));
             const QString amb_path = entries_dir + QStringLiteral("/amb.db");
             {
@@ -3202,17 +3562,22 @@ SmokeResult run_smoke() {
             const std::vector<efs::EntryInfo> amb_entries = efs::package_entries(
                 amb_path.toStdString(), efs::DbFormat::F11xx, amb_error, nullptr, &amb_info);
             check(amb_error.empty() && !amb_entries.empty(),
-                  QStringLiteral("前提：11xx 包 ＋ 显式格式 ⇒ 子裁决成功（err=%1，实得 %2 条）")
+                  QStringLiteral("P17-85 前提：11xx 包 ＋ 显式格式 ⇒ 子裁决成功（err=%1，实得 %2 条）")
                       .arg(QString::fromStdString(amb_error))
                       .arg(static_cast<int>(amb_entries.size())));
+            // ★★ P17-127（复审计 `P2-1`）：期望变了 —— 显式选定格式现在**先在 seek 路径上试**
+            //   （seek 路径不需要整包读）⇒ 这个小包由"seek=0 ＋ 整包读"变成
+            //   "**seek=1 ＋ 显式格式理由**"，而整包读闸门**一个字没动**。
             check(amb_info.used_seek && !amb_info.whole_file_reason.empty() &&
                       amb_info.whole_file_reason.find("显式选定") != std::string::npos,
-                  QStringLiteral("显式选定格式 ⇒ 走 seek、不整包读"
+                  QStringLiteral("P17-127 显式选定格式 ⇒ 走 seek、不整包读"
                                  "（used_seek=%1 理由=「%2」读入=%3 / 整包=%4）")
                       .arg(amb_info.used_seek ? 1 : 0)
                       .arg(QString::fromStdString(amb_info.whole_file_reason))
                       .arg(amb_info.header_bytes)
                       .arg(static_cast<qulonglong>(amb.size())));
+            // ── ★ 逆向保护照样要有：**不给格式**时，seek 认不出 ⇒ 必须退回整包读并写理由 ──
+            //   （01 F-09 要锁的就是这条：不许"认不出就静默当空包"）
             {
                 std::string amb2_error;
                 efs::DbReadInfo amb2_info;
@@ -3220,7 +3585,7 @@ SmokeResult run_smoke() {
                                            nullptr, &amb2_info);
                 check(!amb2_info.whole_file_reason.empty() &&
                           amb2_info.whole_file_reason.find("seek") != std::string::npos,
-                      QStringLiteral("01 回退整包读必须报（不给格式 ⇒ 理由=「%1」）")
+                      QStringLiteral("01 F-09 回退整包读必须报（不给格式 ⇒ 理由=「%1」）")
                           .arg(QString::fromStdString(amb2_info.whole_file_reason)));
             }
             QDir(entries_dir).removeRecursively();
@@ -3265,6 +3630,8 @@ SmokeResult run_smoke() {
             QDir(dir).removeRecursively();
         }
 
+        // ★ 2026-09-28（用户："FS 的方便程度比 1.x 下降了不少，回头看看 1.1.0"）：按 1.x 补回来的
+    //   那批"方便"，每条都要有**能判红**的判据，且尽量落到**真实字节**（不只是"控件在不在"）。
     {
         namespace efs2 = xrkit::engine::fs;
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_fs1x"));
@@ -3289,16 +3656,23 @@ SmokeResult run_smoke() {
             out.write(reinterpret_cast<const char*>(raw.data()),
                       static_cast<std::streamsize>(raw.size()));
         }
+        // 1.x `_is_db` / `_is_sq` 的名字规则（扫描目录与"封包排除包文件"共用一份）
+        // ★★ 2026-10-04 用户问「`.xdb`，我们的工具能识别吗？」⇒ 实测**不能**（旧规则只取"点后两位"＝`xd`）
+        //   ⇒ 漏了 `.xdb` 这个家族（真机依据：`sop_standalone.7z` 里的 `patch_00.xdb` 就是 `format=xdb`）。
+        //   这条锁**同时钉三个家族**：把 `.xdb` 分支删掉/改回两位比较，立刻红。
         check(efs2::is_package_file_name("x.db0") && efs2::is_package_file_name("x.db_base") &&
                   efs2::is_package_file_name("x.sqfs") && efs2::is_package_file_name("x.sq_textures") &&
                   efs2::is_package_file_name("x.xdb") && efs2::is_package_file_name("x.xdb_base") &&
                   efs2::is_package_file_name("patch_00.xdb"),
-              QStringLiteral("包名规则：.db*/​.sq*/.xdb* 都算包（引擎只看 basename 最后一个扩展）"));
+              QStringLiteral("1.x 包名规则：.db*/​.sq*/★.xdb* 都算包（引擎只看 basename 最后一个扩展）"));
         check(!efs2::is_package_file_name("x.txt") && !efs2::is_package_file_name("xdbc") &&
                   !efs2::is_package_file_name("x.db.bak2") && !efs2::is_package_file_name("x.xdoc") &&
                   !efs2::is_package_file_name("x") && !efs2::is_package_file_name("x."),
-              QStringLiteral("包名规则：非包文件不许误认（x.txt / xdbc / x.db.bak2 / x.xdoc / x / x.）"));
+              QStringLiteral("1.x 包名规则：非包文件不许误认（x.txt / xdbc / x.db.bak2 / ★x.xdoc / x / x.）"));
 
+        // ★★ 同一条缺陷的**真实症状锁**：一个含 `.xdb` 的目录走**用户真实入口** `add_paths()`（拖入/加文件夹
+        //   模式都是它；`scan_dir()` 只负责收集、加载在调用方）⇒ 必须**收进来并加载**（源 1 / 已加载 1）。
+        //   旧规则下 `.xdb` 被判为非包 ⇒ **静默忽略**（源 0）⇒ 改回旧规则立刻红。
         {
             const QString xdir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_xdb"));
             QDir(xdir).removeRecursively();
@@ -3321,7 +3695,7 @@ SmokeResult run_smoke() {
             xdb_page.add_paths(QStringList{xdir});
             QApplication::processEvents();
             check(xdb_page.source_count() == 1 && xdb_page.loaded_source_count() == 1,
-                  QStringLiteral(".xdb 也是包：含 patch_00.xdb 的目录走 add_paths 要被收进来并加载"
+                  QStringLiteral("★.xdb 也是包：含 patch_00.xdb 的目录走 add_paths 要被收进来并加载"
                                  "（源 %1 期望 1 / 已加载 %2 期望 1）")
                       .arg(xdb_page.source_count())
                       .arg(xdb_page.loaded_source_count()));
@@ -3329,6 +3703,10 @@ SmokeResult run_smoke() {
             QDir(xdir).removeRecursively();
         }
 
+        // ★★ 2026-10-04 用户拍的**架构红线**（原话）：「**GUI 的功能，CLI 肯定要全部拥有啊。哪有 GUI
+        //   的细节功能比 CLI 还多的。**」⇒ 解包**落点规则**从 FS 页搬进**引擎**
+        //   （`efs::package_folder_name` / `unpack_target_dir` / `plan_unpack_targets`），
+        //   shell 与 CLI（`--unpack-package`）**共用同一份**。下面三条锁把"两处实现"钉死。
         {
             const std::string fn = efs2::package_folder_name("patch_00.xdb");
             check(efs2::package_folder_name("gamedata.db0") == "gamedata" &&
@@ -3340,12 +3718,21 @@ SmokeResult run_smoke() {
             const std::string root = "E:/out";
             const std::string carry =
                 efs2::unpack_target_dir(root, "E:/x/configs.db", {"configs/a.txt", "configs/b/c.ltx"});
+            // ★★ 真机形状：条目表里**有一条名字正好等于壳的裸目录项**（`configs.db` 就是这样）
+            //   —— 这也必须算"自带壳"，否则真机会叠出 `configs/configs`（2026-10-04 实测抓到的缺陷）。
             const std::string carry_bare =
                 efs2::unpack_target_dir(root, "E:/x/configs.db", {"configs", "configs/ai_tweaks/x.ltx"});
             const std::string plain = efs2::unpack_target_dir(root, "E:/x/gamedata.db0", {"levels/a"});
             const std::string empty = efs2::unpack_target_dir(root, "E:/x/gamedata.db0", {});
+            // ★★ 2026-10-04 **判红锁①**（缺陷①：量词"全部"⇒"过半"）：真机 9 个 多根包 包的形状 ——
+            //   裸壳项 `ai` + **一条根级 `readme.md`** + 一堆 `ai/…`。旧量词（"**全部**条目都带壳"）
+            //   被 `readme.md` 一条掀翻 ⇒ 判"不带壳" ⇒ 解出 `ai/ai/alife/…`，违背用户口径
+            //   「这个案例，就解出来一个 configs。」⇒ 新量词"**过半**带壳"必须判"自带壳"＝落点即输出根。
+            //   （把 `shelled * 2 > entry_paths.size()` 改回"任一条不带壳就 false" ⇒ 立刻红。）
             const std::string mixed =
                 efs2::unpack_target_dir(root, "E:/x/ai.db", {"ai", "readme.md", "ai/alife/x.efd"});
+            // ★★ 2026-11-08（用户口径，最终）：**壳不保留** —— 落点永远是输出根，
+            //   条目里的路径就是落点（"解压到当前位置"）。旧口径 `<根>/<包名>` 已作废。
             check(carry == root && carry_bare == root && plain == root &&
                       empty == root && carry.find("/.") == std::string::npos &&
                       mixed == root,
@@ -3357,6 +3744,12 @@ SmokeResult run_smoke() {
                            QString::fromStdString(plain), QString::fromStdString(empty),
                            QString::fromStdString(mixed)));
         }
+        // ★★ 2026-10-04 **判红锁②**（缺陷②：报数与"解包产物预览"口径不符）—— 合成一枚
+        //   **条目表重复登记**的 DB 包：`pack_db` 不查重，同一条路径给两条记录 ⇒ 包内两条、
+        //   盘上一份（后写覆盖前写）—— 正是真机 `地图包\database\maps\*.db` 的形状（除根记录外的
+        //   每条记录登记两遍；独立解码已证实重复在包内，不是 dump 的 bug）。
+        //   判据：计数走**最终产物**口径（files=1 / bytes=2 / dirs=1），并如实报出重复记录数。
+        //   （把计数改回"每处理一条记录就 +1" ⇒ files=2 / bytes=4 / dups=0 ⇒ 立刻红。）
         {
             namespace efs3 = xrkit::engine::fs;
             const QString dup_root = QDir::temp().filePath(QStringLiteral("xrkit_smoke_dup"));
@@ -3374,6 +3767,9 @@ SmokeResult run_smoke() {
             items.push_back(dup_file);
             items.push_back(dup_file);   // ← 同路径的**第二条记录**（真机 maps\*.db 的形状）
             const std::vector<uint8_t> dup_raw = efs3::pack_db(items, efs3::DbFormat::Xdb);
+            // ★★ batch-3 / 3a：默认**只警告**（不失败，与官方一致）；`strict` 才拒绝。
+            //   判据两格：① 默认产物非空（不许因为重名就拒官方能吃的包）；
+            //             ② strict 档返回空 + 错误文案里**两条路径都在**。
             {
                 std::string strict_err;
                 const std::vector<uint8_t> strict_raw = efs3::pack_db(
@@ -3381,7 +3777,7 @@ SmokeResult run_smoke() {
                 const bool named_twice = strict_err.find("dupdir/a.txt") != std::string::npos;
                 check(!dup_raw.empty() && strict_raw.empty() && named_twice &&
                           strict_err.find("重复路径") != std::string::npos,
-                      QStringLiteral("重名：默认照产（警告）+ strict 拒绝并点名路径"));
+                      QStringLiteral("重名：默认照产（警告）+ strict 拒绝并点名路径（batch-3/3a）"));
             }
             std::ofstream dup_out(dup_pkg.toStdString(), std::ios::binary | std::ios::trunc);
             dup_out.write(reinterpret_cast<const char*>(dup_raw.data()),
@@ -3398,6 +3794,7 @@ SmokeResult run_smoke() {
             // 文件内容 2 字节，而且盘上只有**一份**（第二条记录是后写覆盖前写）
             const qint64 landed = QFileInfo(QString::fromStdString(dup_target) +
                                             QStringLiteral("/dupdir/a.txt")).size();
+            // ★ 2026-11-08：壳不保留 ⇒ 落点就是输出根
             const bool landed_at_shell = dup_target == dup_target_root.toStdString();
             QString dup_tree;
             {
@@ -3423,6 +3820,10 @@ SmokeResult run_smoke() {
                   QStringLiteral("产物计数② 条目表去重：records=3 ⇒ entries=2（唯一路径数）"));
             QDir(dup_root).removeRecursively();
         }
+        // ★ 2026-10-04（同一条架构红线）：**输出根缺省**与**封包落点/扩展名**这两条原先也只写在 FS 页里
+        //   ⇒ CLI 复现不了（命令行与界面会算出不同的根/落点）。现在实现搬到引擎（`resolve_output_root`
+        //   / `pack_ext_for` / `resolve_pack_target`），这里钉住引擎那一份的值，并断言**页面侧==引擎侧**
+        //   （页面侧现已是对引擎的薄包装 ⇒ 谁把规则搬回页面或改任一侧，立刻红）。
         {
             const std::string eng_root = efs2::resolve_output_root("E:/x/a.db", "C:/cur");
             const std::string eng_root_empty = efs2::resolve_output_root("", "C:/cur");
@@ -3438,6 +3839,8 @@ SmokeResult run_smoke() {
                   QStringLiteral("落点⑤ 封包扩展名：页面==引擎（xdb「%1」/ sqfs「%2」）")
                       .arg(FsPage::pack_ext_for(QStringLiteral("xdb")),
                            FsPage::pack_ext_for(QStringLiteral("sqfs"))));
+            // ⚠ 目录分支必须喂**真实存在的目录**（引擎照 GUI 用 `is_directory()` 判 —— 不存在的路径
+            //   会按"无扩展名的路径"处理 ⇒ 补扩展名到它后面；这正是 1.x/GUI 的行为，别改语义）。
             const QString tdir = QDir::temp().filePath(QStringLiteral("xrkit_pack_target"));
             QDir(tdir).removeRecursively();
             QDir().mkpath(tdir);
@@ -3455,6 +3858,8 @@ SmokeResult run_smoke() {
                       .arg(dir_path, QString::fromStdString(t_ext.path),
                            QString::fromStdString(t_full.path), QString::fromStdString(t_none.path)));
         }
+        // ★★ **GUI 与 CLI 必须同落点**：本页 `plan_unpack()` 算出的 target 集合 == 引擎
+        //   `plan_unpack_targets()` 算的（谁把落点规则搬回页面里、或改动任一侧 ⇒ 立刻红）。
         {
             const QString plan_root = QDir::temp().filePath(QStringLiteral("xrkit_smoke_plan"));
             QDir(plan_root).removeRecursively();
@@ -3519,9 +3924,15 @@ SmokeResult run_smoke() {
         page.show();
         QApplication::processEvents();
 
+        // —— 解包输出目录：1.x `_resolve_output`（空则按第一个包推断并**回填到输入框**）
         check(page.out_edit() != nullptr && page.out_edit()->text().isEmpty(),
               QStringLiteral("① 输出框初始为空（不改用户没填的东西）"));
         check(page.add_paths({db_path}) == 1, QStringLiteral("① 加包：真 DB 包要能加载"));
+        // ★ 条目**大小**必须真的从包里带进合并树（用户 2026-09-28 对比 1.x 的树：人家右列有大小）
+        //   —— 这条也是"树右列有数可显示"的前提；注入（不填 size）即红。
+        // ★★ 2026-10-05（#2）：右栏＝**解包产物预览** ⇒ 这一包（`gamedata.db0`）的条目全挂在
+        //   包名壳 `gamedata/` 下 ⇒ 查大小要按**落点路径**查（原来按包内原始路径，是"没有壳"
+        //   时代的形态）。**判据本身（大小进模型）一个字没改。**
         check(page.node_size(QStringLiteral("a.txt")) == 2 &&
                   page.node_size(QStringLiteral("dir/keep.txt")) == 1 &&
                   page.node_size(QStringLiteral("dir")) == 0,
@@ -3534,12 +3945,14 @@ SmokeResult run_smoke() {
                   QDir::cleanPath(page.out_edit()->text()) == QDir::cleanPath(pk_dir),
               QStringLiteral("① 输出目录按第一个包推断并回填（实测 %1 → 框里 %2）")
                   .arg(resolved, page.out_edit()->text()));
+        // 1.x `_package_folder`：splitext(basename)
         check(FsPage::package_folder_name(QStringLiteral("gamedata.db0")) == QStringLiteral("gamedata") &&
                   FsPage::package_folder_name(QStringLiteral("gamedata.sq_base")) ==
                       QStringLiteral("gamedata") &&
                   FsPage::package_folder_name(QStringLiteral("a.b.db0")) == QStringLiteral("a.b"),
-              QStringLiteral("① 包名→子目录名 = 去掉最后一个扩展"));
+              QStringLiteral("① 包名→子目录名 = 去掉最后一个扩展（照 1.x splitext）"));
 
+        // —— 批量解包：真产物必须落在 `<输出>/<包名>/` 下、内容逐字节对得上（1.x 同一落盘规则）
         const QString out_root = dir + QStringLiteral("/unpacked");
         QDir().mkpath(out_root);
         page.out_edit()->setText(out_root);
@@ -3561,6 +3974,14 @@ SmokeResult run_smoke() {
                   summary.contains(QDir::toNativeSeparators(out_root)),
               QStringLiteral("① 解包结论要报出真实落盘目录（%1）").arg(summary.left(60)));
 
+        // ★★ 2026-10-03 **新增锁**（用户定案的产物布局口径，原话）：「如果就拖入 `E:/.../地图包/database/
+        //   config` 的 `configs`，那么**解包出来是一个 `configs` 文件夹**（和 `gamedata.db*`/`sq*`
+        //   解出 `gamedata` 一样），**不包含 `database` 和 `config`**。」；我追问"包内路径本身就带一层
+        //   `configs/` 会不会变成 `configs/configs`"他定案：**「这个案例，就解出来一个 configs。」**
+        //   ⇒ 夹具刻意造成真机那种形状：包**嵌在 `database/config/` 里**、文件名 `configs.db0`、
+        //     而且**包内路径自带 `configs/` 前缀**。判据＝产物顶层**恰好一个 `configs`**、
+        //     **不出现 `configs/configs`**、**不出现 `database`/`config`**。
+        //   （把 `plan_unpack` 里"包内已自带同名壳就不再叠壳"那段去掉 ⇒ 立刻冒出 `configs/configs` ⇒ 红。）
         {
             const QString nest = dir + QStringLiteral("/database/config");
             QDir().mkpath(nest);
@@ -3602,6 +4023,7 @@ SmokeResult run_smoke() {
             nest_page.hide();
         }
 
+        // —— 包内选择/搜索/计数/清空（1.x 那几颗按钮的行为）
         check(page.entry_count_label() != nullptr &&
                   page.entry_count_label()->text().contains(QStringLiteral("2 文件")),
               QStringLiteral("① 条目计数 = 过滤后的文件数（实测「%1」）")
@@ -3609,6 +4031,9 @@ SmokeResult run_smoke() {
                                                           : QString()));
         page.search_edit()->setText(QStringLiteral("keep"));
         QApplication::processEvents();
+        // 只匹配**行自己的路径**（1.x `_render` 同一口径）⇒ 命中 dir/keep.txt 这一行；
+        // 父目录 dir/ 不含 "keep" 所以不显示（我第一版按"父目录也跟着来"写成 2，是我想多了）
+        // 过滤后：树里只留匹配项（含它的祖先链），且**命中必须看得见**
         check(page.entry_built_file_count() == 1 &&
                   page.find_entry_item(QStringLiteral("dir/keep.txt")) != nullptr,
               QStringLiteral("① 搜索过滤：只留匹配项且它可见（已建文件项 %1）")
@@ -3617,7 +4042,7 @@ SmokeResult run_smoke() {
         QApplication::processEvents();
         page.check_all_button()->click();            // 包内全选
         const int all_checked = page.checked_file_count();
-        page.check_none_button()->click();
+        page.check_none_button()->click();            // 包内全不选（1.x `_check_none`）
         check(all_checked == 2 && page.checked_file_count() == 0,
               QStringLiteral("① 包内全选/全不选（全选 %1 → 全不选 %2）")
                   .arg(all_checked)
@@ -3627,6 +4052,7 @@ SmokeResult run_smoke() {
                   .arg(page.package_list()->topLevelItemCount())
                   .arg(page.loaded_source_count()));
 
+        // —— 扫描目录：1.x `_scan_dir`（递归找包、**不自动加载**）→ 选中 → 加载选中
         {
             FsPage scan_page;
             scan_page.resize(720, page_min_h());
@@ -3640,6 +4066,8 @@ SmokeResult run_smoke() {
             check(scan_page.loaded_source_count() == 0,
                   QStringLiteral("① 扫描目录**不自动加载**（已加载 %1，应为 0）")
                       .arg(scan_page.loaded_source_count()));
+            // ★ 2026-10-02 树化：源节点散在树里（中间夹着分组节点）⇒ 必须**递归选源节点**，
+            //   数顶层行是选不到源的（`<dir>/pk/gamedata.db0` 现在挂在分组节点 `pk/` 下面）。
             select_all_package_sources(scan_page.package_list());
             check(package_source_node_count(scan_page.package_list()) == scan_page.source_count(),
                   QStringLiteral("① 树化后**每个源**都有一个节点（源节点 %1 / 源 %2）")
@@ -3650,6 +4078,9 @@ SmokeResult run_smoke() {
                   QStringLiteral("① 加载选中：选中的都进树（已加载 %1 / 共 %2）")
                       .arg(scan_page.loaded_source_count())
                       .arg(scan_page.source_count()));
+            // ★ 2026-10-05（#2）：右栏是**懒建**的，而且条目现在挂在包名壳下 ⇒
+            //   "加载进来了"要看**顶层项数**（＝壳那几个目录），不能看"已建文件项"
+            //   （展开前一个文件项都不建 —— 那正是懒建）。**判据（取消加载后树被摘空）没变。**
             const int before_unload_top = scan_page.entry_top_level_count();
             select_all_package_sources(scan_page.package_list());
             scan_page.unload_selected();
@@ -3669,6 +4100,7 @@ SmokeResult run_smoke() {
             scan_page.hide();
         }
 
+        // —— 引擎侧：勾选一个包 = 它的条目全勾（1.x `_db_toggle`）
         {
             efs2::MergeTree tree = efs2::build_tree(efs2::MergeInput{"base", {{"a.txt", false}, {"d/only_a.txt", false}}});
             efs2::MergeTree other = efs2::build_tree(efs2::MergeInput{"patch", {{"a.txt", false}, {"d/only_p.txt", false}}});
@@ -3683,6 +4115,7 @@ SmokeResult run_smoke() {
                       .arg(files)
                       .arg(checked));
         }
+        // —— 封包面板（1.x `_build_pack_panel` / `_pack`）：**真打一个包再读回来**，不是"按钮在不在"
         {
             const QString pk_root = QDir::temp().filePath(QStringLiteral("xrkit_smoke_pack"));
             QDir(pk_root).removeRecursively();
@@ -3694,9 +4127,11 @@ SmokeResult run_smoke() {
                 std::ofstream(pk_root.toStdString() + "/gamedata/scripts/b.txt",
                               std::ios::binary | std::ios::trunc)
                     << "BBB";
+                // 一个包文件混在目录里：1.x `_is_pack_file` 明确**不把它打进新包**
                 std::ofstream(pk_root.toStdString() + "/gamedata/old.db0",
                               std::ios::binary | std::ios::trunc)
                     << "not a package really";
+                // 根之外的一个文件：相对路径算不出来 ⇒ 跳过并报数（1.x 同一行为）
                 std::ofstream(pk_root.toStdString() + "/outside.txt",
                               std::ios::binary | std::ios::trunc)
                     << "OUT";
@@ -3731,7 +4166,7 @@ SmokeResult run_smoke() {
                   QStringLiteral("② ＋目录：加进来 2 个文件（实测 %1）").arg(pack_page.pack_item_count()));
             check(FsPage::pack_ext_for(QStringLiteral("xdb")) == QStringLiteral(".xdb.db") &&
                       FsPage::pack_ext_for(QStringLiteral("sqfs")) == QStringLiteral(".sqfs"),
-                  QStringLiteral("② 封包扩展名照 ：xdb→.xdb.db、sqfs→.sqfs"));
+                  QStringLiteral("② 封包扩展名照 1.x：xdb→.xdb.db、sqfs→.sqfs"));
             const QString xdb_out = pk_root + QStringLiteral("/packed.xdb.db");
             pack_page.pack_out_edit()->setText(xdb_out);
             QString pack_summary;
@@ -3742,7 +4177,7 @@ SmokeResult run_smoke() {
             check(packed && read_back_error.empty() && read_back.size() == 2,
                   QStringLiteral("② 封包（XDB）→ 读回 2 个条目（%1）").arg(pack_summary));
             check(pack_page.pack_out_edit()->text().contains(QStringLiteral("packed.xdb.db")),
-                  QStringLiteral("② 封包输出路径要回填到输入框"));
+                  QStringLiteral("② 封包输出路径要回填到输入框（1.x 的 H1）"));
 
             // ② SquashFS 封包 → `list_entries` 读回
             pack_page.pack_format_combo()->setCurrentIndex(
@@ -3756,6 +4191,7 @@ SmokeResult run_smoke() {
                       .arg(listed_sqfs.entries.size())
                       .arg(pack_summary));
 
+            // ③ 包列表勾选框 = 整包勾选（1.x `_db_toggle`）
             FsPage check_page;
             check_page.resize(760, page_min_h());
             check_page.show();
@@ -3780,8 +4216,18 @@ SmokeResult run_smoke() {
             QDir(pk_root).removeRecursively();
         }
 
+        // ★★ 2026-10-01 用户第 7 条（原话）：「每次勾选或取消勾选包列表当中的文件，右边的文件列表
+        //   似乎都会重建（因为在文件列表里勾选已展开的母文件夹，不会收起，而操作包，文件列表的
+        //   所有文件夹都会收起）。这明明不需要重建，只有包列表内容改变（增加，减少，替换等）
+        //   才需要重建右边的文件树。」
+        //   判据（能判红：把 `on_package_item_changed` 结尾改回 `refresh_rows()` 立刻红）：
+        //   勾/取消勾**已加载**的包 ⇒ 条目树**不重建**（同一个 QTreeWidgetItem 对象、仍是展开的、
+        //   顶层项数不变）。
         {
             FsPage keep_page;
+            // ★ 2026-10-05（#2）：源名带 `.db0` ⇒ 落点壳让两个源落到**同一个顶层目录**（`keep/`）。
+            //   这正是本锁要的形态：一个顶层节点、它下面有子项可展开（否则两个源各自成顶层，
+            //   `topLevelItem(0)` 就不是那个能展开的目录了）。
             keep_page.add_source(QStringLiteral("keep.db0"),
                                  {efs::EntryInfo{std::string("d"), true, 0},
                                   efs::EntryInfo{std::string("d/a.txt"), false, 10}});
@@ -3824,6 +4270,10 @@ SmokeResult run_smoke() {
             keep_page.hide();
         }
 
+        // ★ 2026-10-01 用户第 5 条：「移除这个按钮也可以优化掉，在包的条目后面增加一个叉叉按钮。」
+        //   判据＝**点行尾 ✕ 真的移除那一行**：用合成的 `MouseButtonRelease` 驱动 col2 的委托
+        //   `editorEvent`（判红：拿掉落点判定或回调 ⇒ 这条立刻红），并且"移除"只有
+        //   `remove_source_at` 一个入口（工具行里的「移除」按钮已删）。
         {
             FsPage chai_page;
             chai_page.add_source(QStringLiteral("chai.db0"),
@@ -3838,6 +4288,8 @@ SmokeResult run_smoke() {
             const QModelIndex idx = chai_page.package_list()->model()->index(0, 2);
             QStyleOptionViewItem opt;
             opt.rect = chai_page.package_list()->visualRect(idx);
+            // ★ 2026-10-02：✕ 改成**贴行尾**（末列吃剩余宽度，居中的话它飘在那一大块中间）⇒
+            //   合成点击也要落在**行尾那个小方块**里（画的与命中共用同一个 `hit_rect`）。
             const QPoint click_at(opt.rect.right() - xrkit::core::px(18), opt.rect.center().y());
             QMouseEvent release(QEvent::MouseButtonRelease, QPointF(click_at),
                                 QPointF(chai_page.package_list()->viewport()->mapToGlobal(click_at)),
@@ -3855,6 +4307,8 @@ SmokeResult run_smoke() {
             chai_page.hide();
         }
 
+        // —— ③ 解包/封包**走任务壳**（1.x `TaskRunner` 的那半边"方便"：大包不冻界面）
+        //    判据是行为：点按钮 ⇒ 任务壳真的跑起来、结束事件回主线程、产物与同步路径**逐字节一致**。
         {
             const QString async_out = dir + QStringLiteral("/async");
             QDir().mkpath(async_out);
@@ -3862,6 +4316,10 @@ SmokeResult run_smoke() {
             async_page.resize(760, page_min_h());
             async_page.show();
             QApplication::processEvents();
+            // ★ 用户 2026-09-29 更正 ③ 的口径：「**上面解包和下面封包分两个标签**就没问题了」（之前的设计可以）
+        //   判据：① 整页两标签、标题对；② 包列表与包内树在**第 0 页**；③ 待打包列表在**第 1 页**；
+        //   ④ **底部操作栏的两个解包按钮不许落进标签页里**（上一版塞进 QVBoxLayout ⇒ 被摊成整行大块，
+        //   用户："你觉得丑么？"）。判红办法：把这几行 addWidget 的落点改回 body / 改回页内即可。
         {
             FsPage tab_page;
             tab_page.resize(760, page_min_h());
@@ -3879,6 +4337,8 @@ SmokeResult run_smoke() {
                                       tabs->widget(1)->isAncestorOf(tab_page.pack_format_combo());
             const bool buttons_outside = two_tabs &&
                                          !tabs->widget(0)->isAncestorOf(tab_page.unpack_all_button());
+            // ★ 用户 2026-09-30：「上面包列表和下面文件列表之间也要有可拖拽分隔条」——
+            //   判据：分隔条存在、两个列表都挂在它下面、且它是「解包」页的一部分。
             QSplitter* sp = tab_page.split_list_tree();
             const bool split_ok = sp != nullptr && sp->count() == 2 &&
                                   sp->handleWidth() > 0 &&
@@ -3904,6 +4364,10 @@ SmokeResult run_smoke() {
             tab_page.hide();
         }
 
+        // ★★ 2026-10-06（审计处理批·0-3 之 B1-9）：修前这里只把"任务壳接上了"写成 `check(...)`，
+        //   紧接着就 `unpack_all_button()->click()` / `task()->running()` —— **没判空就解引用**。
+        //   真出接线回归时自检会**段错误**，门禁看到的是崩溃而不是那条红，且此后所有用例不再执行。
+        //   现在把"前提"变成**控制流**：缺件就记红并跳过这一段（先判红，不许先崩）。
         const bool async_wired =
             async_page.task() != nullptr && async_page.task()->panel() != nullptr &&
             async_page.unpack_all_button() != nullptr && async_page.out_edit() != nullptr;
@@ -3942,12 +4406,16 @@ SmokeResult run_smoke() {
                   QStringLiteral("③ 异步解包的产物与同步一致（<输出>/a.txt == AA）"));
             async_page.hide();
         }
-        }
+        }   // ★ `if (async_wired)` 收尾：把"解包走任务壳"这一段的**控制流守卫**关掉，
             //   后面 `QDir(dir).removeRecursively(); page.hide();` 仍按原样执行。
         QDir(dir).removeRecursively();
         page.hide();
     }
 
+    // ★ 2026-09-27（用户："1.x 的部分功能或选择没了" + ⑦"拖放可能根本没实现，须查实"）：
+        //   **加包入口**与**拖放**都要真的把包加载进来 —— 判据是"载进来了"，
+        //   不是"代码里有个 dropEvent"（原来全 src/shell 只有 setAcceptDrops(true)，
+        //   一个 dropEvent/dragEnterEvent 都没有 ⇒ 拖着没反应，这就是用户说的"选择没了"）。
         {
             FsPage drop_page;
             drop_page.show();
@@ -3955,7 +4423,7 @@ SmokeResult run_smoke() {
             check(drop_page.add_button() != nullptr &&
                       drop_page.add_button()->objectName() ==
                           QStringLiteral("fs_add_package"),
-                  QStringLiteral("④ 要有「加包」按钮"));
+                  QStringLiteral("④ 要有「加包」按钮（1.x 的入口在 2.x 里丢了）"));
 
             // 用引擎自己的写侧造一个**真的 X-Ray DB 包**：既测 `package_entries`，也当拖放载荷
             const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_drop"));
@@ -4010,6 +4478,12 @@ SmokeResult run_smoke() {
             check(drop_page.source_count() == 1,
                   QStringLiteral("⑦ 拖一个包进来要真的加载（实测 %1 个源）")
                       .arg(drop_page.source_count()));
+            // ★ 2026-10-05（#2）：右栏＝**解包产物预览** ⇒ 这一包（`gamedata.db0`）的条目
+            //   全挂在包名壳 `gamedata/` 下：顶层就是那**一个** `gamedata/`，`dir/` 在它下面。
+            //   （原判据"顶层 = dir/ 与 a.txt"是"没有壳"时代的形态；懒建口径不变。）
+            //   ★ "展开前文件项"＝**0**：懒建下顶层只有那个壳目录（原来的 1 是因为
+            //     `a.txt` 曾经是顶层项）。这一格**照样钉住**（壳没了 ⇒ 顶层变 2 ⇒ 红）。
+            // ★ 2026-11-08：**壳不保留** ⇒ 顶层就是 `a.txt` + `dir/` 两项，直接展开 `dir/`
             const bool seven_expanded = drop_page.expand_entry(QStringLiteral("dir"));
             check(drop_page.entry_top_level_count() == 2 && seven_expanded &&
                       drop_page.find_entry_item(QStringLiteral("dir/keep.txt")) != nullptr,
@@ -4044,6 +4518,13 @@ SmokeResult run_smoke() {
                                 Qt::NoModifier);
             if (drop_page.drop_filter() != nullptr) drop_page.drop_filter()->dispatch(&dir_drop);
             QApplication::processEvents();
+            // ★★ 2026-10-03 口径**有意改写**（用户：「这里母文件夹的"已加载"指的是**文件夹**已加载
+            //   而不是**包的内容**已加载。怎么能这样呢？**右边永远不显示包体，除非包体本身在左边的
+            //   包内，而不是文件夹内。**」）
+            //   ⇒ **文件夹不再当"源"**：拖目录只剩"把里面的包登记进列表"。
+            //   ⚠ 旧期望 2 = 1(先拖进来的那个包) + **1(散装层：目录自己也成了一个源)** —— 那正是被
+            //     作废的 2026-09-29 口径；本夹具的目录里那个包**先前已经拖进来过**，所以现在
+            //     `scan_dir` 去重后**源数不涨**。
             {
                 QStringList seen;
                 int dup = 0;
@@ -4058,6 +4539,8 @@ SmokeResult run_smoke() {
                           .arg(drop_page.source_count())
                           .arg(dup));
             }
+            // ★★ 2026-10-03：同一个目录拖两次 —— **源数一个都不涨**（目录不再是源，里面的包也被
+            //   `scan_dir` 去重），并且要留下一行可见理由（本夹具目录里没有"新的"包）。
             {
                 const int before = drop_page.source_count();
                 QMimeData again_mime;
@@ -4074,6 +4557,9 @@ SmokeResult run_smoke() {
                           .arg(drop_page.source_count())
                           .arg(drop_page.load_errors().size()));
             }
+            // ★ 正向断言（别让上面那条只证明"去重"）：**另建一个目录**、里面放一个**新**包 ⇒ 拖它 ⇒
+            //   **源数 +1**（只有那个包；目录自己不算源）、**已加载 +0**（"拖进来的东西才加载"这条
+            //   2026-10-03 起对目录不再适用：目录不加载任何东西）。
             {
                 const QString dir2 = QDir::temp().filePath(QStringLiteral("xrkit_smoke_drop2"));
                 QDir(dir2).removeRecursively();
@@ -4097,6 +4583,9 @@ SmokeResult run_smoke() {
                                  Qt::NoModifier);
                 if (drop_page.drop_filter() != nullptr) drop_page.drop_filter()->dispatch(&drop2);
                 QApplication::processEvents();
+                // ★★ 2026-10-03 口径**有意改写**（用户原话「**只要拖入包或者文件夹就加载上去**」；
+                //   并实测「`地图包\database` 加载时长零点几秒，完全不影响」）⇒
+                //   旧期望「+1 源 / **+0** 已加载」来自 2026-10-02 的"扫出来的只入列表不加载"，**已作废**。
                 check(drop_page.source_count() == before + 1 &&
                           drop_page.loaded_source_count() == loaded_before + 1,
                       QStringLiteral("⑦ 目录里的包进列表并**当场加载**（拖入即加载）"
@@ -4111,6 +4600,16 @@ SmokeResult run_smoke() {
             drop_page.hide();
         }
 
+        // 6.1/6.2：两个包叠加，后者为准；行文本要能看出"这一份来自哪个包"
+        // ★★ 2026-10-05（#2）：右栏＝**解包产物预览** ⇒ 要量"**同一路径**上两个包合并"，两个包
+        //   就必须**落到同一个壳**里。落点规则判"自带壳"的判据是**条目路径本身已经带壳**
+        //   （`paths_carry_shell`）⇒ 源名取 `gamedata.sq_base` / `gamedata.sqzy_patch`
+        //   （`package_folder_name` 去掉**最后一个**扩展名 ⇒ 两者的壳都是 `gamedata`），
+        //   条目也照壳写 `gamedata/…` ⇒ 预预览不叠第二层，两个包（以及先前那个 `gamedata.db0`）
+        //   在**同一批路径**上合并 —— 这正是 6.1 的本意，也顺带走了"自带壳"那条反向口径。
+        //   ★ 修前那版写的是 `sq_base.sq_base` ＋ **不带壳的条目**：壳算出来是 `sq_base`、
+        //     条目又不带壳 ⇒ 落点规则照样叠一层，两个包各自成一个壳目录、**根本合不到一起**
+        //     （自检实测：来源列空、大小列空 —— 判据红得有道理）。
         const int sources_before_merge = page.source_count();
         page.add_source(QStringLiteral("gamedata.sq_base"),
                         {{"gamedata/a.txt", false},
@@ -4135,6 +4634,8 @@ SmokeResult run_smoke() {
         check(a_item != nullptr && !a_item->text(1).isEmpty(),
               QStringLiteral("6.1 文件行要有**大小**列（实测「%1」）")
                   .arg(a_item != nullptr ? a_item->text(1) : QString()));
+        // ★ 2026-09-28（用户贴 1.x 对照截图："差距。"）：树要能**展开/折叠**、每行能**单独勾**、
+        //   目录勾选是**三态**（模型说了算）。判据都落在真树上，不是"看代码里有没有 QTreeWidget"。
         {
             FsPage tree_page;
             tree_page.resize(760, page_min_h());
@@ -4143,6 +4644,11 @@ SmokeResult run_smoke() {
             tree_page.add_source(QStringLiteral("d.db0"),
                                  {{"top.txt", false}, {"d/one.txt", false}, {"d/two.txt", false}});
             QApplication::processEvents();
+            // ★ 首列宽度（用户截图："text..." —— 名称列被挤成几十像素，整棵树没法读）：
+            //   ★ 2026-09-29 **口径更新**（用户第 4 条："最好弄一个水平方向的可拖拽分隔条"）：
+            //   首列从 Stretch 改成 **Interactive**（三列都能拖）⇒ 判据按性质重述为
+            //   "首列可拖（Interactive）且默认宽度 ≥160px"；原意（名称列不许被挤成几十像素）不变。
+            //   判红办法：把列宽改小到 160 以下，或把模式换回 ResizeToContents。
             {
                 QHeaderView* head = tree_page.entry_tree()->header();
                 check(head != nullptr &&
@@ -4152,6 +4658,7 @@ SmokeResult run_smoke() {
                           .arg(head != nullptr ? static_cast<int>(head->sectionResizeMode(0)) : -1)
                           .arg(tree_page.entry_tree()->columnWidth(0)));
             }
+            // ★ 用户 2026-09-29 第 6 条：拖**目录**要展开里面的包（不只显示 db 文件）
             {
                 FsPage dir_page;
                 dir_page.resize(760, page_min_h());
@@ -4168,6 +4675,11 @@ SmokeResult run_smoke() {
                 // 里面放一个**真 XDB 包**（用引擎自己打的），验证"包内容也摊进树里"
                 {
                     std::vector<efs::DbPackItem> items;
+                    // ★ 2026-10-06（④）：格式下拉的**默认值现在是 auto**（1.x `fs_app.py:154`
+                    //   `tk.StringVar(value="auto")`）⇒ 判定不再被"默认 xdb"兜着，而是走
+                    //   引擎的**自洽判定**（歧义时显式拒绝，这是既有正确行为）。
+                    //   夹具必须像**工具自己产出的包**那样带上目录条目：只有一条文件条目的
+                    //   60 字节包在六种 DB 格式里**本来就分不开**（那是夹具不真实，不是回归）。
                     efs::DbPackItem dir_item;
                     dir_item.path = "gamedata";
                     dir_item.is_dir = true;
@@ -4185,12 +4697,26 @@ SmokeResult run_smoke() {
                 }
                 const int n = dir_page.add_paths({mix});
                 QApplication::processEvents();
+                // ★★ 2026-10-03 口径**两处有意改写**：
+                //   ① 用户「**只要拖入包或者文件夹就加载上去**」⇒ 旧期望"0 加载、只登记"（2026-10-02 的
+                //      "扫出来的只入列表"）**已作废**：拖目录 ⇒ 里面的包**当场全部加载**。
+                //   ② 用户「**右边永远不显示包体，除非包体本身在左边的包内，而不是文件夹内**」＋
+                //      「**右边罗列的是包的内容，换句话说就是解包产物的预览**」⇒ **散装层取消**：
+                //      那个松散 `readme.txt` **既不在左树**（不是源）、**也不在右栏**（不进产物预览）。
                 check(n == 1 && dir_page.loaded_source_count() == 1 && dir_page.source_count() == 1,
                       QStringLiteral("树③ 拖目录 ⇒ 里面的包**当场加载**（拖入即加载）"
                                      "（返回 %1 / 已加载 %2 / 源 %3，期望 1/1/1；松散文件不算源）")
                           .arg(n)
                           .arg(dir_page.loaded_source_count())
                           .arg(dir_page.source_count()));
+                // 懒建：先展开壳那一层（以及壳下的 `gamedata`、`gamedata/loose`）才找得到深层条目
+                // ★ 2026-10-05（#2）：这一包的**文件名叫 `configs.db0`** ⇒ 壳是 `configs`
+                //   （`package_folder_name` 取文件名去最后扩展名），虽然**包内**条目带 `gamedata/`
+                //   前缀 —— 落点规则比的是"**包名**壳"，包名对不上就照常规叠一层
+                //   （所以真实落点是 `configs/gamedata/from_package.txt`，预览必须与它一字不差）。
+                //   ★ 要改成"不叠第二层"，得让**包名**也叫 `gamedata.db0` —— 那是另一条夹具
+                //     （#2 预览② 的"自带壳"反向锁）。这里保持原文件名，只把**期望的落点路径**
+                //     改对：这正是"预览 = 解包产物"这条口径本身。
                 dir_page.expand_entry(QStringLiteral("gamedata"));
                 dir_page.expand_entry(QStringLiteral("gamedata/loose"));
                 QApplication::processEvents();
@@ -4211,10 +4737,13 @@ SmokeResult run_smoke() {
                                    QStringLiteral("gamedata/from_package.txt")) != nullptr
                                    ? 1
                                    : 0));
+                // ★ 新增（"散装层取消"的可判红形式）：**松散文件不许进左树**（左树只有"文件夹 + 7 种包"）
                 check(find_package_source_node(dir_page.package_list(), QStringLiteral("readme.txt")) == nullptr &&
                           find_package_source_node(dir_page.package_list(),
                                                    QStringLiteral("configs.db0")) != nullptr,
                       QStringLiteral("树③ 左树只有包（松散 readme.txt 不是源）"));
+                // ★ 正向（钉住"拖入即加载"的边界）：**没有可加载的了** ⇒ `load_selected()` 返回 0
+                //   （既不重复加载、也不会把松散文件当源）。
                 {
                     QTreeWidgetItem* pkg_node = find_package_source_node(
                         dir_page.package_list(), QStringLiteral("configs.db0"));
@@ -4224,6 +4753,7 @@ SmokeResult run_smoke() {
                         pkg_node->setSelected(true);
                         const int loaded_now = dir_page.load_selected();
                         QApplication::processEvents();
+                        // ★ 这一包的文件在**第三层**（`configs/gamedata/…`）⇒ 懒建要逐级展开
                         dir_page.expand_entry(QStringLiteral("gamedata"));
                         QApplication::processEvents();
                         check(loaded_now == 0 && dir_page.loaded_source_count() == 1 &&
@@ -4241,6 +4771,7 @@ SmokeResult run_smoke() {
                 dir_page.hide();
                 QDir(mix).removeRecursively();
             }
+            // ★ 用户 2026-09-30：包内排序＝**文件夹在前，各自按名称**（原来目录/文件混排）
             {
                 FsPage sort_page;
                 sort_page.resize(760, page_min_h());
@@ -4249,6 +4780,11 @@ SmokeResult run_smoke() {
                 sort_page.add_source(QStringLiteral("s.db0"),
                                      {{"z.txt", false}, {"b/", true}, {"a.txt", false}, {"c/", true}});
                 QApplication::processEvents();
+                // ★ 2026-10-05（#2）：右栏＝**解包产物预览** ⇒ 这一包的条目现在挂在包名壳
+                //   `s/` 下面（顶层就是那一个 `s/`）⇒ 排序判据看**壳下面那一层**的兄弟顺序
+                //   （原来直接看顶层，是"没有壳"时代的形态）。**排序口径本身没变。**
+                //   ★ 子项是**懒建**的：不先展开壳，`childCount()` 恒为 0（实测"壳下实际"是空串
+                //     —— 那是假红，不是排序错）。
                 QApplication::processEvents();
                 QStringList top;
                 sort_page.entry_tree()->expandAll();
@@ -4263,6 +4799,10 @@ SmokeResult run_smoke() {
                           .arg(top.join(QStringLiteral("|"))));
                 sort_page.hide();
             }
+            // ★ 用户 2026-09-30：「E:\...\地图包\database 整个文件夹拖进去会卡死」——实测该目录是
+            //   **57 个包 / 18.9 GB**。
+            //   ★★ 2026-10-03 口径改写：旧期望「已加载 1」来自"目录＝散装层源（拖进来的那层加载）"；
+            //   现在**文件夹不贡献任何条目** ⇒ 拖目录**一个都不加载**，9 个包全进列表。
             {
                 const QString many = QDir::temp().filePath(QStringLiteral("xrkit_smoke_manypkg"));
                 QDir(many).removeRecursively();
@@ -4286,6 +4826,11 @@ SmokeResult run_smoke() {
                 QApplication::processEvents();
                 many_page.add_paths({many});
                 QApplication::processEvents();
+                // ★★ 2026-10-03 口径**改写**：这条旧锁原本钉的是"**包多也不加载**"（9 个包 ⇒ 0 加载），
+                //   依据是 2026-10-02 的"扫出来的只入列表"＋担心一次解 18.9 GB。
+                //   用户已改口径并给了实测：**「只要拖入包或者文件夹就加载上去」**、
+                //   **「实测 `地图包\database` 加载时长零点几秒，完全不影响」**
+                //   ⇒ 现在断的是**反面**：9 个包**全部加载**（且不许再出现任何数量阈值/分档）。
                 check(many_page.loaded_source_count() == 9 && many_page.source_count() == 9,
                       QStringLiteral("包多也**全部加载**（无阈值、无分档）：目录里的 9 个包"
                                      "（已加载 %1 期望 9、已知源 %2 期望 9）")
@@ -4295,6 +4840,11 @@ SmokeResult run_smoke() {
                 QDir(many).removeRecursively();
             }
 
+            // ★★ 2026-10-02 **阈值已删** + 2026-10-03 口径**改写**（用户：「**只要拖入包或者文件夹
+            //   就加载上去**」，并实测"零点几秒，完全不影响"）：
+            //   旧 `kAutoLoadMax = 8`：≤8 个包就全自动加载（1 散装层 + 3 包 = 4）；
+            //   上一版：只加载"拖进来的那一层"（散装层）= 1；
+            //   **现在：目录里的 3 个包全部加载 = 3**（"目录不成源"这半仍然成立 ⇒ 源数＝包数）。
             {
                 const QString few = QDir::temp().filePath(QStringLiteral("xrkit_smoke_fewpkg"));
                 QDir(few).removeRecursively();
@@ -4327,6 +4877,8 @@ SmokeResult run_smoke() {
                 QDir(few).removeRecursively();
             }
 
+            // ★★ 2026-10-31（用户：「勾选的谜之判定范围，层级关系和部分选中出问题」）：
+            //   FacadeTree 三态两条硬锁 —— ①不可勾子项不许把父压成 ■；②父✓时懒建子必须继承 ✓。
             {
                 FacadeTree tree;
                 plug::UiFacade::TreeNodeSpec parent;
@@ -4376,6 +4928,10 @@ SmokeResult run_smoke() {
                           .arg(g_item != nullptr ? static_cast<int>(g_item->checkState(0)) : -9));
             }
 
+            // ★★ 2026-10-31（注入审计 P-766 + 用户「层级关系/部分选中」）：**组节点三态行为锁**。
+            //   夹具：目录下两个包（p1: a/b，p2: c）⇒ 顶是分组节点。
+            //   ① 「包内全选」后**顶层组**必须 ✓（修前它从不被 paint ⇒ 恒 0，这条就是那类"层级关系"）；
+            //   ② 把 p2 源节点设回未勾（组内 1/2）⇒ 组必须 ■（修前 tally 把 ■ 当 ✓ 的同类）。
             {
                 const QString gdir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_group_check"));
                 QDir(gdir).removeRecursively();
@@ -4421,6 +4977,9 @@ SmokeResult run_smoke() {
                 QDir(gdir).removeRecursively();
             }
 
+            // ★★ 2026-10-03 新增锁（用户：「**包的内容没有全部勾选的时候，包的勾选框也应当处于
+            //   部分勾选的状态。**」）—— 判据：包内全勾 ⇒ 包节点 ✓；**勾掉其中一个条目 ⇒ 包节点 ■**。
+            //   （把 `on_entry_item_changed` 里那句 `refresh_package_checks()` 去掉立刻红：卡在 ✓。）
             {
                 FsPage part_page;
                 part_page.add_source(QStringLiteral("part_a.db0"),
@@ -4435,6 +4994,9 @@ SmokeResult run_smoke() {
                                                                      QStringLiteral("part_a"));
                 const Qt::CheckState before =
                     pkg_node != nullptr ? pkg_node->checkState(0) : Qt::Unchecked;
+                // ★ 2026-10-05（#2）：条目在包名壳下 ⇒ 路径是 `part_a/x.txt`，而且右栏是**懒建**的
+                //   （"包内全选"不会顺手把子项建出来）⇒ 先展开壳再找，否则拿到 nullptr、
+                //   勾不动任何东西（实测"勾掉一个条目后仍 ✓" —— 那是**假红**）。
                 QApplication::processEvents();
                 QTreeWidgetItem* one_entry = part_page.find_entry_item(QStringLiteral("x.txt"));
                 if (one_entry != nullptr) one_entry->setCheckState(0, Qt::Unchecked);
@@ -4447,6 +5009,11 @@ SmokeResult run_smoke() {
                 part_page.hide();
             }
 
+            // ★★ 2026-10-03 新增锁（用户：「**右边永远不显示包体，除非包体本身在左边的包内，
+            //   而不是文件夹内。**」＋「右边的包树和左边是一模一样的…很明显不应该这样」）——
+            //   夹具：目录下有**两个子目录**各放一个包 ⇒ 左树**根应当是分组节点**（不是源节点）：
+            //   `src<0`、无大小、目录里的包各归各位；**0 加载**（文件夹不贡献任何条目）。
+            //   （旧的"目录＝散装层源"实现下，根会是一个**源**节点 ⇒ 这条红。）
             {
                 const QString root2 = QDir::temp().filePath(QStringLiteral("xrkit_smoke_pkgroot"));
                 QDir(root2).removeRecursively();
@@ -4476,6 +5043,9 @@ SmokeResult run_smoke() {
                 const bool root_is_group =
                     root_node != nullptr && root_node->data(0, Qt::UserRole).toInt() < 0 &&
                     root_node->text(1).isEmpty();
+                // ★★ 2026-10-03 口径改写：旧期望"已加载 0"来自 2026-10-02 的"扫出来的只入列表"；
+                //   现在用户定了「拖入包或者文件夹就加载上去」⇒ 两个包都加载 ⇒ **已加载 2**。
+                //   （"顶层恰好 1 个分组节点、根不是源"这一半照旧 ✓）
                 check(root_page.source_count() == 2 && root_page.loaded_source_count() == 2 &&
                           list != nullptr && list->topLevelItemCount() == 1 && root_is_group &&
                           root_node->childCount() == 2,
@@ -4490,6 +5060,9 @@ SmokeResult run_smoke() {
                 QDir(root2).removeRecursively();
             }
 
+            // ★★ 2026-10-02 包列表**树化**（用户：「左边的包列表的结构应该也是一个文件树」）——
+            //   一条夹具同时判三件事：**分组节点存在**、**分组节点不可勾选/无 ✕/无大小**、
+            //   **子目录里的包挂在分组节点下面**。夹具：`tmp/a.db0` + `tmp/sub/b.db0`。
             {
                 const QString root = QDir::temp().filePath(QStringLiteral("xrkit_smoke_pkgtree"));
                 QDir(root).removeRecursively();
@@ -4541,6 +5114,11 @@ SmokeResult run_smoke() {
                           .arg(pkg_a_item != nullptr ? 1 : 0)
                           .arg(sub_item != nullptr ? 1 : 0)
                           .arg(pkg_b_item != nullptr ? 1 : 0));
+                // ★★ 2026-10-02（用户「包树直接引用树的统一函数就行啊」之后）：**默认收起**的树
+                //   还必须**点得开** —— 发一条 `itemClicked`（等价于用户点条目身体）⇒ 该节点应被展开。
+                //   离屏时 `click_on_indicator` 判为"不在那一小块上"⇒ 走"点身体"这条路（见它的注释）。
+                //   ★ 这条同时守住那个坑：包列表在平表时代留过 `setRootIsDecorated(false)`，
+                //     树化 + 默认收起之后顶层节点的孩子就**再也点不出来**了（那条断言在上面第 6 条里）。
                 {
                     const bool was_expanded = root_item != nullptr && root_item->isExpanded();
                     if (root_item != nullptr) {
@@ -4553,6 +5131,9 @@ SmokeResult run_smoke() {
                               .arg(was_expanded ? 1 : 0)
                               .arg(root_item != nullptr && root_item->isExpanded() ? 1 : 0));
                 }
+                // ★★ 2026-10-02 口径**有意改写**（用户：「包树和文件树逻辑的唯一差别，就是包树多一个
+                //   是否加载。**其他行为应当完全一样**。」）⇒ 分组节点**改成可勾选**（带三态，
+                //   勾它＝连带勾/去勾它下面的所有源），不再要求"不可勾选"。仍然无大小、无 ✕（下标 <0）。
                 check(sub_item != nullptr && sub_item->flags().testFlag(Qt::ItemIsUserCheckable) &&
                           sub_item->text(1).isEmpty() &&
                           sub_item->data(0, Qt::UserRole).toInt() < 0,
@@ -4561,6 +5142,11 @@ SmokeResult run_smoke() {
                           .arg(sub_item != nullptr && sub_item->flags().testFlag(Qt::ItemIsUserCheckable) ? 1 : 0)
                           .arg(sub_item != nullptr ? sub_item->text(1) : QString())
                           .arg(sub_item != nullptr ? sub_item->data(0, Qt::UserRole).toInt() : -999));
+                // ★★ 2026-10-03 口径**改写**：旧判据「连带勾 + **不代加载**」（2026-10-02 为防
+                //   "一次点击解 57 个包"而定）**已作废** —— 用户：「勾文件夹要不要顺带加载
+                //   **肯定要加载**。」⇒ 这里保留"连带勾"这条（本夹具里的包在**拖入时就已经加载**，
+                //   所以已加载数不变是正常的）；"顺带加载"由下面那条独立锁（⑥，用 `scan_dir()`
+                //   造出真正的"未加载源"）判。
                 {
                     const int before_loaded = tree_list_page.loaded_source_count();
                     if (sub_item != nullptr) {
@@ -4579,6 +5165,10 @@ SmokeResult run_smoke() {
                               .arg(before_loaded)
                               .arg(tree_list_page.loaded_source_count()));
                 }
+                // ★★ 2026-10-03 **新增锁**（用户：「勾文件夹要不要顺带加载**肯定要加载**。」）：
+                //   夹具必须用 `scan_dir()` —— 它是"拖入即加载"之后**唯一还能造出"未加载源"的入口**
+                //   （`add_paths` 现在一律当场加载）。勾那个分组节点 ⇒ **两个包都变成已加载**、
+                //   右栏随即出现它们的条目。**把 `toggle_group_at` 里的加载那步去掉立刻红**（停在 0）。
                 {
                     const QString gdir =
                         QDir::temp().filePath(QStringLiteral("xrkit_smoke_groupcheck"));
@@ -4606,7 +5196,7 @@ SmokeResult run_smoke() {
                     gc_page.resize(760, page_min_h());
                     gc_page.show();
                     QApplication::processEvents();
-                    gc_page.scan_dir(gdir);
+                    gc_page.scan_dir(gdir);   // ★ 只登记、不加载（造出"未加载源"）
                     QApplication::processEvents();
                     QTreeWidget* gcl = gc_page.package_list();
                     QTreeWidgetItem* ggroup = gcl != nullptr ? gcl->topLevelItem(0) : nullptr;
@@ -4636,6 +5226,11 @@ SmokeResult run_smoke() {
                 QDir(root).removeRecursively();
             }
 
+            // ★★ 2026-10-02 用户报「包树崩了」。真因：**在 `itemChanged` 槽里重建了包树**
+        //   （`load_selected()` → `rebuild_package_list()` → `clear()` 把**正在处理的那个 item 删掉**，
+        //   槽返回后 Qt 继续用它 ⇒ use-after-free ⇒ 崩）。同族的第二处＝✕ 委托在 `editorEvent` 里直接重建。
+        //   判据（可判红）：勾一个**未加载**的包之后，**同一个 `QTreeWidgetItem` 对象还在**（说明没重建）。
+        //   把 `load_one_source` 换回 `load_selected() + rebuild_package_list()` ⇒ 指针变了 ⇒ 红。
         {
             const QString cdir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_crash"));
             QDir(cdir).removeRecursively();
@@ -4677,6 +5272,8 @@ SmokeResult run_smoke() {
             QDir(cdir).removeRecursively();
         }
 
+        // ★ 用户 2026-09-30：三层结构里勾最内层文件 ⇒ **最外层祖先也要显示"部分勾选"**
+            //   （修前只算直接父目录 ⇒ 最外层恒未选中 ⇒ 这条红）。
             {
                 FsPage tri_page;
                 tri_page.resize(760, page_min_h());
@@ -4687,6 +5284,8 @@ SmokeResult run_smoke() {
                                      {"meshes/actors/actor_models/green_stalker_15.ogf", false},
                                      {"configs/ai_tweaks/ai_tweaks.ltx", false}});
                 QApplication::processEvents();
+                // ★ 2026-10-05（#2）：右栏＝**解包产物预览** ⇒ 条目全挂在包名壳 `s/` 下，
+                //   展开也要从壳那一层起（懒建**逐级**：每展开一层才建下一层的子项）。
                 tri_page.expand_entry(QStringLiteral("meshes"));
                 tri_page.expand_entry(QStringLiteral("meshes/actors"));
                 tri_page.expand_entry(QStringLiteral("meshes/actors/actor_models"));
@@ -4709,6 +5308,12 @@ SmokeResult run_smoke() {
                           .arg(static_cast<int>(top_state)));
                 tri_page.hide();
             }
+            // ★ 用户 2026-09-30 与 2026-10-01 **两次**指出「'包内条目'那一行字顶部被切」
+            //   ⇒ 这次把机制量清楚了（`--shot` 的 HDR 行）：表头高度由 QHeaderView 按**它自己的
+            //   字体**算，而 QSS 的 `padding` 又被用作内容区的内缩 ⇒ 8 px 上下内边距会把
+            //   15 px 的字压在 9 px 的内容区里、顶部直接切掉（实测表头 25 px）。
+            //   判据：**表头高 ≥ 表头自己的字高 + 2×QSS 上下内边距(现为 pad4)** —— 两边任一处
+            //   回退（字号不跟内容走 / 内边距又调回 8）这条就会红。
             {
                 FsPage head_page;
                 head_page.resize(760, page_min_h());
@@ -4723,6 +5328,17 @@ SmokeResult run_smoke() {
                           .arg(font_h)
                           .arg(xrkit::core::px(4))
                           .arg(need));
+                // ★ 加一条**有牙**的锁：表头高度不随 QSS 内边距变（padding 只影响内容区），
+                //   所以光比高度抓不住"有人把内边距调回 8px" —— 直接钉住样式表里那一节的
+                //   上下内边距必须是 px(4)（8px 那版实测把 15px 的字压在 9px 内容区里、顶部被切）。
+                //
+                //   ★★ 2026-10-06（审计处理批·0-3 之 B1-4）：修前这里是
+                //   `qss.mid(qss.lastIndexOf("QHeaderView::section {"))` —— 取的是**从那条规则
+                //   一直到样式表末尾**的整段，再 `contains("padding: 4px ")`。样式表里
+                //   `QHeaderView::section {` 有**两条**（基础表 + 尺寸档位段），把**生效的那条**
+                //   （带 `font_content` 高度/内边距、真正防裁字的那条）整条删掉后，
+                //   `lastIndexOf` 落到另一条上，而那句 `padding: 4px ` 在后面的规则里照样能命中 ⇒
+                //   锁保持绿。现在只取**那一条规则的规则体**（括号配平），删掉就红。
                 {
                     const QString qss = xrkit::shell::stylesheet_for(xrkit::core::ThemeMode::Dark);
                     const QString rule =
@@ -4736,6 +5352,9 @@ SmokeResult run_smoke() {
                 }
                 head_page.hide();
             }
+            // ★ 用户 2026-09-30：「日志记录的是什么东西，为什么没有在 app 当中的操作（例如，加载包）？」
+            //   判据：在**真 Hub** 里让 fs 页加载一个包 ⇒ 日志栏必须出现「已加载」行。
+            //   （页面单独构造时 `window()` 不是 Hub，这条路测不到 ⇒ 必须在 Hub 里测。）
             {
                 Hub log_hub(nullptr, QString());
                 const QString tmp = QDir::temp().filePath(QStringLiteral("xrkit_smoke_log"));
@@ -4758,6 +5377,15 @@ SmokeResult run_smoke() {
                 for (int i = 0; i < log_hub.page_count(); ++i) {
                     const QString pid = log_hub.page_id(i);
                     if (pid == QStringLiteral("fs")) fs = dynamic_cast<FsPage*>(log_hub.page_at(i));
+                    // ★★ P16-2c：fs 槽位也可能由**插件页**顶替（`replaces="fs"` ⇒ id `fs_py`）。
+                    //   插件版的"加载"入口在 Python 里，C++ 侧**没有**可调用的加载函数 ⇒
+                    //   这一支不能照抄 `add_paths()`；改成量那条**前置机制**：
+                    //   宿主交付的**日志口**（`PageServices::log`）真的通到日志栏。
+                    //   ★ 探针文字**故意不含**「已加载」——否则这条判据会变成自证（自己写自己认）。
+                    //   ★ 没有放宽：内置版那一支的文字断言一字未动；插件版不是"跳过"，
+                    //     而是量另一条**可判红**的事实（日志口没交付/写不进 ⇒ 红）。
+                    //     插件版"加载/改写产物"的**语义**由 `fs-plugin` / `toolchain-plugin`
+                    //     两步用 headless 逐字节锁着，不在这里重复。
                     if (pid == QStringLiteral("fs_py")) fs_slot_page = log_hub.page_at(i);
                 }
                 const QString probe = QStringLiteral("自检：插件页日志口探针");
@@ -4793,6 +5421,9 @@ SmokeResult run_smoke() {
                           .arg(text.size()));
                 QDir(tmp).removeRecursively();
             }
+            // ★ 用户 2026-09-30 ⑦：「现在还是慢得不行。最起码，要追上X-Ray Engine这个优化奇烂的老东西吧。」
+            //   先量数字再改：引擎侧实测「15,374 条目 / 106 ms」（SquashFS 真镜像），这里量 **UI 侧**
+            //   （`add_paths` ＝过闸门 + 解条目表 + 合进 MergeTree + 建界面树）用同一量级的夹具。
             {
                 const QString big = QDir::temp().filePath(QStringLiteral("xrkit_smoke_big.db0"));
                 {
@@ -4847,6 +5478,8 @@ SmokeResult run_smoke() {
             }
             check(tree_page.find_entry_item(QStringLiteral("d")) != nullptr,
                   QStringLiteral("树① 能按路径找到条目项"));
+            // ★ 用户 2026-09-29 第 5 条：文件夹**单击**就展开；文件**单击条目本身**就切换勾选
+            //   （勾选框只是视觉效果）。判据落在行为上：发一次 itemClicked 看状态有没有变。
             {
                 QTreeWidgetItem* f = tree_page.find_entry_item(QStringLiteral("top.txt"));
                 check(f != nullptr && tree_page.checked_file_count() == 0,
@@ -4891,6 +5524,7 @@ SmokeResult run_smoke() {
                       tree_page.entry_built_file_count() == 3,
                   QStringLiteral("树① 展开后子项出现且**幂等**（已建文件项 %1，期望 3）")
                       .arg(tree_page.entry_built_file_count()));
+            // 单个文件勾选（1.x 的 CanvasTree 能一行一行勾）⇒ 模型计数跟着走
             QTreeWidgetItem* one = tree_page.find_entry_item(QStringLiteral("d/one.txt"));
             check(one != nullptr && tree_page.checked_file_count() == 0,
                   QStringLiteral("树① 初始没有勾选"));
@@ -4930,6 +5564,9 @@ SmokeResult run_smoke() {
         // 6.3：两个"全选"
         page.select_all_button()->click();
         check(page.selection().size() == 2, QStringLiteral("6.3 「全选」改了包列表选中态"));
+        // ★★ 2026-10-01 **口径再次改写（回退）**——用户原话：「全选就直接勾选了？不能这样。」
+        //   「全选包，功能是选中而非勾选。」⇒ 「全选」（原「全选包」）**只改选中态**，
+        //   勾选态一个都不碰（上一轮我把它改成"选中+勾选"，被用户当场否掉）。
         check(page.checked_file_count() == 0,
               QStringLiteral("6.3 「全选」**不碰**包内勾选态（实测勾了 %1 个）")
                   .arg(page.checked_file_count()));
@@ -4993,6 +5630,14 @@ SmokeResult run_smoke() {
         page.hide();
     }
 
+    // ⑨/⑬ 编码转换页（M2-6c2）：判定步骤来自引擎（9.7）、暂停归 App（13.6）、
+    // 空闲文案非空（13.5）、进度只发一个 0~100 值（13.7）。
+    //
+    // ★★ P17-87（待办总表 §四·9，用户 2026-10-10 拍板「全部上模态对话框」）：
+    //   引擎现在**每一次 auto 判定都要问**。自检＝宿主，但**自检不能弹窗**（离屏无人值守会卡死）
+    //   ⇒ 从这一行起装一个**记录用的替身确认器**，管到函数结束（RAII）。
+    //   ★ 它必须在**任何** `ConvertPage` 构造**之前**装上：页面构造时会问
+    //     `has_encoding_confirm()`（有替身就不抢着装真模态）—— 这条口径见 `install_encoding_confirm_modal`。
     namespace etxt = xrkit::engine::text;
     struct ConfirmScope {
         int asked = 0;
@@ -5016,6 +5661,8 @@ SmokeResult run_smoke() {
         ~ConfirmScope() { etxt::set_encoding_confirm(nullptr); }
         etxt::EncodingConfirmOutcome result;
     };
+    // ★ 替身管到函数结束：后面的（D2 批 / 其它块）**都在同一个替身下跑** ——
+    //   这样"某个页面块忘了装替身"就再也不会变成"自检卡在真模态上"（本批踩了三次）。
     ConfirmScope smoke_confirm(etxt::EncodingConfirmOutcome::Confirmed);
     {
         ConfirmScope confirm(etxt::EncodingConfirmOutcome::Confirmed);
@@ -5052,14 +5699,19 @@ SmokeResult run_smoke() {
               QStringLiteral("⑨9.7 步骤标签与判定步号一致（%1）")
                   .arg(QString::fromStdString(outcome.step_label)));
 
+        // ★★ P17-87（§四·9）四条判据（**都要有牙**）：
+        //   ① `auto` ⇒ **问过**（`asked` 增），且**问句里带着诊断**（判定/理由/标记/置信度四件）；
+        //   ② 用户**取消** ⇒ **不转**（`!ok && !wrote`）且**一个字节都没写**（`data` 空）；
+        //   ③ **手动指定源编码 ⇒ 不许问**（用户已经决定过，再问就把"选择"变成噪音）；
+        //   ④ 没有确认器时（CLI/headless）⇒ `needs_confirm`（既非成功也非报错，调用方必须报出＋非零退出）。
         check(confirm.asked >= 1,
-              QStringLiteral("auto 判定必须**问**（实测问过 %1 次）").arg(confirm.asked));
+              QStringLiteral("P17-87 auto 判定必须**问**（实测问过 %1 次）").arg(confirm.asked));
         check(confirm.last_question.find("判定：") != std::string::npos &&
                   confirm.last_question.find("理由：") != std::string::npos &&
                   confirm.last_question.find("标记：") != std::string::npos &&
                   confirm.last_question.find("置信度：") != std::string::npos &&
                   confirm.last_question.find(file_name) != std::string::npos,
-              QStringLiteral("问句必须带**四件诊断 + 文件名**（实得：%1）")
+              QStringLiteral("P17-87 问句必须带**四件诊断 + 文件名**（实得：%1）")
                   .arg(QString::fromStdString(confirm.last_question)
                            .replace(QLatin1Char('\n'), QLatin1Char('|'))));
         {
@@ -5073,7 +5725,7 @@ SmokeResult run_smoke() {
                 QString::fromStdString(file_name));
             check(!cancelled.ok && !cancelled.wrote && cancelled.data.empty() &&
                       !QFile::exists(cancelled_target),
-                  QStringLiteral("用户取消 ⇒ 这一份**不转**（ok=%1 wrote=%2 data=%3 落盘=%4）")
+                  QStringLiteral("P17-87 用户取消 ⇒ 这一份**不转**（ok=%1 wrote=%2 data=%3 落盘=%4）")
                       .arg(cancelled.ok ? 1 : 0)
                       .arg(cancelled.wrote ? 1 : 0)
                       .arg(cancelled.data.size())
@@ -5087,7 +5739,7 @@ SmokeResult run_smoke() {
             const etxt::ConvertOutcome manual = page.convert_one(
                 source_path, manual_out, QStringLiteral("windows-1251"), QStringLiteral("utf-8"));
             check(explicit_scope.asked == 0 && manual.ok,
-                  QStringLiteral("手动指定源编码不许问（问过 %1 次、转换 ok=%2）")
+                  QStringLiteral("P17-87 手动指定源编码不许问（问过 %1 次、转换 ok=%2）")
                       .arg(explicit_scope.asked)
                       .arg(manual.ok ? 1 : 0));
         }
@@ -5104,7 +5756,7 @@ SmokeResult run_smoke() {
                       !ask.confirm_question.empty() &&
                       ask.confirm_diagnostics.find("step=") != std::string::npos &&
                       ask.confirm_diagnostics.find("confidence=") != std::string::npos,
-                  QStringLiteral("没有窗口可弹 ⇒ needs_confirm（ok=%1 落盘=%2 问句=%3 诊断=%4）")
+                  QStringLiteral("P17-87 没有窗口可弹 ⇒ needs_confirm（ok=%1 落盘=%2 问句=%3 诊断=%4）")
                       .arg(ask.ok ? 1 : 0)
                       .arg(ask.wrote ? 1 : 0)
                       .arg(ask.confirm_question.empty() ? 0 : 1)
@@ -5136,9 +5788,19 @@ SmokeResult run_smoke() {
         page.set_paused(false);
         check(page.wait_if_paused(false), QStringLiteral("13.6 继续后循环放行"));
 
+        // ★★ 2026-10-10（P17-1，审计 03 F-02 High）：**暂停等待必须能被取消位打断**。
+        //
+        // 修前事实：`wait_if_paused` 的循环只看 `paused_`，而 `~TaskShell()` 只置取消位、
+        // **完全不碰 `paused_`**（`paused_` 只有主线程 `set_paused(false)` 能清）⇒ 用户点
+        // 「暂停」后关窗：worker 在 gate 里自旋不出来、主线程 `join()` 永久阻塞（进程关不掉）。
+        // 两条判据：
+        //   ① **干净判红形态**：暂停中、收到取消 ⇒ `wait_if_paused(true)` 必须**立刻返回 false**
+        //      （≤2s 就算过；超时**不算通过**，自检自己解开暂停，别把门禁挂死）；
+        //   ② **端到端**：暂停态收工（`stop_and_wait()` ＝ `~TaskShell()` 走的那条路：置取消 +
+        //      join）必须返回 —— 这就是"暂停态关窗"那条。
         {
             TaskShell* gate_shell = page.task();
-            check(gate_shell != nullptr, QStringLiteral("前提：编码转换页有任务壳"));
+            check(gate_shell != nullptr, QStringLiteral("P17-1 前提：编码转换页有任务壳"));
             const auto wait_flag = [](const std::atomic<bool>& flag, int ms) {
                 const auto deadline =
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
@@ -5153,22 +5815,23 @@ SmokeResult run_smoke() {
             std::atomic<bool> gate_value{true};
             page.set_paused(true);
             const bool started = gate_shell->run(
-                QStringLiteral("暂停/取消"), [&](const ProgressSink&, const MessageSink&) {
+                QStringLiteral("P17-1 暂停/取消"), [&](const ProgressSink&, const MessageSink&) {
                     entered.store(true);
                     gate_value.store(page.wait_if_paused(true));
                     done.store(true);
                 });
-            check(started, QStringLiteral("前提：暂停态任务能启动（没被 13.1 闸门拒）"));
-            check(wait_flag(entered, 2000), QStringLiteral("前提：worker 进了 gate"));
+            check(started, QStringLiteral("P17-1 前提：暂停态任务能启动（没被 13.1 闸门拒）"));
+            check(wait_flag(entered, 2000), QStringLiteral("P17-1 前提：worker 进了 gate"));
             std::this_thread::sleep_for(std::chrono::milliseconds(60));
             const bool blocked = !done.load();
-            gate_shell->request_cancel(QStringLiteral("自检：暂停态取消"));
+            gate_shell->request_cancel(QStringLiteral("P17-1 自检：暂停态取消"));
             const bool interrupted = wait_flag(done, 2000);
             check(blocked,
-                  QStringLiteral("前提：暂停时 gate 真把 worker 卡住（不是立刻就放行）"));
+                  QStringLiteral("P17-1 前提：暂停时 gate 真把 worker 卡住（不是立刻就放行）"));
             check(interrupted && !gate_value.load(),
-                  QStringLiteral("暂停态收到取消 ⇒ gate **立刻返回 false**"
-                                 "")
+                  QStringLiteral("P17-1 03 F-02：暂停态收到取消 ⇒ gate **立刻返回 false**"
+                                 "（修前永久自旋 ⇒ ~TaskShell 的 join 阻塞、进程关不掉；"
+                                 "实测 gate 返回=%1，是否退出=%2）")
                       .arg(gate_value.load() ? QStringLiteral("true") : QStringLiteral("false"))
                       .arg(interrupted ? QStringLiteral("是") : QStringLiteral("否")));
             page.set_paused(false);
@@ -5180,17 +5843,20 @@ SmokeResult run_smoke() {
             std::atomic<bool> second_done{false};
             std::atomic<bool> stop_returned{false};
             page.set_paused(true);
-            gate_shell->run(QStringLiteral("暂停态关窗"),
+            gate_shell->run(QStringLiteral("P17-1 暂停态关窗"),
                             [&](const ProgressSink&, const MessageSink&) {
                                 second_entered.store(true);
                                 (void)page.wait_if_paused(true);
                                 second_done.store(true);
                             });
             check(wait_flag(second_entered, 2000),
-                  QStringLiteral("前提：第二个 worker 进了 gate"));
+                  QStringLiteral("P17-1 前提：第二个 worker 进了 gate"));
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             QElapsedTimer stop_timer;
             stop_timer.start();
+            // ★ 看门狗：`stop_and_wait()` 放到**旁路线程**里等 —— 修前它永远不返回（worker 卡在
+            //   gate 自旋里），若在主线程直调，自检自己就挂死了。判红时下面把暂停解开收尾；
+            //   **真机没有这个逃生口**：关窗就是关窗（这正是"进程关不掉"那条）。
             std::thread stopper([&] {
                 gate_shell->stop_and_wait();
                 stop_returned.store(true);
@@ -5201,14 +5867,14 @@ SmokeResult run_smoke() {
             stopper.join();
             page.set_paused(false);
             check(stopped_in_time && second_done.load() && stop_ms < 2000,
-                  QStringLiteral("端到端：暂停态收工（置取消 + join，等价于关窗）"
+                  QStringLiteral("P17-1 03 F-02 端到端：暂停态收工（置取消 + join，等价于关窗）"
                                  "在 %1 ms 内返回（已返回=%2 / worker 退出=%3）")
                       .arg(stop_ms)
                       .arg(stopped_in_time ? QStringLiteral("是") : QStringLiteral("否"))
                       .arg(second_done.load() ? QStringLiteral("是") : QStringLiteral("否")));
             QApplication::processEvents();
             check(!gate_shell->running(),
-                  QStringLiteral("收工后任务壳回到空闲（apply_finish 已回主线程）"));
+                  QStringLiteral("P17-1 收工后任务壳回到空闲（apply_finish 已回主线程）"));
         }
 
         // 13.5：空闲文案非空；下拉的取值是内部键（不是显示名）
@@ -5305,6 +5971,9 @@ SmokeResult run_smoke() {
             const int index = page.filter_combo()->findText(QStringLiteral("仅不一致"));
             if (index >= 0) page.filter_combo()->setCurrentIndex(index);
         }
+        // ★★ 2026-10-26 用户口径：「文件仅一侧存在的，也放到筛选的『仅不一致』里面」
+        //   ⇒ 夹具里 4 行 = 1 一致 + 1 文本不同 + 2 仅一侧存在 ⇒ 现在应剩 **3 行**。
+        //   判据同时钉住"仅一侧的行**真的在**"（不是只放宽数字）。
         check(page.visible_count() == 2,
               QStringLiteral("⑩ 筛选「仅不一致」后 2 行（文本不同 1 + 仅一侧 1；实测 %1）")
                   .arg(page.visible_count()));
@@ -5320,7 +5989,7 @@ SmokeResult run_smoke() {
 
         // 10.5：导出范围 = 筛选后的行；字节层面看 BOM + CRLF
         const QString csv = root + QStringLiteral("/out.csv");
-        check(page.export_csv(csv, QStringLiteral(" 00:00:00")),
+        check(page.export_csv(csv, QStringLiteral("2026-09-24 00:00:00")),
               QStringLiteral("⑩10.5 导出成功"));
         {
             QFile file(csv);
@@ -5342,10 +6011,15 @@ SmokeResult run_smoke() {
                 check(false, QStringLiteral("⑩10.5 导出文件读不回来"));
             }
         }
+        // ★★ 2026-10-25（用户对导出报告的反馈）：「csv 完全没发挥表格的优势」
+        //   ⇒ 新增 XLSX 报告。这里只判**容器级**三件事（不需要 Excel 参与）：
+        //     ① 是 zip（`PK\x03\x04`）；② 三张表的 sheet XML 都在；③ 表名/表头是中文明文。
+        //   ★ 范围＝**全部比较结果**（不是筛选后）—— 用户裁定；判据按 `results` 全量算行数。
         {
             const QString xlsx = root + QStringLiteral("/out.xlsx");
-            check(page.export_xlsx(xlsx, QStringLiteral(" 12:00:00")),
+            check(page.export_xlsx(xlsx, QStringLiteral("2026-10-25 12:00:00")),
                   QStringLiteral("⑩10.6 导出 XLSX 成功"));
+            // ★ 便于**离线复核**：临时目录会被清理，另存一份到 build/logs（不进库）
             QFile::copy(xlsx, QStringLiteral("build/logs/_smoke_xml_export.xlsx"));
             QFile file(xlsx);
             if (file.open(QIODevice::ReadOnly)) {
@@ -5375,6 +6049,8 @@ SmokeResult run_smoke() {
         check(detail.contains(QStringLiteral("id=\"")) || detail.contains(QStringLiteral("仅")),
               QStringLiteral("⑩10.3 完整明细在需要时才给（%1）").arg(detail.left(40)));
 
+        // ★★ 2026-10-06（⑤）三个小件：清除 / 统计标签（文件夹名）/ CSV 真实时间
+        //   ① 「清除」（1.x `:391-392` + `_clear_entries` `:514-518`）：清两个目录栏
         {
             check(page.clear_button() != nullptr, QStringLiteral("⑤ 页面上有「清除」按钮"));
             page.dir_a_edit()->setText(QStringLiteral("E:/somewhere/a"));
@@ -5435,7 +6111,11 @@ SmokeResult run_smoke() {
         QDir(root).removeRecursively();
     }
 
+    // ⑫12.1/12.5：**插件注册的比较模式要出现在 XML 页的同一个下拉里**
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
 
+    // ★ fake_ffmpeg 的 `-i && !-f` 是隐式契约：转码 argv 必须带 `-f ogg`，
+    //   否则夹具会把"转码"当"信息探测"、悄悄返回 1。这里把契约显式断言。
     {
         namespace vidf = xrkit::engine::video;
         vidf::TranscodeRequest freq;
@@ -5455,6 +6135,7 @@ SmokeResult run_smoke() {
               QStringLiteral("视频：转码 argv 必须含 `-f ogg`（fake 的 -i/-f 判据靠它）"));
     }
 
+    // 视频转码接线（用户 2026-09-26：完整移植）—— argv 由引擎算，页面只起进程/报错
     {
         namespace vid = xrkit::engine::video;
         VideoPage page;
@@ -5475,14 +6156,22 @@ SmokeResult run_smoke() {
                   page.last_error().contains(QStringLiteral("libvorbis")),
               QStringLiteral("视频：启动失败后态/理由要可见且**点名 libvorbis**（实得 '%1'）")
                   .arg(page.last_error()));
+        // 取消令牌：只有 reset 能清零；新一轮 start 会先 reset（1.x 语义）
         page.cancel_transcode();
         check(page.cancel_token().cancelled(), QStringLiteral("视频：cancel_transcode 应置位令牌"));
         QString error2;
         page.start_transcode(request, &error2);
         check(!page.cancel_token().cancelled(),
-              QStringLiteral("视频：新一轮 start 必须先 reset 取消令牌"));
+              QStringLiteral("视频：新一轮 start 必须先 reset 取消令牌（1.x：convert 自己不清零）"));
     }
 
+    // ★★ 插件改装 P2b（用户 2026-10-07 拍板：Python 模块接口 + C ABI 退役）：
+    //   **Python 插件在 GUI 这条路**上到底通不通 —— 一次量完四件事：
+    //     ① Hub 起插件目录时真的起解释器、真的 `import` + `register(api)`；
+    //     ② 它注册的命令**出现在 fs 页工具栏**（注册点 ↔ 消费点一一对应，规格 §四.2）；
+    //     ③ **点那颗按钮真的回到 Python**（handler 在插件目录里写一个标记文件）；
+    //     ④ 好插件不产生任何"插件问题"。
+    //   夹具由自检**现写**进临时目录（不依赖仓库路径）：内容里那条 `open(...)` 就是判据本体。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_pyplugins"));
         QDir(dir).removeRecursively();
@@ -5561,6 +6250,14 @@ SmokeResult run_smoke() {
         QDir(menu_dir).removeRecursively();
     }
 
+    // ★★ 插件改装 P3（控件门面 L1/L2）：**Python 插件用 `api.ui.*` 造出的页，在真 Hub 里成立吗** ——
+    //   一次量五件事：
+    //     ① 页注册进了页表（`register_tool`）；
+    //     ② L1 造出的控件真的在页里（标签/输入框/下拉/勾选框/只读视图都按"宿主排版"落了位）；
+    //     ③ 点按钮**回到 Python**：`get_text(entry)` 读回的是真控件的文本；
+    //     ④ `set_text` 改得动控件（改完读标签文本）；
+    //     ⑤ `ui.log()` 进得了宿主日志栏（LogView）。
+    //   夹具由自检**现写**进临时目录（不依赖仓库路径）；标记落在插件目录里（临时目录 ⇒ 不污染仓库）。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_uifacade"));
         QDir(dir).removeRecursively();
@@ -5575,12 +6272,12 @@ SmokeResult run_smoke() {
             "            fh.write(text + '\\n')\n"
             "    def build():\n"
             "        ui = api.ui\n"
-            "        #  （接口契约批 · 参数名）：`entry` 的**关键字参数名照契约表**\n"
+            "        # ★★ P17-90（接口契约批 · 参数名）：`entry` 的**关键字参数名照契约表**\n"
             "        #   （`kUiMethods[]` 写的是 `parent, textvariable, width, show`）。\n"
-            "        #   ）。\n"
+            "        #   修前绑定叫 `initial`/`password` ⇒ 契约写法直接 TypeError（假缺口真存在）。\n"
             "        kw_entry = ui.entry(None, textvariable='契约写法初值', width=20, show=False)\n"
             "        mark('entry_kwargs:' + ui.get_text(kw_entry))\n"
-            "        #  （收账）：`drop_box` 的 `width` 照契约传下去\n"
+            "        # ★★ P17-91（收账）：`drop_box` 的 `width` 照契约传下去（修前门面硬写 0 ⇒ 静默丢）\n"
             "        ui.drop_box(None, None, '契约宽度框', 137)\n"
             "        label = ui.label(None, '门面标签')\n"
             "        entry = ui.entry(None, '初值', 24)\n"
@@ -5638,6 +6335,8 @@ SmokeResult run_smoke() {
             for (QComboBox* item : page_widget->findChildren<QComboBox*>()) {
                 if (item->count() == 2) has_combo = true;
             }
+            // 2026-10-24：原来用 `for (QCheckBox* item : ...) has_check = true;` —— 循环变量
+            //   只为"有没有一个"而存在（编译器 C4189）。改成 isEmpty() 判定，语义不变。
             if (!page_widget->findChildren<QCheckBox*>().isEmpty()) has_check = true;
             if (!page_widget->findChildren<QPlainTextEdit*>().isEmpty()) has_view = true;
         }
@@ -5648,6 +6347,10 @@ SmokeResult run_smoke() {
               QStringLiteral("P3 门面控件不齐（按钮=%1 输入=%2 下拉=%3 勾选=%4 只读视图=%5）")
                   .arg(has_button).arg(has_entry).arg(has_combo).arg(has_check).arg(has_view));
 
+        // ★★ P17-90（契约参数名）：**按契约写法的关键字调用**必须真的成立、且值真的进了控件 ——
+        //   修前 `api.ui.entry(..., textvariable=…)` 直接 `TypeError`（契约说"第三方照这两样写"）。
+        //   有牙：把绑定那两行 `py::arg("textvariable")`/`py::arg("show")` 改回旧名 ⇒ 这里立刻红
+        //   （而且 Python 侧会抛异常，标记里读到的是 `TypeError` 原文）。
         {
             bool kw_ok = false;
             bool kw_typed = true;
@@ -5667,18 +6370,24 @@ SmokeResult run_smoke() {
                     // 让失败信息里带上 Python 抛的原文（零静默：别只说"不成立"）
                     const int at = all.indexOf(QStringLiteral("entry_kwargs:"));
                     check(false,
-                          QStringLiteral("按契约写的 `ui.entry(..., textvariable=…, show=…)` "
+                          QStringLiteral("P17-90 按契约写的 `ui.entry(..., textvariable=…, show=…)` "
                                          "没成功（标记原文：%1）")
                               .arg(at >= 0 ? all.mid(at, 160).trimmed()
                                            : QStringLiteral("标记里没有 entry_kwargs 那行")));
                 }
             }
             check(kw_ok && kw_typed,
-                  QStringLiteral("契约写法的 entry 关键字参数没生效（控件在=%1 标记对=%2）")
+                  QStringLiteral("P17-90 契约写法的 entry 关键字参数没生效（控件在=%1 标记对=%2）")
                       .arg(kw_ok ? 1 : 0)
                       .arg(kw_typed ? 1 : 0));
         }
 
+        // ★★ P17-91（接口契约批 · 收账）：**`drop_box` 的 `width` 真的走到控件上了吗** ——
+        //   契约写 `drop_box(parent, on_file, placeholder, width)`；C ABI 第 8 条**有** width 槽位、
+        //   `plugin_ui.cpp` 里 `width > 0 ⇒ setMaximumWidth(px(width))` 早就实现好了，
+        //   唯独门面**硬写 0** ⇒ 第三方按契约传的宽度**静默丢掉**。本批把这条接线接通。
+        //   判据（要有牙）：按契约传 `width=137` ⇒ 造出来的那个只读框 `maximumWidth()` 必须 == `core::px(137)`。
+        //   ★ 红证：把门面那第三个实参改回 `0` ⇒ 立刻红（能报出实得值）。
         {
             QLineEdit* contract_box = nullptr;
             for (QLineEdit* item : page_widget != nullptr
@@ -5688,10 +6397,10 @@ SmokeResult run_smoke() {
             }
             const int want_width = xrkit::core::px(137);
             check(contract_box != nullptr,
-                  QStringLiteral("契约写法的 `ui.drop_box(..., 137)` 没造出控件"
+                  QStringLiteral("P17-91 契约写法的 `ui.drop_box(..., 137)` 没造出控件"
                                  "（找的是占位文本「契约宽度框」）"));
             check(contract_box != nullptr && contract_box->maximumWidth() == want_width,
-                  QStringLiteral("`drop_box` 的 width 没走到控件（期望 maximumWidth=%1，实得 %2）")
+                  QStringLiteral("P17-91 `drop_box` 的 width 没走到控件（期望 maximumWidth=%1，实得 %2）")
                       .arg(want_width)
                       .arg(contract_box != nullptr ? contract_box->maximumWidth() : -1));
         }
@@ -5711,6 +6420,7 @@ SmokeResult run_smoke() {
         check(marker_text.contains(QStringLiteral("click:初值")),
               QStringLiteral("P3 按钮没回到 Python 或 get_text 读不到输入框（标记=%1）")
                   .arg(marker_text.isEmpty() ? QStringLiteral("(空)") : marker_text.simplified()));
+        // ★★ P12c-2：任务壳的**回主线程**通道（worker 发的消息必须在 UI 线程上回调，且能碰控件）
         for (int pump = 0; pump < 40; ++pump) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             QFile probe_file(marker);
@@ -5729,11 +6439,13 @@ SmokeResult run_smoke() {
             }
         }
         check(marker_after.contains(QStringLiteral("task_msg_thread:1")),
-              QStringLiteral("任务壳消息回调不在 UI 线程上（标记=%1）")
+              QStringLiteral("P12c-2 任务壳消息回调不在 UI 线程上（标记=%1）")
                   .arg(marker_after.simplified()));
         check(marker_after.contains(QStringLiteral("task_msg_text:")),
-              QStringLiteral("任务壳消息没回到插件回调（标记=%1）")
+              QStringLiteral("P12c-2 任务壳消息没回到插件回调（标记=%1）")
                   .arg(marker_after.simplified()));
+        // ★ 2026-10-21：把"判据开始读标记"的时刻也写进 l2_trace.txt（与夹具的 build 事件同一格式），
+        //   这样能判"是 builder 没跑完，还是判据读太早"。
         {
             QFile trace(QDir(dir).filePath(QStringLiteral("l2_trace.txt")));
             if (trace.open(QIODevice::Append | QIODevice::Text)) {
@@ -5749,15 +6461,18 @@ SmokeResult run_smoke() {
             }
         }
         QStringList labels_cb;
-        QWidget* labels_root = page_widget;
+        QWidget* labels_root = page_widget;   // ★ 诊断：收集范围的实际根
         if (page_widget != nullptr) {
             for (QLabel* item : page_widget->findChildren<QLabel*>()) labels_cb << item->text();
         }
+        // ★ 2026-10-22（用户口径）：先报**页 id 与是否占位页** —— `anything=0` 的占位页
+        //   按 P5 的 root_set 分支查；`anything=1` 才轮到标签/主题。
         {
             QString placeholder = QStringLiteral("?");
             int child = -1;
             if (page_widget != nullptr) {
                 child = page_widget->findChildren<QWidget*>().size();
+                // ★ 2026-10-23：**递归**找占位文案（上一版只看直接子件 ⇒ 误报 placeholder=0）。
                 placeholder = QStringLiteral("0");
                 bool any_text = false;
                 for (QLabel* l : page_widget->findChildren<QLabel*>()) {
@@ -5771,7 +6486,7 @@ SmokeResult run_smoke() {
                 if (!any_text) placeholder = QStringLiteral("no-text");
             }
             result.notes.append(
-                QStringLiteral("诊断：page=%1 child=%2 placeholder=%3 "
+                QStringLiteral("P12c-2 诊断：page=%1 child=%2 placeholder=%3 "
                                "page_widget=%4 labels_root=%5 labels_count=%6 stack_widget=%7 same_stack=%8")
                     .arg(page_widget != nullptr ? page_widget->objectName()
                                                 : QStringLiteral("<null>"))
@@ -5790,14 +6505,14 @@ SmokeResult run_smoke() {
                              : 0));
         }
         check(labels_cb.contains(QStringLiteral("回调改的:来自工作线程")),
-              QStringLiteral("回调里没改到控件（标签实得：%1 / plugin_errors=%2）")
+              QStringLiteral("P12c-2 回调里没改到控件（标签实得：%1 / plugin_errors=%2）")
                   .arg(labels_cb.join(QStringLiteral(" / ")))
                   .arg(hub.plugin_errors().size()));
         check(marker_text.contains(QStringLiteral("progress_set:42")),
-              QStringLiteral("进度条设 42 没读回 42（标记=%1）")
+              QStringLiteral("P12c 进度条设 42 没读回 42（标记=%1）")
                   .arg(marker_text.isEmpty() ? QStringLiteral("(空)") : marker_text.simplified()));
         check(marker_text.contains(QStringLiteral("progress_clamped:100")),
-              QStringLiteral("进度条设 150 没被夹到 100（标记=%1）")
+              QStringLiteral("P12c 进度条设 150 没被夹到 100（标记=%1）")
                   .arg(marker_text.isEmpty() ? QStringLiteral("(空)") : marker_text.simplified()));
         QStringList labels_after;
         if (page_widget != nullptr) {
@@ -5815,6 +6530,15 @@ SmokeResult run_smoke() {
         QDir(dir).removeRecursively();
     }
 
+    // ★★ 插件改装 P4（**重型 L2 第一批**）：虚拟列表 / 日志视图 / 拖入区域 / 宿主任务壳。
+    //   这一块判的是"**宿主组件真的被用上了**"，不是"接口存在"：
+    //     ① 虚拟列表：provider 只为**可见行**被调（标记里 `provider_calls` 是个小数字、且
+    //        **没有** `row:199`），而按需读第 199 行时它又**真的**能取到（`rowtext199:第 199 行`）；
+    //     ② 日志视图：两行追加读得回、清空真的清掉；
+    //     ③ 拖入区域：自检**造一个真 QDropEvent** 派发给宿主过滤器（离屏环境没有平台拖放，
+    //        所以走 `FileDropFilter::dispatch` —— 过滤逻辑与接线一起被验到），Python 回调收到路径；
+    //     ④ 任务壳：Python worker 在**工作线程**里跑，`progress(100)` 真的到了宿主进度条上；
+    //        ★而且 worker 里调 `ui.label` **必须被拒**（线程纪律，`worker_thread_ui:True`）。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_uifacade_l2"));
         QDir(dir).removeRecursively();
@@ -5829,7 +6553,7 @@ SmokeResult run_smoke() {
             "import traceback\n"
             "def register(api):\n"
             "    _fh = None\n"
-            "    _lock = threading.Lock()   #  build 线程与 worker 线程共用 _fh ⇒ 写必须串行\n"
+            "    _lock = threading.Lock()   # ★ 2026-10-23：build 线程与 worker 线程共用 _fh ⇒ 写必须串行\n"
             "\n"
             "    def _open_fh():\n"
             "        global _fh\n"
@@ -5841,8 +6565,15 @@ SmokeResult run_smoke() {
             "        return _fh\n"
             "\n"
             "    def mark(text):\n"
-            "        # 记录回调：整个 build 只开一次句柄并加锁，写入后立即 flush。\n"
-            "        # 诊断写入不能抛异常影响被测页面。\n"
+            "        # ★★ 2026-10-21（用户指出的嫌疑点）：修前**每个 provider 行都 open(...,'a') 一次**\n"
+            "        #   （200 行 = 200 次 open/close）。只要一次被杀软/文件锁挡一下，mark 抛异常 ⇒\n"
+            "        #   provider 抛 ⇒ builder 半路中断 ⇒ Hub 的 S-02 护栏把整页换成**占位页**\n"
+            "        #   （现场正好是\"标签是占位页文案、列表为空\"）。\n"
+            "        #   现在：**整个 build 只开一次句柄**、写后立即 flush（标记仍即时可见），\n"
+            "        #   而且**绝不抛异常**（诊断 I/O 不许弄死被测对象）。\n"
+            "        # ★★ 2026-10-23：**加锁 + 锁内 flush** —— 主线程（build）与工作线程（worker）共用\n"
+            "        #   同一个句柄；不加锁时读者可能先看到 worker 的行、后看到主线程的行\n"
+            "        #   （本轮实测 2/30：marker 里明明有 `run:1`，先前那次读却读不到）。\n"
             "        try:\n"
             "            fh = _fh if _fh is not None else _open_fh()\n"
             "            if fh is None:\n"
@@ -5854,7 +6585,7 @@ SmokeResult run_smoke() {
             "            pass\n"
             "\n"
             "    def _trace(event):\n"
-            "        #  （用户口径）：**独立**的 l2_trace.txt，一行\n"
+            "        # ★ 2026-10-21（用户口径）：**独立**的 l2_trace.txt，一行\n"
             "        #   `event|monotonic|thread_id|pid` —— 只记 build_start / built / error，\n"
             "        #   这样既能判断\"builder 没跑完\"还是\"判据读太早\"，又不会破坏\n"
             "        #   `marker_value` 的**精确比较**（值行保持原样）。\n"
@@ -5920,11 +6651,26 @@ SmokeResult run_smoke() {
             "        ui.list_set_multi(rows, False)\n"
             "        mark('single_after_off:%s' % ui.list_selected_rows(rows))\n"
             "        mark('selected_after_off:%d' % ui.list_selected_row(rows))\n"
+            // ★★ P17-82（接口契约批「本体拖入」，用户 2026-10-09 已拍板要补）：
+            //   夹具顺手把"**插件造的 list / tree 收到本机路径**"这条链挂上 ——
+            //   宿主在造这两件时就自动装了那份拖放过滤器（`drop_filter.h` 的唯一实现），
+            //   这里只登记"收到路径之后干什么"。
+            //   ★★ 注意（本批实测踩到、白烧一轮编译）：这一段是**夹具的 Python 源码**
+            //     （C++ 字符串字面量逐条拼接），所以**注释也必须写在字符串里面** ——
+            //     在字面量之间插一行 C++ 的 `//` 注释会把拼接链**打断**（`source` 只剩前半段），
+            //     生成的 `l2_demo.py` 于是语法错、插件加载失败，而 C++ 这边照样编得过。
             "        # 锚着插件造的列表/树：宿主自动装了拖放过滤器，这里登记落下之后干什么\n"
             "        ui.list_on_drop(rows, lambda paths: mark('list_drop:' + ','.join(sorted(paths))))\n"
             "        tree = ui.tree(None, ['列'])\n"
             "        ui.tree_set_root(tree, [{'key': 'r1', 'cells': ['甲']}])\n"
             "        ui.tree_on_drop(tree, lambda paths: mark('tree_drop:' + ','.join(sorted(paths))))\n"
+            // ★★ P17-83（接口契约批「`ask_*` 参数缺口」）：1.x 的 `filetypes` / `initialdir` /
+            //   `initialfile` 在 2.x 被静默丢掉。**这里不调它们** —— 真实宿主实现会**发真对话框**，
+            //   而 `xrkit_smoke.exe` 是离屏无人值守（真发会阻塞；且这条链"发不发、发成什么样"在无人环境里
+            //   根本观察不到）。⇒ 归**静态判据**：门禁新步 `ask-dialog-params`
+            //   （`tests/check_ask_dialog_params.py`）逐项核对
+            //   （pybind 收得下三个参数 ＋ 宿主把 `nameFilters`/`directory`/`selectFile` 都真的接上了），
+            //   并自带反例自证。这里只留一句说明，免得后人以为"没验过"。
             "        self_list = ui.list_self_scrolling(None, 0)\n"
             "        ui.list_set_row_count(self_list, 200)\n"
             "        ui.list_set_row_text(self_list, lambda row: '自滚行 %d' % row)\n"
@@ -5966,7 +6712,7 @@ SmokeResult run_smoke() {
         const QString fixture_path = QDir(dir).filePath(QStringLiteral("l2_demo.py"));
         const bool wrote = write_fixture_safely(fixture_path, source);
         check(hub.plugin_errors().empty(),
-              QStringLiteral("调试：L2 夹具不该有插件问题（实得 %1 条）")
+              QStringLiteral("P17-82 调试：L2 夹具不该有插件问题（实得 %1 条）")
                   .arg(hub.plugin_errors().size()));
         check(wrote, QStringLiteral("P4 夹具 .py 没写进去（QSaveFile ＋ 读回校验）"));
 
@@ -5976,6 +6722,8 @@ SmokeResult run_smoke() {
                              .arg(hub.plugin_errors().size()));
         QWidget* page_widget = page >= 0 ? hub.stack()->widget(page) : nullptr;
         {
+            // ★ 共享前置（用户 2026-10-20 契约）：这个插件页要**先就绪**再判内容。
+            //   超时不重试：objectName/childCount/layout/pageSize 记进 notes，断言照旧判红。
             QString why_ready;
             if (!wait_page_ready(page_widget, 2000, &why_ready)) {
                 result.notes.append(QStringLiteral("页就绪诊断：") + why_ready);
@@ -5996,6 +6744,9 @@ SmokeResult run_smoke() {
         QWidget* zone = page_widget != nullptr
                             ? page_widget->findChild<QWidget*>(QStringLiteral("xrkit_facade_drop_zone"))
                             : nullptr;
+        // ★ `FileDropFilter` 没有 `Q_OBJECT`（它只装事件过滤器、不需要信号）⇒ 不能用
+        //   `findChild<FileDropFilter*>()`（那个模板要求 Q_OBJECT，会 static_assert 编译不过）；
+        //   这里顺着控件树用 `dynamic_cast` 找（同一件事，RTTI 就够）。
         FileDropFilter* drop_filter = nullptr;
         if (zone != nullptr) {
             for (QObject* child : zone->children()) {
@@ -6025,6 +6776,12 @@ SmokeResult run_smoke() {
         check(calls >= 0 && calls <= 8,
               QStringLiteral("P4 虚拟列表的 provider 被调了 %1 次（应当只为可见行取，远小于 200）")
                   .arg(calls));
+        // ★★ P16-3a：**多选**（控件下限 #2「多选不许退化成单选」）—— 从夹具的 mark 里读三件事：
+        //   ① 程序化设 4 个（含乱序与重复）⇒ 读回**升序去重**的 3 个；
+        //   ② 关掉多选 ⇒ **立刻退回纯单选**（选中集合只剩当前行）；
+        //   ③ **不回归**：没开多选时旧路（`list_select_row`）读回也只有一行。
+        //   ★ 判红办法：宿主 `list_selected_rows` 只返回 `selected_` ⇒ ①红；
+        //     忽略 `list_set_multi` 的开关 ⇒ ②红而③仍绿（两处各自可判）。
         auto marker_value = [&text](const QString& key) {
             const int at = text.indexOf(key + QLatin1Char(':'));
             if (at < 0) return QString();
@@ -6033,16 +6790,26 @@ SmokeResult run_smoke() {
                             end < 0 ? -1 : end - at - key.size() - 1).trimmed();
         };
         check(marker_value(QStringLiteral("single_selected_rows")) == QStringLiteral("[7]"),
-              QStringLiteral("a 不回归：未开多选时旧路读回也只有一行（要 [7]，实得 %1）")
+              QStringLiteral("P16-3a 不回归：未开多选时旧路读回也只有一行（要 [7]，实得 %1）")
                   .arg(marker_value(QStringLiteral("single_selected_rows"))));
         check(marker_value(QStringLiteral("multi")) == QStringLiteral("[1, 5, 9]"),
-              QStringLiteral("a 多选：设 [5,1,9,1] 要读回**升序去重**的 [1, 5, 9]（实得 %1）")
+              QStringLiteral("P16-3a 多选：设 [5,1,9,1] 要读回**升序去重**的 [1, 5, 9]（实得 %1）")
                   .arg(marker_value(QStringLiteral("multi"))));
         check(marker_value(QStringLiteral("single_after_off")) == QStringLiteral("[1]") &&
                   marker_value(QStringLiteral("selected_after_off")) == QStringLiteral("1"),
-              QStringLiteral("a 关掉多选要立刻退回纯单选（要 [1] / 当前行 1，实得 %1 / %2）")
+              QStringLiteral("P16-3a 关掉多选要立刻退回纯单选（要 [1] / 当前行 1，实得 %1 / %2）")
                   .arg(marker_value(QStringLiteral("single_after_off")))
                   .arg(marker_value(QStringLiteral("selected_after_off"))));
+        // ★★ P17-82（接口契约批「本体拖入」，用户 2026-10-09 已拍板要补）：**插件造的
+        //   list / tree 也要收得到本机文件** —— 宿主在造这两件时**自动**装上那份唯一的拖放过滤器
+        //   （`src/shell/drop_filter.h`；口径与 `drop_zone` 完全一样："本地文件才接、其余给禁止光标"）。
+        //   判据（**接线 ＋ 行为**两半，和 drop_zone 那条同型）：
+        //     ① 从**插件页**里找回两件控件 ⇒ 它们各自能找到一个 `FileDropFilter`
+        //        （`attach()` 会给控件 `setAcceptDrops(true)`，缺了它 Qt 根本不派发拖放）；
+        //     ② 造一个**真 `QDropEvent`** 派发给那个过滤器（离屏环境没有平台拖放 ⇒ 与
+        //        `drop_zone` 那条一样走 `dispatch`）⇒ **Python 回调收到本机路径**（落进标记文件）。
+        //   ★ 判红办法：把 `widget_facade_qt.cpp` 里 `attach_drag_drop(...)` 那两处调用删掉 ⇒ ①红；
+        //     把 `list_on_drop`/`tree_on_drop` 的登记（`set_drag_handler`）删掉 ⇒ ②红（mark 不落）。
         {
             auto* list_view = page_widget != nullptr
                                   ? page_widget->findChild<VirtualList*>()
@@ -6050,6 +6817,8 @@ SmokeResult run_smoke() {
             auto* tree_view = page_widget != nullptr
                                   ? page_widget->findChild<FacadeTree*>()
                                   : nullptr;
+            // ★ `FileDropFilter` 没有 `Q_OBJECT` ⇒ 不能用 `findChild<FileDropFilter*>()`
+            //   （那个模板要求 Q_OBJECT，会 static_assert 编译不过）；顺着控件树 `dynamic_cast` 找。
             const auto filter_of = [](QWidget* widget) -> FileDropFilter* {
                 if (widget == nullptr) return nullptr;
                 for (QObject* child : widget->children()) {
@@ -6068,12 +6837,12 @@ SmokeResult run_smoke() {
             FileDropFilter* tree_filter = filter_of(tree_view);
             check(list_view != nullptr && list_filter != nullptr &&
                       list_filter->is_attached_to(list_view),
-                  QStringLiteral("插件造的 list **自动**装了宿主拖放过滤器（列表=%1 过滤器=%2）")
+                  QStringLiteral("P17-82 插件造的 list **自动**装了宿主拖放过滤器（列表=%1 过滤器=%2）")
                       .arg(list_view != nullptr ? 1 : 0)
                       .arg(list_filter != nullptr ? 1 : 0));
             check(tree_view != nullptr && tree_filter != nullptr &&
                       tree_filter->is_attached_to(tree_view),
-                  QStringLiteral("插件造的 tree **自动**装了宿主拖放过滤器（树=%1 过滤器=%2）")
+                  QStringLiteral("P17-82 插件造的 tree **自动**装了宿主拖放过滤器（树=%1 过滤器=%2）")
                       .arg(tree_view != nullptr ? 1 : 0)
                       .arg(tree_filter != nullptr ? 1 : 0));
             if (list_filter != nullptr && list_view != nullptr) {
@@ -6102,14 +6871,24 @@ SmokeResult run_smoke() {
             };
             check(drop_value(QStringLiteral("list_drop")) ==
                       QStringLiteral("C:/tmp/a.txt"),
-                  QStringLiteral("落到插件 list 上 ⇒ Python 回调收到本机路径（要 C:/tmp/a.txt，实得 %1）")
+                  QStringLiteral("P17-82 落到插件 list 上 ⇒ Python 回调收到本机路径（要 C:/tmp/a.txt，实得 %1）")
                       .arg(drop_value(QStringLiteral("list_drop"))));
             check(drop_value(QStringLiteral("tree_drop")) ==
                       QStringLiteral("C:/tmp/b.txt,C:/tmp/c.txt"),
-                  QStringLiteral("落到插件 tree 上 ⇒ 回调收到**全部**路径（要 "
+                  QStringLiteral("P17-82 落到插件 tree 上 ⇒ 回调收到**全部**路径（要 "
                                  "C:/tmp/b.txt,C:/tmp/c.txt，实得 %1）")
                       .arg(drop_value(QStringLiteral("tree_drop"))));
+            // ★★ P17-83（接口契约批「`ask_*` 参数缺口」）：**这一条刻意不在这里验** —— 见上面
+            //   夹具里那段说明（真对话框在离屏无人值守环境里发不得、也观察不到）；参数映射
+            //   （过滤串 / 起点目录 / 起点记忆）与 pybind 的签名由门禁 `ask-dialog-params` 步
+            //   静态核对（`tests/check_ask_dialog_params.py`，自带反例自证）。
         }
+        // ★★ P16-3b-2（控件下限 #3）：**自带滚动的长列表区**（`ui.list_self_scrolling`）——
+        //   插件一条调用拿到的就是内置页同款形状。这里从外壳侧验两件**行为**：
+        //     ① 拖条子 ⇒ 列表自己滚（条子值经 `set_offset_delegate` 交回 `set_scroll_top`）；
+        //     ② 画布几何 == 视口（不挪画布，对照表 9.12）。
+        //   判红办法：把宿主那条 `set_offset_delegate` 接线删掉 ⇒ ①红；
+        //            把 `set_self_scrolling_body(true)` 去掉 ⇒ ②红。
         {
             ScrollViewport* self_scroll = nullptr;
             if (page_widget != nullptr) {
@@ -6119,7 +6898,7 @@ SmokeResult run_smoke() {
             }
             check(self_scroll != nullptr && self_scroll->vbar() != nullptr &&
                       self_scroll->vbar()->maximum() > 0,
-                  QStringLiteral("b-2 插件页里没找到「自带滚动的长列表区」"
+                  QStringLiteral("P16-3b-2 插件页里没找到「自带滚动的长列表区」"
                                  "（视口=%1 条子量程=%2）")
                       .arg(self_scroll != nullptr ? 1 : 0)
                       .arg(self_scroll != nullptr && self_scroll->vbar() != nullptr
@@ -6133,7 +6912,7 @@ SmokeResult run_smoke() {
                 self_scroll->sync_layout();
                 QApplication::processEvents();
                 check(list != nullptr && list->scroll_top() == target,
-                      QStringLiteral("b-2 拖条子要**真的让列表滚**（条子 %1 / 列表 offset %2）")
+                      QStringLiteral("P16-3b-2 拖条子要**真的让列表滚**（条子 %1 / 列表 offset %2）")
                           .arg(target)
                           .arg(list != nullptr ? list->scroll_top() : -1));
                 const QRect body_geo = list != nullptr ? list->geometry() : QRect();
@@ -6141,13 +6920,17 @@ SmokeResult run_smoke() {
                 check(body_geo.x() == 0 && body_geo.y() == 0 &&
                           body_geo.height() <= view_rect.height() &&
                           (list == nullptr || body_geo.height() < list->content_height()),
-                      QStringLiteral("b-2 自带滚动的画布几何必须 == 视口"
+                      QStringLiteral("P16-3b-2 自带滚动的画布几何必须 == 视口"
                                      "（body=%1x%2@(%3,%4) 视口=%5x%6）")
                           .arg(body_geo.width()).arg(body_geo.height())
                           .arg(body_geo.x()).arg(body_geo.y())
                           .arg(view_rect.width()).arg(view_rect.height()));
             }
         }
+        // ★★ P16-3c（控件下限 #1「一个按钮两模式」）：**按钮左键动作菜单** ——
+        //   内置 FS 页「加包」是左键弹 QMenu 二选一（`pages/fs_page.cpp:586-597`）；
+        //   修前门面只有右键 ⇒ 插件做不出（插件自认在 `plugins/fs_page.py`）。
+        //   验三件：`button_on_menu` 返回真、按钮上**真挂了菜单且两项**、触发第 2 项**回调进 mark**。
         {
             QPushButton* two_mode = nullptr;
             if (page_widget != nullptr) {
@@ -6155,7 +6938,10 @@ SmokeResult run_smoke() {
                     if (candidate->text() == QStringLiteral("两模式")) two_mode = candidate;
                 }
             }
+            // ★★ 2026-10-22（用户口径）：**完成条件**——等"左键动作菜单"的**两项**都装上再断言
+            //   （只等第一项会漏掉"第二项没装进去"那一类）。超时照旧判红，note 带 actions。
             {
+                // ★ 2026-10-22：等**宿主回调**（`button_on_menu`，actions==2），不再轮询控件。
                 const bool ok = wait_until(
                     [&]() {
                         const QString page =
@@ -6170,7 +6956,7 @@ SmokeResult run_smoke() {
                     2000);
                 if (!ok) {
                     result.notes.append(
-                        QStringLiteral("c 诊断：等两项菜单 2000ms 未就绪（actions=%1）")
+                        QStringLiteral("P16-3c 诊断：等两项菜单 2000ms 未就绪（actions=%1）")
                             .arg(two_mode != nullptr && two_mode->menu() != nullptr
                                      ? two_mode->menu()->actions().size()
                                      : -1));
@@ -6179,7 +6965,7 @@ SmokeResult run_smoke() {
             check(marker_value(QStringLiteral("menu_ok")) == QStringLiteral("1") &&
                       two_mode != nullptr && two_mode->menu() != nullptr &&
                       two_mode->menu()->actions().size() == 2,
-                  QStringLiteral("c 按钮要挂上左键动作菜单、且两项（返回 %1 / 菜单 %2 / 项数 %3）")
+                  QStringLiteral("P16-3c 按钮要挂上左键动作菜单、且两项（返回 %1 / 菜单 %2 / 项数 %3）")
                       .arg(marker_value(QStringLiteral("menu_ok")))
                       .arg(two_mode != nullptr && two_mode->menu() != nullptr ? 1 : 0)
                       .arg(two_mode != nullptr && two_mode->menu() != nullptr
@@ -6189,13 +6975,14 @@ SmokeResult run_smoke() {
                 two_mode->menu()->actions().size() == 2) {
                 two_mode->menu()->actions().at(1)->trigger();
                 QApplication::processEvents();
+                // ★ 触发后必须**重读** mark 文件（上面的 `text` 是早先快照 ⇒ 恒空）
                 const QString after_menu = read_marker();
                 const int pick_at = after_menu.indexOf(QStringLiteral("menu_pick:"));
                 const QString pick =
                     pick_at < 0 ? QString()
                                 : after_menu.mid(pick_at + 10).split(QLatin1Char('\n')).first().trimmed();
                 check(pick == QStringLiteral("1"),
-                      QStringLiteral("c 选中第 2 项要回调到插件（期望 menu_pick:1，实得 %1）")
+                      QStringLiteral("P16-3c 选中第 2 项要回调到插件（期望 menu_pick:1，实得 %1）")
                           .arg(pick.isEmpty() ? QStringLiteral("(空)") : pick));
             }
         }
@@ -6211,6 +6998,9 @@ SmokeResult run_smoke() {
               QStringLiteral("P4 `log_view_clear` 没清掉内容"));
         check(drop_handled && text.contains(QStringLiteral("drop:C:/tmp/a.txt,C:/tmp/b.txt")),
               QStringLiteral("P4 拖入区域的回调没收到本机路径（handled=%1）").arg(drop_handled));
+        // ★★ 2026-10-23：**完成条件**。`run:1` 由主线程在 `ui.task_run` 之后写，
+        //   而 `worker_done` 由工作线程写；两个线程共用一个句柄时，读者可能先看到后者
+        //   （本轮实测 2/30：marker 里确有 `run:1`，但那份快照没有）。等键出现再判，不固定 sleep。
         if (!text.contains(QStringLiteral("run:1")) &&
             wait_until([&] { return read_marker().contains(QStringLiteral("run:1")); }, 2000)) {
             text = read_marker();
@@ -6219,6 +7009,12 @@ SmokeResult run_smoke() {
               QStringLiteral("P4 `task_run` 没被宿主接受"));
         check(text.contains(QStringLiteral("worker_done")),
               QStringLiteral("P4 任务壳的 worker 没跑完（标记里没有 worker_done）"));
+        // ★★ C-13（用户 2026-10-19 决策）：**界面上出现的每一条日志都要进落盘文件**。
+        //   修前的伤：`Hub::log_line` 只进 LogBox ⇒ 用户实际运行出来的 `logs/*.txt` 是 0 字节。
+        // ★★ 用户 2026-10-20（C-13 的真因）：修前在这里 `QFile::remove(hub.log_file_path())`
+        //   —— 那是**正在被 `core::log` 的 `g_file` 打开着**的文件。Windows 上要么删不掉、
+        //   要么目录项没了而句柄还指向旧文件 ⇒ 之后写进去的标记按路径读回**看不到**，
+        //   看起来像"sink 丢写"。改成**切一份新文件**再写标记、再读（产品路径不动）。
         {
             const QString c13_log = QDir::temp().filePath(
                 QStringLiteral("xrkit_smoke_c13_log.txt"));
@@ -6238,11 +7034,14 @@ SmokeResult run_smoke() {
                 ui = all.contains("MARKER-C13-UI");
                 engine = all.contains("MARKER-C13-ENGINE");
             }
-            check(ui, QStringLiteral("界面日志要落盘（MARKER-C13-UI 不在文件里）"));
-            check(engine, QStringLiteral("引擎日志照旧落盘（MARKER-C13-ENGINE 不在文件里）"));
-            check(size > 0, QStringLiteral("日志文件不许是 0 字节（实得 %1）").arg(size));
+            check(ui, QStringLiteral("C-13 界面日志要落盘（MARKER-C13-UI 不在文件里）"));
+            check(engine, QStringLiteral("C-13 引擎日志照旧落盘（MARKER-C13-ENGINE 不在文件里）"));
+            check(size > 0, QStringLiteral("C-13 日志文件不许是 0 字节（实得 %1）").arg(size));
         }
 
+        // ★★ 2026-10-21：**完成条件**先于断言 —— worker 在别的工作线程里跑，
+        //   `worker_thread_ui:` 这一行可能**还没落盘**就被读到（实测在打包自检里出现过，
+        //   报错"没有被拒"，其实是"还没写"）。有界等 ≤2000ms（泵事件），超时照旧判红。
         {
             const auto deadline =
                 std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
@@ -6281,6 +7080,8 @@ SmokeResult run_smoke() {
               QStringLiteral("P4 **线程纪律失效**：工作线程里调 `ui.label` 没有被拒"
                              "（读数见 notes：ident/main/ui_thread/label_none）"));
         QProgressBar* bar = page_widget != nullptr ? page_widget->findChild<QProgressBar*>() : nullptr;
+        // ★ 2026-10-22（用户口径）：进度是**排队回主线程**的 ⇒ 用完成条件，
+        //   不要固定 sleep、也不要"读完就断言"。
         if (bar != nullptr) {
             wait_until([bar]() {
                 QApplication::processEvents();
@@ -6295,8 +7096,20 @@ SmokeResult run_smoke() {
         QDir(dir).removeRecursively();
     }
 
+    // ★★ 2026-10-10（P17-1，审计 05 PLG-01 **High**）：**插件页的「取消」要真能读到、真能停**。
+    //
+    // 修前事实：`PyUi::available()` 把"非 UI 线程调 ui.*"一刀切拒掉，而**取消谓词是插件 worker
+    // 在自己的工作线程里同步轮询的**（引擎的 `should_stop`/`cancel` hook 都在调用线程被调）
+    // ⇒ `ui.task_cancel_requested` 恒 False ⇒ 编码转换/文本提取/XML 校对/视频转换四页的
+    // 「取消」关不掉、任务照跑到结束，状态栏还谎报"已取消"。
+    //
+    // 判据（四条一起量，缺一条都不算过）：
+    //   ① worker 里**读得到**取消位（不再被线程闸门拒），且**没点取消时是 False**；
+    //   ② 点宿主那颗**真「取消」按钮**之后，worker 里的同一个读**变成 True**、循环当场退出；
+    //   ③ worker 里碰**会改控件**的 `ui.*`（`set_text`）**仍然被拒**（白名单没把纪律冲掉）；
+    //   ④ 取消**真的让任务停下来**（循环次数远小于上限 —— 不是"跑满 600 次刚好退出"）。
     {
-        const int fails_before = result.failed;
+        const int p171_fails_before = result.failed;
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_cancel_probe"));
         QDir(dir).removeRecursively();
         QDir().mkpath(dir);
@@ -6324,7 +7137,7 @@ SmokeResult run_smoke() {
             "                pass\n"
             "\n"
             "    def mark_env():\n"
-            "        #  **env 必须单独一行** —— 挂在值行后面会把 `cancel_read:0` 变成\n"
+            "        # ★ 2026-10-21：**env 必须单独一行** —— 挂在值行后面会把 `cancel_read:0` 变成\n"
             "        #   `cancel_read:0 pid:... tid:...`，而判据做的是 `marker_value(...) == '0'` 的精确比较\n"
             "        #   ⇒ 我自己把判据弄红了（实测：取消位读到 1，检查仍报\"没读到\"）。\n"
             "        mark('env pid:%d tid:%d dir:%s'\n"
@@ -6383,44 +7196,50 @@ SmokeResult run_smoke() {
             "    api.register_tool('取消探针页', build, 6)\n";
         const QString fixture_path = QDir(dir).filePath(QStringLiteral("cancel_probe.py"));
         const bool wrote = write_fixture_safely(fixture_path, source);
-        check(wrote, QStringLiteral("取消探针夹具没写进 %1").arg(QDir::toNativeSeparators(dir)));
+        check(wrote, QStringLiteral("P17-1 取消探针夹具没写进 %1").arg(QDir::toNativeSeparators(dir)));
+        // ★★ 用户 2026-10-20：「写完做一次**读回校验**再构造 Hub」——
+        //   写成功 ≠ 读得到（截断/缓存/杀软扫描都会让"看起来写了"）。
         {
             QFile verify(fixture_path);
             const bool readable = verify.open(QIODevice::ReadOnly);
             const qint64 got = readable ? verify.size() : -1;
-            result.notes.append(QStringLiteral("诊断：夹具读回 size=%1 期望 %2")
+            result.notes.append(QStringLiteral("P17-1 诊断：夹具读回 size=%1 期望 %2")
                                    .arg(got).arg(source.size()));
             check(readable && got == source.size(),
-                  QStringLiteral("夹具**读回**校验：写进去的字节要能原样读回"));
+                  QStringLiteral("P17-1 夹具**读回**校验：写进去的字节要能原样读回"));
         }
 
         Hub hub(nullptr, dir);
         const int probe_page = hub.page_index(QStringLiteral("取消探针页"));
         check(probe_page >= 0,
-              QStringLiteral("前提：取消探针页进页表（实得 %1，插件问题 %2 条）")
+              QStringLiteral("P17-1 前提：取消探针页进页表（实得 %1，插件问题 %2 条）")
                   .arg(probe_page)
                   .arg(hub.plugin_errors().size()));
         if (probe_page < 0) {
+            // ★★ 用户 2026-10-20：**先让 plugin_errors 说话** —— 页没注册有两种可能
+            //    （加载竞态 / 夹具没写成），必须留下可读证据，不能靠等 2 秒去糊。
             const QFileInfo probe_file(QDir(dir).filePath(QStringLiteral("cancel_probe.py")));
-            result.notes.append(QStringLiteral("诊断：页未注册 ⇒ 夹具存在=%1 大小=%2")
+            result.notes.append(QStringLiteral("P17-1 诊断：页未注册 ⇒ 夹具存在=%1 大小=%2")
                      .arg(probe_file.exists() ? 1 : 0)
                      .arg(probe_file.exists() ? probe_file.size() : -1));
             for (const auto& err : hub.plugin_errors()) {
-                result.notes.append(QStringLiteral("诊断：plugin_errors → %1")
+                result.notes.append(QStringLiteral("P17-1 诊断：plugin_errors → %1")
                          .arg(QString::fromStdString(err.plugin + " | " + err.message)));
             }
             if (probe_file.exists()) {
                 QFile raw(probe_file.absoluteFilePath());
                 if (raw.open(QIODevice::ReadOnly)) {
-                    result.notes.append(QStringLiteral("诊断：夹具前 80 字节 = %1")
+                    result.notes.append(QStringLiteral("P17-1 诊断：夹具前 80 字节 = %1")
                              .arg(QString::fromUtf8(raw.read(80)).simplified()));
                 }
             }
-            result.notes.append(QStringLiteral("诊断：可见页集合 %1")
+            result.notes.append(QStringLiteral("P17-1 诊断：可见页集合 %1")
                      .arg(hub.stack()->count()));
         }
         QWidget* page_widget = probe_page >= 0 ? hub.stack()->widget(probe_page) : nullptr;
         {
+            // ★ 共享前置（用户 2026-10-20 契约）：这个插件页要**先就绪**再判内容。
+            //   超时不重试：objectName/childCount/layout/pageSize 记进 notes，断言照旧判红。
             QString why_ready;
             if (!wait_page_ready(page_widget, 2000, &why_ready)) {
                 result.notes.append(QStringLiteral("页就绪诊断：") + why_ready);
@@ -6451,6 +7270,10 @@ SmokeResult run_smoke() {
             return read_marker();
         };
 
+        // ★★ 用户 2026-10-20 对 P17-1 的专门口径：
+        //   「先判 `probe_page >= 0`；为负时**不要等**（直接记录 plugin_errors / 夹具大小 / 页集合）。
+        //    只有 `probe_page >= 0` 时，再 `wait_until(start_button != nullptr, 2000ms)`。
+        //    等待后**重新取** `page_widget` 与按钮指针，不要沿用等待前的（避免 deleteLater 后的悬垂）。」
         QPushButton* start_button = nullptr;
         if (probe_page >= 0) {
             const auto deadline =
@@ -6476,22 +7299,22 @@ SmokeResult run_smoke() {
             }
             if (start_button == nullptr) {
                 result.notes.append(
-                    QStringLiteral("诊断：等「起任务」按钮超时 2000ms（childCount=%1）")
+                    QStringLiteral("P17-1 诊断：等「起任务」按钮超时 2000ms（childCount=%1）")
                         .arg(page_widget != nullptr
                                  ? page_widget->findChildren<QWidget*>().size()
                                  : -1));
             }
         }
         check(start_button != nullptr,
-              QStringLiteral("前提：找得到取消探针页的「起任务」按钮"));
+              QStringLiteral("P17-1 前提：找得到取消探针页的「起任务」按钮"));
         if (start_button != nullptr) start_button->click();
 
         // ① 等 worker 真跑起来（marker 里出现 cancel_read: ⇒ 它已经读过一次取消位）
         QString text = wait_for_marker(QStringLiteral("cancel_read"), 5000);
         const QString cancel_read = marker_value(text, QStringLiteral("cancel_read"));
         check(cancel_read == QStringLiteral("0"),
-              QStringLiteral("① worker 里 `ui.task_cancel_requested` **读得到**且未取消时为 False"
-                             "")
+              QStringLiteral("P17-1 ① worker 里 `ui.task_cancel_requested` **读得到**且未取消时为 False"
+                             "（实得 %1；修前被线程闸门拒 ⇒ None/恒假）")
                   .arg(cancel_read.isEmpty() ? QStringLiteral("(没读到)") : cancel_read));
 
         // ② 点宿主那颗**真「取消」按钮**（整条链：按钮 ⇒ 取消位 ⇒ worker 读得到）
@@ -6500,9 +7323,11 @@ SmokeResult run_smoke() {
                 ? page_widget->findChild<QPushButton*>(QStringLiteral("task_cancel"))
                 : nullptr;
         check(cancel_button != nullptr && cancel_button->isEnabled(),
-              QStringLiteral("② 前提：插件任务壳上有可点的「取消」按钮"));
+              QStringLiteral("P17-1 ② 前提：插件任务壳上有可点的「取消」按钮"));
         if (cancel_button != nullptr) cancel_button->click();
 
+        // ★★ 2026-10-22（用户口径）：**优先等 TaskShell 的 worker-finished 事件**，
+        //   事件到了再读 cancel_after/loops（不再只等文本）。
         {
             static int worker_finished_count = 0;
             TaskShell::set_worker_finished_hook([] { ++worker_finished_count; });
@@ -6512,9 +7337,11 @@ SmokeResult run_smoke() {
                     return worker_finished_count > 0;
                 },
                 3000);
-            result.notes.append(QStringLiteral("② 诊断：worker-finished 事件=%1（等 3000ms）")
+            result.notes.append(QStringLiteral("P17-1 ② 诊断：worker-finished 事件=%1（等 3000ms）")
                                     .arg(finished ? 1 : 0));
         }
+        // ★★ 2026-10-22（用户口径）：worker-finished 事件到了**之后**，再有界等 marker 落盘
+        //   （事件可能早于文件写入；只信事件不确认 marker 就会读到"没读到"）。
         {
             const bool marker_ok = wait_until(
                 [&]() {
@@ -6529,7 +7356,7 @@ SmokeResult run_smoke() {
             {
                 const QFileInfo info(marker);
                 result.notes.append(
-                    QStringLiteral("② 诊断：marker 落盘=%1 path=%2 size=%3 "
+                    QStringLiteral("P17-1 ② 诊断：marker 落盘=%1 path=%2 size=%3 "
                                    "mtime=%4 read_at=%5")
                         .arg(marker_ok ? 1 : 0)
                         .arg(marker)
@@ -6539,6 +7366,9 @@ SmokeResult run_smoke() {
                         .arg(QTime::currentTime().toString("hh:mm:ss.zzz")));
             }
         }
+        // ★ 2026-10-22：**等 cancel_after 或 loops 任一出现**再判取消位
+        //   （原来只等 `cancel_after`；worker 若先写 `loops` 再写 `cancel_after`，
+        //    负载高时读到的就是"没读到"）。
         text = wait_for_marker(QStringLiteral("cancel_after"), 5000);
         if (!text.contains(QStringLiteral("cancel_after:"))) {
             text = wait_for_marker(QStringLiteral("loops"), 2000);
@@ -6546,13 +7376,21 @@ SmokeResult run_smoke() {
         const QString cancel_after = marker_value(text, QStringLiteral("cancel_after"));
         const QString loops = marker_value(text, QStringLiteral("loops"));
         check(cancel_after == QStringLiteral("1"),
-              QStringLiteral("② 点「取消」后 worker 里读到 True")
+              QStringLiteral("P17-1 ② 点「取消」后 worker 里读到 True（实得 %1；"
+                             "修前恒 None ⇒ 取消关不掉、任务照跑到结束还谎报\"已取消\"）")
                   .arg(cancel_after.isEmpty() ? QStringLiteral("(没读到)") : cancel_after));
         check(!loops.isEmpty() && loops.toInt() >= 1 && loops.toInt() < 2000,
-              QStringLiteral("④ 取消**真的让任务停下**（轮询上限 2000 次 ⇒ 实得 %1 次；"
+              QStringLiteral("P17-1 ④ 取消**真的让任务停下**（轮询上限 2000 次 ⇒ 实得 %1 次；"
                              "跑满上限＝取消没被读到，任务跑到自己结束）")
                   .arg(loops.isEmpty() ? QStringLiteral("(没读到)") : loops));
 
+        // ③ 纪律抽查：worker 里改控件必须被拒（主线程回调写的最后一句话才是控件上的值）
+        //
+        // ★★ 2026-10-21：这条以前是**同步读一次**。worker 的 `message('loops:N')` 要经过
+        //   `task_on_message` 排到主线程才落到标签上 ⇒ 负载高时"回调还没到"就被判成
+        //   "worker 改到了控件"（实测报错文案正是 `标签实得 未被改写`，即 `worker_label == nullptr`）。
+        //   口径（用户 2026-10-21）：「修判据的**完成条件**，不加固定等待，也不重试」——
+        //   有界等这个标签出现（≤2000ms，泵事件），超时仍按红并说清"回调未到"。
         QLabel* worker_label = nullptr;
         {
             const auto deadline =
@@ -6573,13 +7411,13 @@ SmokeResult run_smoke() {
             }
             if (worker_label == nullptr) {
                 result.notes.append(
-                    QStringLiteral("③ 诊断：等 `loops:` 标签 2000ms 未出现 ⇒ "
+                    QStringLiteral("P17-1 ③ 诊断：等 `loops:` 标签 2000ms 未出现 ⇒ "
                                    "worker 的 message 回调没到主线程"));
             }
         }
         check(worker_label != nullptr &&
                   worker_label->text() != QStringLiteral("worker-must-not-write"),
-              QStringLiteral("③ worker 里调 `ui.set_text`（会改控件）**仍然被拒**"
+              QStringLiteral("P17-1 ③ worker 里调 `ui.set_text`（会改控件）**仍然被拒**"
                              "（标签实得 %1）")
                   .arg(page_widget != nullptr
                            ? [&] {
@@ -6591,18 +7429,26 @@ SmokeResult run_smoke() {
                                  return QStringLiteral("未被改写");
                              }()
                            : QStringLiteral("(没有页)")));
-        if (result.failed > fails_before) {
+        // ★★ 用户 2026-10-20：红的时候**现场必须在日志里**（临时目录会被清理，不能依赖它）。
+        if (result.failed > p171_fails_before) {
             QFile mf(marker);
             if (mf.open(QIODevice::ReadOnly)) {
-                result.notes.append(QStringLiteral("标记全文：%1")
+                result.notes.append(QStringLiteral("P17-1 标记全文：%1")
                                         .arg(QString::fromUtf8(mf.readAll()).simplified()));
             } else {
-                result.notes.append(QStringLiteral("标记全文：(读不到 %1)").arg(marker));
+                result.notes.append(QStringLiteral("P17-1 标记全文：(读不到 %1)").arg(marker));
             }
         }
         QDir(dir).removeRecursively();
     }
 
+    // ★★ 插件改装 P5（**重型 L2 第二批**）：滚动视口 / 可分栏 / **插件页自动套宿主视口**。
+    //   判据不是"接口在"，而是"宿主组件真的在替插件干活"：
+    //     ① 插件页被宿主套上了 `ScrollViewport`（与内置六页同形）；
+    //     ② 插件用 `ui.viewport` 造的视口**真的能滚**（缩小视口 ⇒ `can_scroll()` 为真；
+    //        拖条子 ⇒ **画布真的被挪了**，不只是条子值变了）；
+    //     ③ 视口里放长列表 ⇒ 宿主自动把"内容总高"交给视口（`min_body_height >= 行数×行高`）；
+    //     ④ 分栏：三格、格子上限、第 3 格完全收起（4.2/4.3）。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_uifacade_l2b"));
         QDir(dir).removeRecursively();
@@ -6641,6 +7487,8 @@ SmokeResult run_smoke() {
         const QString fixture_path = QDir(dir).filePath(QStringLiteral("l5_demo.py"));
         const bool wrote = write_fixture_safely(fixture_path, source);
         check(wrote, QStringLiteral("P5 夹具 .py 没写进去"));
+        // ★★ 用户 2026-10-20：「写完做一次**读回校验**再构造 Hub」——
+        //   写成功 ≠ 读得到（截断/缓存/杀软扫描都会让"看起来写了"）。
         {
             QFile verify(fixture_path);
             const bool readable = verify.open(QIODevice::ReadOnly);
@@ -6651,11 +7499,14 @@ SmokeResult run_smoke() {
                   QStringLiteral("P5 夹具**读回**校验：写进去的字节要能原样读回"));
         }
 
+        // ★ 2026-10-22（用户口径）：**等宿主的 page_ready 信号**，不数视口个数。
         QStringList page_ready_seen;
         Hub::set_page_ready_hook([&page_ready_seen](const QString& id) {
             page_ready_seen << id;
         });
         Hub hub(nullptr, dir);
+        // ★ 静态钩子必须在本块结束前撤掉：它捕获的是**栈上的** `page_ready_seen`，
+        //   留着会被后面别的 Hub 构造调到 ⇒ 悬垂引用（实测 smoke 在 l5_demo 之后直接崩掉）。
         struct PageReadyHookReset {
             ~PageReadyHookReset() { Hub::set_page_ready_hook(nullptr); }
         } page_ready_hook_reset;
@@ -6663,6 +7514,7 @@ SmokeResult run_smoke() {
         check(page >= 0, QStringLiteral("P5 `register_tool` 的页没进页表（插件问题 %1 条）")
                              .arg(hub.plugin_errors().size()));
         if (page < 0) {
+            // 同 P17-1：把"页没注册"与"布局晚到"分开描述（这一步只取证，不改判定）。
             result.notes.append(QStringLiteral("P5 诊断：页未注册 ⇒ 插件问题 %1 条，可见页 %2 个")
                      .arg(hub.plugin_errors().size())
                      .arg(hub.stack()->count()));
@@ -6675,12 +7527,17 @@ SmokeResult run_smoke() {
         //   （离屏平台下 `hub.show()` 是既有做法；不 show 的话 `QSplitter::sizes()` 恒为 [0,0,0]，
         //   那样判的是"布局没跑"而不是"分栏不对" —— 本批实测踩到过）。
         hub.show();
+        // ★ 还要**切到这一页**：`QStackedWidget` 只给"当前页"派发布局 ⇒ 不切的话插件页里的
+        //   分栏/视口拿不到几何（实测：`QSplitter::sizes()` 恒为 [0,0,0]）。
         if (page >= 0) hub.switch_to_page(QStringLiteral("门面L2b夹具页"));
         for (int i = 0; i < 20; ++i) {
             QApplication::processEvents();
             QThread::msleep(5);
         }
 
+        // ★★ 2026-10-23（用户口径）：切页之后**重新取**页实例 ——
+        //   原来 `page_widget` 是在 `hub.show()/switch_to_page` **之前**取的，
+        //   若切页导致页被重建，旧指针的宽度/layout 都不对 ⇒ `wait_page_ready` 必红。
         page_widget = page >= 0 ? hub.stack()->widget(page) : nullptr;
         {
             const QWidget* current = hub.stack() != nullptr ? hub.stack()->currentWidget() : nullptr;
@@ -6715,12 +7572,20 @@ SmokeResult run_smoke() {
             }
         }
         {
+            // ★★ 2026-10-22（用户口径）：**顺序反了** —— `wait_page_ready` 要求页有宽度，
+            //   而它原来在 `hub.show()` / `switch_to_page` **之前** ⇒ 宽度自然是 0，
+            //   于是偶发"内容已建（childCount=238）却判未就绪"。
+            //   现在挪到 show ＋ 切页 ＋ 事件循环**之后**；超时仍判红并记 why。
             QString why_ready;
             if (!wait_page_ready(page_widget, 2000, &why_ready)) {
                 result.notes.append(QStringLiteral("页就绪诊断（show 之后）：") + why_ready);
             }
         }
 
+        // ★★ 用户 2026-10-20 批准的口径（④）：**有界等待"插件页内容就绪"**，超时**明确报未就绪**
+        //   （带 objectName / childCount），按红处理，**不静默重试**。
+        //   取证依据：同一份 work 目录复跑 3 次全绿（908/0）⇒ 是单进程内的构造/检查时序，
+        //   不是输入问题、也不是夹具写读问题（读回校验 0 失败）。
         {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
             bool ready = false;
@@ -6743,7 +7608,16 @@ SmokeResult run_smoke() {
                         .arg(page_widget != nullptr ? page_widget->findChildren<QWidget*>().size() : -1));
             }
         }
+        // ① 插件页由宿主套上**外壳**（P16-2c：与内置六页同一个 `PageBase` 外壳 ——
+        //    `PageBase` 构造里自带 `ScrollViewport(Fit::Content)` ＋ header ＋ action_bar）。
+        //   ★ 修前宿主套的是**裸** `ScrollViewport`、页控件本人就是视口，所以这条判据写成
+        //     "页控件必须 dynamic_cast 成 ScrollViewport"；口径升级后页控件是 `PageBase`，
+        //     判据随之量**它的自带视口**（更严：还量 `minsize_ok()`）。**没有放宽。**
+        // ★ 2026-10-22：**完成条件**——插件页的视口/分栏要等布局落地，否则
+        //   `findChildren<ScrollViewport*>()` 可能还是 0（实测报"没被套上宿主视口"）。
         {
+            // ★ 2026-10-22（用户口径）：等**宿主 page_ready 信号**（页与服务都就位才发），
+            //   不再数 `ScrollViewport` 个数当同步原语。
             const bool ok = wait_until(
                 [&]() {
                     return page_ready_seen.contains(QStringLiteral("门面L2b夹具页")) &&
@@ -6769,6 +7643,9 @@ SmokeResult run_smoke() {
             check(dynamic_cast<ScrollViewport*>(page_widget) != nullptr,
                   QStringLiteral("P5 插件页没被套上宿主视口（长内容会滚不动）"));
         }
+        // ② 插件自己造的视口：缩小它 ⇒ 能滚；拖条子 ⇒ 画布真的挪了
+        //   ★ 先把**宿主外壳那一层**剔掉（P16-2c 起它也会出现在 `findChildren` 里），
+        //     剩下的才对应修前 `inner.at(0)/at(1)` 的语义（插件自己的两个视口）。
         QList<ScrollViewport*> inner;
         if (page_widget != nullptr) {
             for (ScrollViewport* candidate : page_widget->findChildren<ScrollViewport*>()) {
@@ -6847,6 +7724,9 @@ SmokeResult run_smoke() {
         QDir(dir).removeRecursively();
     }
 
+    // ★★ 插件改装 P6（**重型 L2 第三批：树**）：多列 / 懒建 / 展开态 / 三态勾选 / 过滤计数 / 激活。
+    //   判据走**用户路径**（C++ 侧直接改 QTreeWidgetItem 的展开与勾选状态 = 用户点出来的那条路），
+    //   再用插件自己的"查状态"按钮把 `api.ui.tree_*` 读到的值写成快照，两边对得上才算通。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_uifacade_l6"));
         QDir(dir).removeRecursively();
@@ -6888,9 +7768,9 @@ SmokeResult run_smoke() {
             "            ])))\n"
             "        ui.tree_on_check(tree, lambda key, checked: mark('check:%s:%d' % (key, int(checked))))\n"
             "        ui.tree_on_activate(tree, lambda key: mark('activate:' + key))\n"
-            "        #  第二步：只验注册路径（这棵树的行都没有 has_action）\n"
+            "        # ★★ P13-1 第二步：只验注册路径（这棵树的行都没有 has_action）\n"
             "        ui.tree_on_action(tree, '✕', lambda key: mark('rowaction:' + key))\n"
-            "        #  a：标签页（两标签 + 每页容器 + 切页）\n"
+            "        # ★★ P15-1a：标签页（两标签 + 每页容器 + 切页）\n"
             "        tabs = ui.tabs(None)\n"
             "        tab_unpack = ui.tabs_add_page(tabs, '解包')\n"
             "        tab_pack = ui.tabs_add_page(tabs, '封包')\n"
@@ -6902,7 +7782,7 @@ SmokeResult run_smoke() {
             "        ui.button(tab_pack, '页二按钮', None)\n"
             "        ui.button(None, '切到第二页', lambda: (ui.tabs_set_current(tabs, 1), write_tabs_state()))\n"
             "        write_tabs_state()\n"
-            "        #  ：点行身体 + 输入变化回调\n"
+            "        # ★★ P15-0：点行身体 + 输入变化回调\n"
             "        click_path = _os.path.join(_tempfile.gettempdir(), 'xrkit_smoke_treeclick.txt')\n"
             "        def on_tree_click(key):\n"
             "            with open(click_path, 'a', encoding='utf-8') as handle:\n"
@@ -6918,7 +7798,7 @@ SmokeResult run_smoke() {
             "        btn = ui.button(None, '查状态', status)\n"
             "        btn2 = ui.button(None, '过滤 a2', lambda: (ui.tree_set_filter(tree, 'a2'), status()))\n"
             "        btn3 = ui.button(None, '选中 B', lambda: (ui.tree_select(tree, 'B'), status()))\n"
-            "        #  第三步：带 has_action 的独立树（先不点它）\n"
+            "        # ★★ P13-1 第三步：带 has_action 的独立树（先不点它）\n"
             "        action_tree = ui.tree(None, [['名字', 0], ['大小', 80]])\n"
             "        ui.tree_set_root(action_tree, [\n"
             "            {'key': 'ra1', 'cells': ['a1', '1'], 'has_action': True},\n"
@@ -6927,7 +7807,7 @@ SmokeResult run_smoke() {
             "        ])\n"
             "        args_path = _os.path.join(_tempfile.gettempdir(), 'xrkit_smoke_rowaction.txt')\n"
             "        def on_row_action(key):\n"
-            "            #  纯 Python 写文件：**不**再进 C++ 的 mark()（上一版崩点就在这条再入链）\n"
+            "            # ★ 纯 Python 写文件：**不**再进 C++ 的 mark()（上一版崩点就在这条再入链）\n"
             "            with open(args_path, 'a', encoding='utf-8') as handle:\n"
             "                handle.write(key + chr(10))\n"
             "        ui.tree_on_action(action_tree, '✕', on_row_action)\n"
@@ -6936,7 +7816,7 @@ SmokeResult run_smoke() {
             "            with open(ctx_path, 'a', encoding='utf-8') as handle:\n"
             "                handle.write(label + chr(10))\n"
             "        ui.context_menu(action_tree, ['甲', '乙'], on_ctx_choose)\n"
-            "        #  b：列表激活（双击/回车）\n"
+            "        # ★★ P13-2b：列表激活（双击/回车）\n"
             "        act_list = ui.list(None, 18)\n"
             "        ui.list_set_row_count(act_list, 40)\n"
             "        ui.list_set_row_text(act_list, lambda row: '行' + str(row))\n"
@@ -6957,6 +7837,8 @@ SmokeResult run_smoke() {
                              .arg(hub.plugin_errors().size()));
         QWidget* page_widget = page >= 0 ? hub.stack()->widget(page) : nullptr;
         {
+            // ★ 共享前置（用户 2026-10-20 契约）：这个插件页要**先就绪**再判内容。
+            //   超时不重试：objectName/childCount/layout/pageSize 记进 notes，断言照旧判红。
             QString why_ready;
             if (!wait_page_ready(page_widget, 2000, &why_ready)) {
                 result.notes.append(QStringLiteral("页就绪诊断：") + why_ready);
@@ -6974,17 +7856,19 @@ SmokeResult run_smoke() {
               QStringLiteral("P6 树没造出来或列数不对（实得 %1 列）")
                   .arg(tree == nullptr ? -1 : tree->columnCount()));
 
+        // ★★ P15-0：① 多选读取（按树序）② 点行身体 ③ 输入变化回调
+        // ★★ P15-1a：标签页（两标签 + 每页容器 + 切页）
         {
             QTabWidget* tabs = page_widget != nullptr
                                    ? page_widget->findChild<QTabWidget*>()
                                    : nullptr;
             check(tabs != nullptr && tabs->count() == 2,
-                  QStringLiteral("a 标签页没造出来或页数不对（实得 %1）")
+                  QStringLiteral("P15-1a 标签页没造出来或页数不对（实得 %1）")
                       .arg(tabs == nullptr ? -1 : tabs->count()));
             if (tabs != nullptr) {
                 check(tabs->tabText(0) == QStringLiteral("解包")
                           && tabs->tabText(1) == QStringLiteral("封包"),
-                      QStringLiteral("a 两个标签的字不对（实得 [%1][%2]）")
+                      QStringLiteral("P15-1a 两个标签的字不对（实得 [%1][%2]）")
                           .arg(tabs->tabText(0), tabs->tabText(1)));
                 // ② 塞进第 2 页的控件**真是那一页的后代**
                 QPushButton* page2_button = nullptr;
@@ -6993,7 +7877,7 @@ SmokeResult run_smoke() {
                 }
                 check(page2_button != nullptr && tabs->widget(1) != nullptr
                           && tabs->widget(1)->isAncestorOf(page2_button),
-                      QStringLiteral("a 塞进第 2 页的控件不在那一页的容器里"));
+                      QStringLiteral("P15-1a 塞进第 2 页的控件不在那一页的容器里"));
                 // ③ 夹具首读
                 const QString tabs_path =
                     QDir::temp().filePath(QStringLiteral("xrkit_smoke_tabs.txt"));
@@ -7005,13 +7889,13 @@ SmokeResult run_smoke() {
                     }
                 }
                 check(state == QStringLiteral("2,0"),
-                      QStringLiteral("a 初始页数/当前页不对（实得 [%1]，期望 2,0）").arg(state));
+                      QStringLiteral("P15-1a 初始页数/当前页不对（实得 [%1]，期望 2,0）").arg(state));
                 // ④ 切页：合成点击夹具按钮 ⇒ Qt 侧与 Python 侧都变
                 QPushButton* switch_button = nullptr;
                 for (QPushButton* candidate : page_widget->findChildren<QPushButton*>()) {
                     if (candidate->text() == QStringLiteral("切到第二页")) switch_button = candidate;
                 }
-                check(switch_button != nullptr, QStringLiteral("a 没找到「切到第二页」按钮"));
+                check(switch_button != nullptr, QStringLiteral("P15-1a 没找到「切到第二页」按钮"));
                 if (switch_button != nullptr) switch_button->click();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 QString after;
@@ -7022,7 +7906,7 @@ SmokeResult run_smoke() {
                     }
                 }
                 check(tabs->currentIndex() == 1 && after == QStringLiteral("2,1"),
-                      QStringLiteral("a 切页没生效（Qt=%1 / Python=[%2]，期望 1 / 2,1）")
+                      QStringLiteral("P15-1a 切页没生效（Qt=%1 / Python=[%2]，期望 1 / 2,1）")
                           .arg(tabs->currentIndex()).arg(after));
             }
         }
@@ -7030,6 +7914,7 @@ SmokeResult run_smoke() {
             // ① 选中两行（直接改 `QTreeWidgetItem` 的选中态＝用户点出来的那条路）
             FacadeTree* multi_tree = nullptr;
             {
+                // ★ 2026-10-22：等句柄能被 `qobject_cast` 成 FacadeTree（≤1000ms）
                 wait_until(
                     [&]() {
                         multi_tree = qobject_cast<FacadeTree*>(tree);
@@ -7037,7 +7922,7 @@ SmokeResult run_smoke() {
                     },
                     1000);
             }
-            check(multi_tree != nullptr, QStringLiteral("门面树句柄转不过去"));
+            check(multi_tree != nullptr, QStringLiteral("P15-0 门面树句柄转不过去"));
             if (multi_tree != nullptr) {
                 multi_tree->clearSelection();
                 if (QTreeWidgetItem* row_a = multi_tree->topLevelItem(0)) row_a->setSelected(true);
@@ -7046,7 +7931,7 @@ SmokeResult run_smoke() {
                 for (QPushButton* candidate : page_widget->findChildren<QPushButton*>()) {
                     if (candidate->text() == QStringLiteral("查状态")) status_button = candidate;
                 }
-                check(status_button != nullptr, QStringLiteral("没找到「查状态」按钮"));
+                check(status_button != nullptr, QStringLiteral("P15-0 没找到「查状态」按钮"));
                 if (status_button != nullptr) status_button->click();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 QString status_text;
@@ -7055,7 +7940,7 @@ SmokeResult run_smoke() {
                     status_text = QString::fromUtf8(status_file.readAll());
                 }
                 check(status_text.contains(QStringLiteral("selected_multi:A,B")),
-                      QStringLiteral("多选读取没按树序给全（l6_status 里没有 "
+                      QStringLiteral("P15-0 多选读取没按树序给全（l6_status 里没有 "
                                      "selected_multi:A,B）"));
 
                 // ② 点行身体：合成 itemClicked（＝用户单击那一行）
@@ -7073,7 +7958,7 @@ SmokeResult run_smoke() {
                     clicked = QString::fromUtf8(click_file.readAll()).trimmed();
                 }
                 check(clicked == QStringLiteral("B"),
-                      QStringLiteral("点行身体没把行 key 交给插件（实得 [%1]）").arg(clicked));
+                      QStringLiteral("P15-0 点行身体没把行 key 交给插件（实得 [%1]）").arg(clicked));
 
                 // ③ 输入变化：`setText` 会触发 textChanged
                 const QString change_path =
@@ -7083,7 +7968,7 @@ SmokeResult run_smoke() {
                 for (QLineEdit* candidate : page_widget->findChildren<QLineEdit*>()) {
                     if (candidate->text() == QStringLiteral("初始")) probe = candidate;
                 }
-                check(probe != nullptr, QStringLiteral("没找到夹具里的输入框"));
+                check(probe != nullptr, QStringLiteral("P15-0 没找到夹具里的输入框"));
                 if (probe != nullptr) probe->setText(QStringLiteral("abc"));
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 QString changed;
@@ -7092,12 +7977,16 @@ SmokeResult run_smoke() {
                     changed = QString::fromUtf8(change_file.readAll()).trimmed();
                 }
                 check(changed == QStringLiteral("abc"),
-                      QStringLiteral("输入变化回调没拿到当前文本（实得 [%1]）").arg(changed));
+                      QStringLiteral("P15-0 输入变化回调没拿到当前文本（实得 [%1]）").arg(changed));
             }
         }
 
+        // ★★ P13-1a：行尾动作（fs 页的 ✕）—— 合成点击（与 fs 页自检同一手法）
         {
             FacadeTree* action_tree = nullptr;
+            // ★ 2026-10-22：**完成条件** —— 树是插件页 builder 造的，偶发还没落地就断言了
+            //   （实测 `诊断：页里没找到带 ra1 的门面树` + `P15-0 门面树句柄转不过去`）。
+            //   有界等 ≤2000ms，超时仍判红并记 note（自带 tree 数量与 childCount）。
             {
                 const bool got = wait_until(
                     [&]() {
@@ -7114,7 +8003,7 @@ SmokeResult run_smoke() {
                     2000);
                 if (!got) {
                     result.notes.append(
-                        QStringLiteral("a 诊断：等 ra1 门面树 2000ms 未出现"
+                        QStringLiteral("P13-1a 诊断：等 ra1 门面树 2000ms 未出现"
                                        "（tree 数=%1 child=%2）")
                             .arg(page_widget != nullptr
                                      ? page_widget->findChildren<FacadeTree*>().size()
@@ -7124,16 +8013,17 @@ SmokeResult run_smoke() {
                                      : -1));
                 }
             }
-            check(action_tree != nullptr, QStringLiteral("a 没找到带 ra1 的门面树"));
+            check(action_tree != nullptr, QStringLiteral("P13-1a 没找到带 ra1 的门面树"));
             const QString action_log_path =
                 QDir::temp().filePath(QStringLiteral("xrkit_smoke_rowaction.txt"));
             QFile::remove(action_log_path);
+            // ★ 手搓一格（不依赖真实布局：树没显示时 `visualItemRect` 是空矩形 ⇒ 命不中）
             QRect cell(0, 0, 300, 20);
             QStyleOptionViewItem option;
             option.rect = cell;
             auto* row_delegate = dynamic_cast<RowActionDelegate*>(
                 action_tree != nullptr ? action_tree->itemDelegateForColumn(1) : nullptr);
-            check(row_delegate != nullptr, QStringLiteral("a 末列没装上共用委托"));
+            check(row_delegate != nullptr, QStringLiteral("P13-1a 末列没装上共用委托"));
             const QRect box = row_delegate != nullptr ? row_delegate->action_rect(option) : QRect();
             const QPoint inside = box.center();
             const QPoint outside(cell.left() + 2, cell.center().y());   // 同一格、但不在方块内
@@ -7168,15 +8058,16 @@ SmokeResult run_smoke() {
                     fired_after = QString::fromUtf8(action_log.readAll()).trimmed();
                 }
             }
-            check(eaten, QStringLiteral("a 行尾动作的点击没被委托吃掉（会退化成「点了一下整行」）"));
+            check(eaten, QStringLiteral("P13-1a 行尾动作的点击没被委托吃掉（会退化成「点了一下整行」）"));
             check(fired == QStringLiteral("ra1"),
-                  QStringLiteral("a 行尾动作没把行 key 交给插件（记录=%1）")
+                  QStringLiteral("P13-1a 行尾动作没把行 key 交给插件（记录=%1）")
                       .arg(fired.isEmpty() ? QStringLiteral("(空)") : fired));
             check(!outside_fired && fired_after == fired,
-                  QStringLiteral("a 点在方块外也触发了行尾动作（记录=%1）").arg(fired_after));
-            check(!dir_fired, QStringLiteral("a 没有动作的行也触发了行尾动作"));
+                  QStringLiteral("P13-1a 点在方块外也触发了行尾动作（记录=%1）").arg(fired_after));
+            check(!dir_fired, QStringLiteral("P13-1a 没有动作的行也触发了行尾动作"));
         }
 
+        // ★★ P13-2a：右键菜单（宿主渲染）—— 合成右键 + `activePopupWidget` 抓菜单
         {
             const QString ctx_path =
                 QDir::temp().filePath(QStringLiteral("xrkit_smoke_context.txt"));
@@ -7214,14 +8105,26 @@ SmokeResult run_smoke() {
                 }
             }
             check(seen.contains(QStringLiteral("甲")) && seen.contains(QStringLiteral("乙")),
-                  QStringLiteral("a 右键菜单里的标签不对（实得 [%1]）")
+                  QStringLiteral("P13-2a 右键菜单里的标签不对（实得 [%1]）")
                       .arg(seen.join(QStringLiteral("/"))));
             check(chosen == QStringLiteral("甲"),
-                  QStringLiteral("a 选中项没把标签原文回传插件（实得 [%1]）").arg(chosen));
+                  QStringLiteral("P13-2a 选中项没把标签原文回传插件（实得 [%1]）").arg(chosen));
         }
 
+        // ★★ P13-2a-2：插件页门面菜单的**正向承诺** ——
+        //   注册表只认内置六页那几个 host（`Registry::bad_slot` → `known_host`）⇒
+        //   无 `replaces` 的插件页**本就不该**有别的插件的 context 命令；
+        //   而"无注册即无痕迹"（1.x）意味着**连分隔符都不许加**、菜单里只有插件自己的标签。
         {
             QStringList seen_only;
+            // ★★ 2026-10-22（用户口径）：三层读数改由**轮询**采（原先 singleShot 一次性采，
+            //   实测 `menu_timer_fired|actions=-1 popup=0` —— timer 跑了，但那一刻
+            //   `activePopupWidget()` 还是空 ⇒ 菜单还没起来就采完了）。
+            //   现在：`wait_until` 里反复看 popup，收到**两项**才算完成；超时仍判红。
+            // ★★ 2026-10-22：**必须用 QTimer 在模态循环里采**。
+            //   上一版用 `emit` 之后 `wait_until` 轮询 ⇒ `QMenu::exec()` 开的**嵌套事件循环**
+            //   把调用方挡住、popup 永远没人关 ⇒ 出包自检**挂死**（实测 00:53 起的 xrkit_app 一直不退出）。
+            //   正确做法：先起一个 10ms 的 QTimer，它会在嵌套循环里被派发；收满两项就关掉 popup。
             trace_page_event("menu_timer_scheduled", "actions=?");
             FacadeTree* only_tree = nullptr;
             if (page_widget != nullptr) {
@@ -7235,7 +8138,7 @@ SmokeResult run_smoke() {
             }
             if (only_tree == nullptr) {
                 result.notes.append(
-                    QStringLiteral("a-2 诊断：页里没找到带 ra1 的门面树（右键菜单无从请求）"));
+                    QStringLiteral("P13-2a-2 诊断：页里没找到带 ra1 的门面树（右键菜单无从请求）"));
             } else {
                 bool fired = false;
                 bool visible_logged = false;
@@ -7269,6 +8172,10 @@ SmokeResult run_smoke() {
                 menu_timer.start();
                 trace_page_event("menu_emit_begin", "point=9,9");
                 emit only_tree->customContextMenuRequested(QPoint(9, 9));
+                // ★★ 2026-10-23（用户口径）：**不许无条件 stop** ——
+                //   走 `QMenu::exec()` 时 emit 会阻塞、timer 在嵌套循环里能跑（seen 非空）；
+                //   走 `popup()` 非模态时 emit 立刻返回，这里 stop 会赶在第一个 10ms tick 之前
+                //   把采集窗口关掉 ⇒ `seen_only` 永远为空（这正是 P13-2a-2 的红）。
                 const bool took_in_nested_loop = !seen_only.isEmpty();
                 if (took_in_nested_loop) {
                     menu_timer.stop();
@@ -7296,10 +8203,11 @@ SmokeResult run_smoke() {
                 // （等待已合并到上面的分支里，这里不再重复等。）
                 if (seen_only.isEmpty()) {
                     result.notes.append(
-                        QStringLiteral("a-2 诊断：菜单两项没采到（fired=%1）")
+                        QStringLiteral("P13-2a-2 诊断：菜单两项没采到（fired=%1）")
                             .arg(fired ? 1 : 0));
                     trace_page_event("menu_timer_fired", "actions=-1 popup=0");
                 }
+                // ★ 2026-10-22：宿主回调到的 actions 数也是证据（`context_menu`）。
                 const QString cur_page =
                     QString::fromStdString(xrkit::plugin::current_page_id());
                 const bool ctx_ready =
@@ -7307,18 +8215,21 @@ SmokeResult run_smoke() {
                     menu_ready_actions.contains(QStringLiteral("context_menu"));
                 if (!ctx_ready) {
                     result.notes.append(QStringLiteral(
-                        "a-2 诊断：宿主没有发出 menu-ready（context_menu）"));
+                        "P13-2a-2 诊断：宿主没有发出 menu-ready（context_menu）"));
                 }
             }
             check(seen_only == QStringList({QStringLiteral("甲"), QStringLiteral("乙")}),
-                  QStringLiteral("a-2 插件页菜单里混进了别的项（实得 [%1]）")
+                  QStringLiteral("P13-2a-2 插件页菜单里混进了别的项（实得 [%1]）")
                       .arg(seen_only.join(QStringLiteral("/"))));
         }
 
+        // ★★ P13-2b：列表激活（双击 / 回车）—— **带滚动偏移**的合成事件
         {
             const QString act_path =
                 QDir::temp().filePath(QStringLiteral("xrkit_smoke_listact.txt"));
             QFile::remove(act_path);
+            // ★★ 同 P5：**有界等待**这个"40 行门面列表"出现（用户 2026-10-20 口径：
+            //   有界等待 ＋ 超时明确报未就绪，不静默重试）。取证：同一 work 目录复跑全绿 ⇒ 时序。
             {
                 const auto deadline =
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
@@ -7350,8 +8261,10 @@ SmokeResult run_smoke() {
                     }
                 }
             }
-            check(act_view != nullptr, QStringLiteral("b 没找到 40 行的门面列表"));
+            check(act_view != nullptr, QStringLiteral("P13-2b 没找到 40 行的门面列表"));
             if (act_view != nullptr) {
+                // ★ 键盘事件只发给**焦点控件**，而不可见控件拿不到焦点
+                //   ⇒ 先把这一页切到当前（自检里的一次"真导航"）
                 for (int i = 0; i < hub.page_count(); ++i) {
                     if (hub.stack()->widget(i) == page_widget) {
                         hub.stack()->setCurrentIndex(i);
@@ -7366,6 +8279,8 @@ SmokeResult run_smoke() {
                 QMouseEvent double_click(QEvent::MouseButtonDblClick, at, at, at,
                                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                 QApplication::sendEvent(act_view, &double_click);
+                // ★ 回车那条**不判**（见文件头/批报告：离屏自检里键盘事件
+                //   送不到目标控件；`QWidget::event` 是 protected，QtTest 没链）
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
             }
             QStringList fired;
@@ -7377,7 +8292,7 @@ SmokeResult run_smoke() {
                 }
             }
             check(fired == QStringList({QStringLiteral("7")}),
-                  QStringLiteral("b 双击激活没拿到正确行号（滚到第 5 行后点视口第 2 行应=7；"
+                  QStringLiteral("P13-2b 双击激活没拿到正确行号（滚到第 5 行后点视口第 2 行应=7；"
                                  "实得 [%1]）").arg(fired.join(QStringLiteral("/"))));
         }
         const auto read_file = [](const QString& path) {
@@ -7468,6 +8383,9 @@ SmokeResult run_smoke() {
         QDir(dir).removeRecursively();
     }
 
+    // ★★ 插件改装 P7a（**引擎调用门面**，方案 3）：GUI 宿主这条路上，插件**也能**调引擎。
+    //   判据：插件页在 `build()` 里调 `api.engine.font_size_slots()` / `font_state_marks()`，
+    //   把结果写进标记 —— 值必须来自引擎（10 档槽位 + 引擎给的中文文案），不是插件自己编的。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_engine"));
         QDir(dir).removeRecursively();
@@ -7508,6 +8426,9 @@ SmokeResult run_smoke() {
         QDir(dir).removeRecursively();
     }
 
+    // ★★ 插件改装 P7c（**样板页迁移的机制**）：插件页用 `replaces` **顶掉内置页**。
+    //   判据：① 插件页进页表；② 内置 `fontpack` 页**不再可见**（隐藏、可还原）；③ 可见页数不变；
+    //   ④ 标签仍显示原名（`title` 与 id 可以不同 —— 迁移后 id 必须换新，标题不该变）。
     {
         const QString dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_replace"));
         QDir(dir).removeRecursively();
@@ -7540,8 +8461,28 @@ SmokeResult run_smoke() {
         QDir(dir).removeRecursively();
     }
 
+    // ⑫12.1 四类槽位渲染（用户 2026-09-26"补六类"：panel/tool/option/option_entry）
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
 
+    // ★★ 2026-10-06（① 用户拍板「**插件的架构Bug，那必须修啊。**」）：两类槽位的**消费端**
+    //   修前（本块就是它的锁）：
+    //     · `context`（右键菜单）槽**根本没渲染** —— 全 2.x 源码搜 `"context"` 只命中自检断言，
+    //       插件注册的右键命令哪儿都不出现；
+    //     · `option_entry` 的下拉虽然建出来了（`hub.cpp` 把它塞进操作栏），但指针只在
+    //       `render_plugin_slots` 的**局部 QHash** 里 ⇒ 插件加的下拉条目"只显示、不生效"
+    //       （页面读不到它的值）。
+    //   锁的形态（两处都能判红）：
+    //     ① 页面侧 `plugin_option_value(area)` 必须返回插件条目的当前值 —— 拆掉 Hub 的
+    //        `set_plugin_option_combo` 登记就红；
+    //     ② 包列表**真右键路径**（`customContextMenuRequested`）弹出的那个菜单里必须有插件命令、
+    //        且**点它真的调回插件**（走既有 `CommandReg`/`Registry::invoke`，没有新 ABI）；
+    //        `when={"loaded":"1"}` 在没加载任何包时**不许**出现（＝`when` 按当前状态**重算**，
+    //        不是构造时冻结的死条件）。
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
 
+    // 视频端到端（2026-09-27）：**仅当按口径能定位到 ffmpeg/ffprobe 时才跑**；
+    // 本机没有 user.ltx、程序目录也没有 exe（⑧8.1 只认两处、不搜 PATH）⇒ 会走"如实 note 跳过"，
+    // 这条对应用户侧的人工验收（配方见 docs/2.0.0-视频模块规格.md §6）。
     {
         namespace vid = xrkit::engine::video;
         const vid::FfmpegPaths paths = vid::find_ffmpeg_default();
@@ -7605,6 +8546,7 @@ SmokeResult run_smoke() {
         }
     }
 
+    // 散装层界面接线（用户 2026-09-26"最后并入层"）
     {
         std::error_code ec;
         const std::filesystem::path work =
@@ -7626,6 +8568,7 @@ SmokeResult run_smoke() {
         check(page.source_count() == 1,
               QStringLiteral("散装层没有变成一个源（实得 %1）").arg(page.source_count()));
 
+        // ★ 5.x 页面骨架（界面重构口径）：标题字号 > 正文、内容卡片占大头、操作栏贴底
         {
             FsPage skel;
             skel.resize(600, 700);
@@ -7643,6 +8586,8 @@ SmokeResult run_smoke() {
             const int card_h = skel.card() != nullptr ? skel.card()->height() : -1;
             check(card_h > 0 && card_h >= page_h * 55 / 100,
                   QStringLiteral("骨架③ 内容卡片 >= 页面高 55%%（实测 %1 / %2）").arg(card_h).arg(page_h));
+            // ★★ 2026-10-06（审计处理批·0-3 之 B1-6）：同 ①-a1 —— 条件不成立时断言静默消失。
+            //   把"操作栏存在且挂在页上"也写成判据（缺件即红）。
             const bool bar_ok = skel.action_bar() != nullptr &&
                                 skel.action_bar()->parentWidget() == &skel;
             check(bar_ok,
@@ -7660,6 +8605,8 @@ SmokeResult run_smoke() {
             skel.hide();
         }
 
+        // ★ 空状态（用户 2026-09-27 明令："把图中玩意删掉"）：卡片里那坨空状态文字块与
+        //   重复提示行**都不许再出现**；空状态改由"包列表吃满卡片"承担。
         {
             FsPage empty_page;
             empty_page.show();
@@ -7681,6 +8628,11 @@ SmokeResult run_smoke() {
                       .arg(leftover.join(QStringLiteral(","))));
             check(!empty_page.entry_hint_visible(),
                   QStringLiteral("① 空状态提示访问器应为「恒 false」（该文字块已删）"));
+            // ① 卡片里不许再有**说明段落** —— 用户删的那几段都是"长文本 + 自动换行"的标签；
+            //   字段标签（"打包/解包格式："/"解包到："）与计数标签是控件，不是说明段落。
+            //   （原来这条写的是"卡片内直接 QLabel 恰好 1 个"：那是删完提示行那一刻的**快照**，
+            //    2026-09-28 按 1.x 补回按钮行与计数标签后它必然红 ⇒ 改成按**性质**判，
+            //    不是把数字改大。）
             int paragraph_labels = 0;
             for (QLabel* label : empty_page.findChildren<QLabel*>()) {
                 if (label->wordWrap() && label->text().size() > 16) ++paragraph_labels;
@@ -7689,8 +8641,18 @@ SmokeResult run_smoke() {
                   QStringLiteral("① 卡片里不该有自动换行的说明段落（实测 %1 个）")
                       .arg(paragraph_labels));
 
+            // ★ 排版口径：页标题与说明**合并成一行**（顶部堆叠行数从 4 降到 2 的结构前提）
             check(empty_page.header_row() != nullptr,
                   QStringLiteral("排版①：页标题与说明要合成一行（header_row 存在）"));
+            // ★ 原 ⑥「空状态块 ≥ 卡片高 60%」的度量对象（那个占位块）已按用户要求删除 ⇒
+            //   断言作废，换成等价物：**没条目时条目列表收起、各列表不被挤成细线**。
+            //   口径沿革（报账，别当成"悄悄改数字"）：
+            //     ① 上一轮：60%（我按"卡片里只有两个列表"估的）；
+            //     ② 用户要求补回 1.x 的按钮行后 → 改成"过半"；
+            //     ③ 本轮再补 **1.x 的封包面板**（卡片里现在有**两个**工作区 + 三行控件）
+            //        ⇒ 任何"某个列表占卡片几分之几"都不再说明问题。
+            //   保留的**不变量**（也是用户真正抱怨过的："空列表只有一条细线，看着像坏了"）：
+            //   每个列表不得小于它自己的最小高度。想判红就把某条 minimumHeight 去掉。
             const int list_h = empty_page.package_list() != nullptr
                                    ? empty_page.package_list()->height()
                                    : -1;
@@ -7700,6 +8662,10 @@ SmokeResult run_smoke() {
                   QStringLiteral("⑥ 空状态：各列表都不许被挤成细线（包列表 %1/≥120，待打包 %2/≥90）")
                       .arg(list_h)
                       .arg(pack_h));
+            // 条目列表：★**2026-10-01 与用户两张截图对齐后的口径**（他说"一个正常一个屎"：
+            //   封包页＝两行控件 + 一个列表填满；解包页当时是四条横带 + 两个空框）——
+            //   **没条目时把整个条目面板（工具行 + 树）收掉**，高度全给包列表 ⇒ 两页同形；
+            //   有货时面板才出现、竖向分隔条才生效（下面那条断言接着验它出现）。
             check(empty_page.entry_pane() != nullptr && empty_page.entry_pane()->isHidden(),
                   QStringLiteral("空状态：条目面板整块收起，包列表填满工作区（与封包页同形）"));
 
@@ -7725,6 +8691,7 @@ SmokeResult run_smoke() {
         std::filesystem::remove_all(work, ec);
     }
 
+    // ⑫12.1 decryptor 消费端（用户 2026-09-26：加密包 解密是外部插件；fs 页加载前必须问）
     {
         namespace plug = xrkit::plugin;
         FsPage page;
@@ -7760,11 +8727,25 @@ SmokeResult run_smoke() {
               QStringLiteral("⑫12.1 解密失败必须拒绝加载并给出理由（实得 %1 个源）")
                   .arg(refused.source_count()));
 
+        // ★ 2026-10-04：`set_registry` 现在**同时**把这份注册表交给引擎（活动钩子）。
+        //   本用例里的注册表是**局部对象**，出块就死 ⇒ 必须在这里收回钩子（否则下一个用例
+        //   读到的是野指针）。这一条本身也是判据：钩子不许悬空。
         plug::set_active_registry(nullptr);
         check(plug::active_registry() == nullptr,
               QStringLiteral("⑫12.1 自检用完活动注册表钩子必须复位（不许悬空）"));
     }
 
+    // ★★ 2026-10-04 **引擎层解密闸门**（用户口径原话：「GUI 的功能，CLI 肯定要全部拥有啊。
+    //   哪有 GUI 的细节功能比 CLI 还多的。」）——
+    //   修前的违例：闸门只在外壳（`FsPage::gate_source`）里，CLI 直接调引擎、动作路径**从不建
+    //   注册表** ⇒ 加密包被 CLI 当普通包读（同一引擎、两个前端两套行为）。
+    //   这一组锁的是"闸门真的搬进了**引擎读入口**"（`package_entries` / `list_db_seek`）：
+    //     ① 有活动注册表且命中 ⇒ 拒绝，理由**逐字等于** `gate_db_path` 给的那一条
+    //        （GUI 显示的就是它）—— 把引擎里那句 `gate_active_read` 去掉立刻红；
+    //     ② 命中且解得开 ⇒ 真的读**解密产物**（条目名换成明文里的那个）；
+    //     ③ 显式传入的 registry 优先于活动钩子；
+    //     ④ 钩子复位（`nullptr`）后条目表与"从来没有过钩子"**逐值一致**（默认行为不许被改）；
+    //     ⑤ 闸门不二次解密自己的产物（外壳先过一遍、引擎再过一遍时必须认出来）。
     {
         namespace plug = xrkit::plugin;
         namespace efs = xrkit::engine::fs;
@@ -7836,6 +8817,10 @@ SmokeResult run_smoke() {
               QStringLiteral("引擎闸门没覆盖 `list_db_seek`（--dump 走的入口）：%1")
                   .arg(QString::fromStdString(also_gated.error)));
 
+        // ③ 显式传入的 registry 优先：活动钩子里那枚会拒，但显式传的这枚没有解密器 ⇒ 放行
+        //   （★ 这条自检第一次跑就抓出一个真缺陷：`package_entries` 把显式 registry 丢了，
+        //     内层 `list_db_seek` 又去问全局钩子 ⇒ 上面那次"放行"被内层推翻。修法是把同一份
+        //     registry **逐层传下去**。）
         plug::Registry empty_reg;
         error.clear();
         const std::vector<xrkit::engine::fs::EntryInfo> explicit_ok =
@@ -7877,14 +8862,20 @@ SmokeResult run_smoke() {
                                          : QString::fromStdString(decrypted[0].path)));
         check(decrypt_calls == 1, QStringLiteral("解密回调应恰好被调 1 次（实测 %1）")
                                       .arg(decrypt_calls));
+        // 产物落点：必须落在**引擎那一份**目录里（外壳从同一处取值，才认得出"这是产物"）
+        //   ★★ S-05（第三方只读审计 2026-10-18）：**文件名不再带原名**（改用源路径哈希），
+        //     所以这里不能写死 `cipher.stkenc.db.decrypted` —— 走引擎的 `decrypt_artifact_name()`，
+        //     保证"外壳预期"与"引擎实现"是**同一份命名**（两处各写一份就是下一个分叉）。
+        //   ★★ S-05 **操作级**（用户裁决）：一次引擎操作（这里是 `package_entries`）返回时，
+        //     本次产生的解密临时件**必须已经删掉** —— 修前是"永不清理"。
         const QDir run_dir(QString::fromStdString(plug::decrypt_output_dir()));
         const QFileInfoList leftovers =
             run_dir.entryInfoList(QStringList() << QStringLiteral("*.decrypted"), QDir::Files);
         check(leftovers.isEmpty(),
-              QStringLiteral("操作返回后解密临时件应已清掉（本次运行目录 %1 下还剩 %2 个）")
+              QStringLiteral("S-05 操作返回后解密临时件应已清掉（本次运行目录 %1 下还剩 %2 个）")
                   .arg(run_dir.absolutePath())
                   .arg(leftovers.size()));
-        // 临时件还在时**名不带原名**这条，由 CLI 自检（`--selftest` 的 段）直接判 `decrypt_artifact_name`
+        // 临时件还在时**名不带原名**这条，由 CLI 自检（`--selftest` 的 S-05 段）直接判 `decrypt_artifact_name`
         const QString decrypted_path =
             leftovers.isEmpty() ? QString() : leftovers[0].absoluteFilePath();
         // 外壳先过 `gate_source`（产物入目录）再交给引擎 ⇒ 引擎那道闸门必须**认出来**、不二次解密
@@ -7901,6 +8892,16 @@ SmokeResult run_smoke() {
                       .arg(QString::fromStdString(error)));
         }
 
+        // ★★ T-02（第三方只读审计 2026-10-18，P1）：**加密 DB 的逐条提取也必须过闸门**。
+        //   修前形状：`extract_package` 先用 `list_db_seek`（**过**闸门 ⇒ 拿到的偏移属于
+        //   **解密产物**），再对每条调 `extract_entry_seek(image_path, …)` —— 打开的是**原始
+        //   加密文件**，而 `extract_entry_seek` 里**没有任何闸门**（`src/engine/fs/db.cpp`）。
+        //   SquashFS 分支恰好相反：每条 `read_file` 都重新过闸门 ⇒ **只有 DB 分支坏**。
+        //   症状：列条目成功，解包逐条报「偏移越界」或读出错误字节。
+        //   本判据的夹具**故意让密文与明文内容不同**（密文包 1 字节 / 明文包 27 字节）：
+        //   解密器把密文「解」成明文那一份 ⇒ 产物必须与明文包**逐字节一致**。
+        //   ★ 修前会读密文文件 offset 8 起的 27 字节 ⇒ 内容对不上 ⇒ 红（T-02 的红证）。
+        //   ★ 顺带锁「不许每条都解密一遍」：整批只许调解密器 **1 次**（列条目那次）。
         {
             const QString t02_dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_t02_gate"));
             QDir(t02_dir).removeRecursively();
@@ -7927,7 +8928,7 @@ SmokeResult run_smoke() {
             };
             check(!t02_plain_raw.empty() && !t02_cipher_raw.empty() &&
                       dump_db(t02_cipher, t02_cipher_raw),
-                  QStringLiteral("夹具：造不出密文/明文 DB 包"));
+                  QStringLiteral("T-02 夹具：造不出密文/明文 DB 包"));
 
             const std::string t02_plain_text(t02_plain_raw.begin(), t02_plain_raw.end());
             plug::Registry t02_reg;
@@ -7945,7 +8946,7 @@ SmokeResult run_smoke() {
             plug::set_active_registry(nullptr);
 
             check(t02_res.ok && t02_res.failures.empty() && t02_res.files_written == 1,
-                  QStringLiteral("加密 DB 解包：应解出 1 个文件、零失败（实得 ok=%1 "
+                  QStringLiteral("T-02 加密 DB 解包：应解出 1 个文件、零失败（实得 ok=%1 "
                                  "files=%2 failures=%3 首条失败=%4）")
                       .arg(t02_res.ok ? 1 : 0)
                       .arg(t02_res.files_written)
@@ -7954,6 +8955,9 @@ SmokeResult run_smoke() {
                                ? QStringLiteral("<无>")
                                : QString::fromStdString(t02_res.failures[0].reason)));
 
+            // 产物得**按字节**比（`extract_package` 把条目直接写在 `out_root` 下 ⇒
+            // `out/plain.txt`）。★ 这里**不许**用递归目录遍历：本仓"遍历只有一套"那条锁
+            //   （`walk-one` / `shell-smoke` 的 D2）会立刻红 —— 路径是确定的，直接读。
             std::string t02_got;
             const QString t02_product = QDir(t02_out).filePath(QStringLiteral("plain.txt"));
             if (QFile::exists(t02_product)) {
@@ -7964,16 +8968,22 @@ SmokeResult run_smoke() {
                 }
             }
             check(t02_got == t02_payload,
-                  QStringLiteral("产物必须来自**解密产物**（期望 %1 字节 / 实得 %2 字节：%3）")
+                  QStringLiteral("T-02 产物必须来自**解密产物**（期望 %1 字节 / 实得 %2 字节：%3）")
                       .arg(static_cast<int>(t02_payload.size()))
                       .arg(static_cast<int>(t02_got.size()))
                       .arg(QString::fromStdString(t02_got.substr(0, 40))));
             check(t02_decrypts == 1,
-                  QStringLiteral("整批只许解密 1 次（列条目那次；逐条提取走产物）实得 %1 次")
+                  QStringLiteral("T-02 整批只许解密 1 次（列条目那次；逐条提取走产物）实得 %1 次")
                       .arg(t02_decrypts));
             QDir(t02_dir).removeRecursively();
         }
 
+        // ★★ T-05（第三方只读审计 2026-10-18）：**引擎级封包总量闸门**（兜底那一半）。
+        //   修前：`pack_db` 把全部条目拼进一份连续 `data`，而调用方此前已把每个文件读进
+        //   `DbPackItem.data`、`write_file_atomic` 还会再拷一份 ⇒ 峰值 2–3 倍总大小、**无上限**。
+        //   现在 CLI / fs 页在**读之前**各量一次（真正省内存的那一道），`pack_db` 自己再量一次
+        //   —— 公开 API 的任何调用方都不许绕过。这里把上限用环境变量压到 1 MiB（**只能往小改**），
+        //   塞 2 MiB 的条目 ⇒ 必须空包 ＋ 非空理由，且理由里两个数都要读得出来（零静默）。
         {
 #ifdef _WIN32
             _putenv_s("XRKIT_DB_PACK_LIMIT", "1048576");
@@ -7984,7 +8994,7 @@ SmokeResult run_smoke() {
                                           ? std::getenv("XRKIT_DB_PACK_LIMIT")
                                           : "";
             check(probe == "1048576",
-                  QStringLiteral("夹具：环境变量压上限没生效（读回 %1）")
+                  QStringLiteral("T-05 夹具：环境变量压上限没生效（读回 %1）")
                       .arg(QString::fromStdString(probe)));
             std::vector<efs::DbPackItem> t05_items;
             efs::DbPackItem t05_one;
@@ -7995,12 +9005,12 @@ SmokeResult run_smoke() {
             const std::vector<uint8_t> t05_bad =
                 efs::pack_db(t05_items, efs::DbFormat::Xdb, nullptr, &t05_err);
             check(t05_bad.empty() && !t05_err.empty(),
-                  QStringLiteral("超上限时 pack_db 必须**空包 ＋ 理由**（实得 %1 字节 / 理由 %2）")
+                  QStringLiteral("T-05 超上限时 pack_db 必须**空包 ＋ 理由**（实得 %1 字节 / 理由 %2）")
                       .arg(t05_bad.size())
                       .arg(QString::fromStdString(t05_err).left(80)));
             check(t05_err.find("1048576") != std::string::npos &&
                       t05_err.find("2097152") != std::string::npos,
-                  QStringLiteral("理由里要写出**多大**与**上限多少**（零静默）；实得：%1")
+                  QStringLiteral("T-05 理由里要写出**多大**与**上限多少**（零静默）；实得：%1")
                       .arg(QString::fromStdString(t05_err).left(110)));
 #ifdef _WIN32
             _putenv_s("XRKIT_DB_PACK_LIMIT", "");
@@ -8012,9 +9022,18 @@ SmokeResult run_smoke() {
             const std::vector<uint8_t> t05_good =
                 efs::pack_db(t05_items, efs::DbFormat::Xdb, nullptr, &t05_ok_err);
             check(!t05_good.empty() && t05_ok_err.empty(),
-                  QStringLiteral("撤掉压缩上限后同一条目必须能压（闸门没误伤）"));
+                  QStringLiteral("T-05 撤掉压缩上限后同一条目必须能压（闸门没误伤）"));
         }
 
+        // ★★ S-01（第三方只读审计 2026-10-18）：`api.ui.alive()` 必须**真的能判活**。
+        //   修前事实：`alive` 的实现是 `unwrap(widget) != nullptr`，而 `unwrap` 就是
+        //   `reinterpret_cast<QWidget*>` —— **QWidget 销毁后指针不会变 null** ⇒ 插件缓存过句柄
+        //   再问 `alive()` **永远得到 true**，随后解引用就是悬垂访问。
+        //   修法：**每个发出去的句柄登记一个 `QPointer`**（析构自动置空）⇒ alive 有真凭据；
+        //   同时 `unwrap()` 对"已登记但已死"的句柄返回 nullptr ⇒ `set_text` 之类**安全地什么都不做**
+        //   （不是悬垂解引用）。
+        //   本判据：造一个 label ⇒ 活着时 alive=true；**直接 delete 它**（＝页被 replaces 顶掉/重建）
+        //   ⇒ alive 必须 false；再对死句柄 `set_text` 必须**不崩**（门面之后还能正常工作）。
         {
             if (plug::ui_facade() == nullptr) {
                 // 门面还没装（`xrkit_smoke.exe` 通常是 Hub 构造时装上的）⇒ 自己装一份，只影响本用例之后
@@ -8022,32 +9041,42 @@ SmokeResult run_smoke() {
             }
             const plug::UiFacade* ui_facade = plug::ui_facade();
             check(ui_facade != nullptr && ui_facade->alive && ui_facade->set_text && ui_facade->label,
-                  QStringLiteral("夹具：门面没装上（alive/label/set_text 至少一条为空）"));
+                  QStringLiteral("S-01 夹具：门面没装上（alive/label/set_text 至少一条为空）"));
             if (ui_facade != nullptr && ui_facade->alive && ui_facade->label) {
                 QWidget s01_host;
                 const plug::UiHandle s01_label =
                     ui_facade->label(reinterpret_cast<plug::UiHandle>(&s01_host),
-                                     "活性探针", "");
+                                     "S-01 活性探针", "");
                 check(s01_label != plug::kNoWidget,
-                      QStringLiteral("夹具：门面造不出 label（handle 为空）"));
+                      QStringLiteral("S-01 夹具：门面造不出 label（handle 为空）"));
                 check(ui_facade->alive(s01_label),
-                      QStringLiteral("活着的句柄必须 alive=true"));
+                      QStringLiteral("S-01 活着的句柄必须 alive=true"));
                 delete reinterpret_cast<QWidget*>(s01_label);   // ＝页面被销毁
                 check(!ui_facade->alive(s01_label),
-                      QStringLiteral("**已销毁**的句柄 alive 必须 false"
-                                     ""));
+                      QStringLiteral("S-01 **已销毁**的句柄 alive 必须 false"
+                                     "（修前是 `unwrap(h) != nullptr` ⇒ 恒 true）"));
                 if (ui_facade->set_text) {
                     ui_facade->set_text(s01_label, "x");    // 必须**不崩**（已死句柄不得悬垂解引用）
                 }
                 const plug::UiHandle s01_again =
-                    ui_facade->label(reinterpret_cast<plug::UiHandle>(&s01_host), "二次探针", "");
+                    ui_facade->label(reinterpret_cast<plug::UiHandle>(&s01_host), "S-01 二次探针", "");
                 check(s01_again != plug::kNoWidget && ui_facade->alive(s01_again),
-                      QStringLiteral("对死句柄 set_text 之后门面仍能正常造控件"
+                      QStringLiteral("S-01 对死句柄 set_text 之后门面仍能正常造控件"
                                      "（证明上一步没有悬垂解引用把内部状态弄坏）"));
                 delete reinterpret_cast<QWidget*>(s01_again);
             }
         }
 
+        // ★★ S-03（第三方只读审计 2026-10-18）：**DLL 插件 `init()` 抛 C++ 异常必须被拦下**。
+        //   修前事实：`load_plugin()` 里就是一句裸的 `const int rc = init(&api);` —— C++ 写的插件
+        //   在 `init` 里抛异常时，异常会穿过 `LoadLibrary` 边界冒到 `Hub` 构造路径（Qt 不接异常
+        //   ⇒ 进程终止）。注册期回调有 `Registry::invoke` 兜底，**入口本身没有**。
+        //   判据：装夹具 `xrkit_test_plugin_throwinit.dll`（**先注册一条再抛**）⇒
+        //     ① `LoadResult.ok == false` 且理由非空（进程还活着，本身就说明宿主拦下了）；
+        //     ② 理由**点名「C++ 异常」**并带 what()（零静默）；
+        //     ③ 失败的插件不许进已加载名单；
+        //     ④ 抛之前注册的那一条必须被**按 owner 回滚**掉（表里零残留）。
+        //   ★ 只拦 C++ 异常，**不拦 SEH**（访问违例）—— 见 `loader.cpp` 里那段注释。
         {
             const QString s03_app_dir = QCoreApplication::applicationDirPath();
             QString s03_dll;
@@ -8060,6 +9089,7 @@ SmokeResult run_smoke() {
                     break;
                 }
             }
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
         }
 
         // ④ 复位 ⇒ 与基线**逐值一致**（默认行为不许被这段新代码顺手改掉）
@@ -8077,9 +9107,21 @@ SmokeResult run_smoke() {
         std::filesystem::remove_all(work, ec);
     }
 
+    // ★★ 2026-10-04 **CLI 过闸门**（黑盒：真的起 `xrkit_cli.exe`）——
+    //   锁的是"CLI 的动作路径也建注册表、并把引擎的拒绝理由如实打出来 + 非零退出"。
+    //   判据用的插件是本构建产出的 `xrkit_test_plugin.dll`（纯 C；它注册了一枚判据为
+    //   "文件名含 `.stkenc`" 且**解密必失败**的解密器）。
+    //   把 CLI 里"动作分派前建注册表"那段删掉 ⇒ 第②条立刻红。
     {
         namespace plug = xrkit::plugin;
         namespace efs = xrkit::engine::fs;
+        // 找 `xrkit_cli.exe` 与插件夹具。**两种布局**都要能活：
+        //   · 构建树：`<build>/src/shell/xrkit_app.exe` ⇒ `../../tools/cli/`（自检/门禁跑的就是它）；
+        //   · 部署包：`scripts/package.ps1` 的舞台**只放 xrkit_app.exe + Qt 运行时**
+        //     （`dist\<版本>\<标记>\<序号>\`）⇒ 那里根本没有 CLI。
+        //   找不到 ⇒ **如实记 note 跳过**（不是"通过"）；找到了 ⇒ 三条判据全跑，删掉 CLI 里
+        //   "动作分派前建注册表"那段就当场红。★ 第一版把"找不到"写成硬红，结果**打包自检**
+        //   在部署布局里红掉（打包直接失败）—— 布局不适用 ≠ 判据失败。
         const QString app_dir = QCoreApplication::applicationDirPath();
         QString cli;
         for (const QString& candidate :
@@ -8146,6 +9188,9 @@ SmokeResult run_smoke() {
                           .arg(rc)
                           .arg(out.trimmed().right(120)));
             }
+            // ② `--plugins <目录>` ⇒ 闸门拒绝 + **同一条理由** + 非零退出
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
+            // ③ 插件目录不存在 ⇒ 只记错、**不阻塞**（与 GUI 的启动口径一致）
             {
                 const QString ghost =
                     QString::fromStdString((work / "no_such_plugins").string());
@@ -8162,7 +9207,11 @@ SmokeResult run_smoke() {
         }
     }
 
+    // ⑫12.1/12.4：插件槽位要**渲染出来**（工具栏菜单项 → 页面的操作栏按钮）
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
 
+    // ⑧ 视频转换页（M2-6f）：8.2 **构造期即扫**（用户 2026-11-02 改口径）/ 8.3 三按钮小窗非阻塞 /
+    // 8.5 状态两态（✓ 就绪 / ✗ 没找到，构造后不再有"未检测"）/ 8.4 自动安装挂按钮上且缺件如实报。
     {
         namespace evid = xrkit::engine::video;
         VideoPage page;
@@ -8170,6 +9219,8 @@ SmokeResult run_smoke() {
         page.show();
         QApplication::processEvents();
 
+        // 8.2/8.5（用户 2026-11-02 改口径）：**构造即扫自带 ffmpeg**，不再停在"未检测"。
+        //   扫到 ⇒ 状态行直接 ✓ 就绪；扫不到 ⇒ ✗ 没找到（两种都算"已落定"）。
         check(page.probe_count() == 1,
               QStringLiteral("⑧8.2 构造期扫一次（实测 %1 次）").arg(page.probe_count()));
         check(!page.status_text().contains(QStringLiteral("未检测")),
@@ -8211,6 +9262,22 @@ SmokeResult run_smoke() {
               QStringLiteral("⑧8.7 手动指定不存在的文件被拒"));
     }
 
+// ═══════════════════════════════════════════════════════════════════════════════════════
+// 视频页**补全**（本轮）的自检：引擎早就绪，缺的全是界面接线 ⇒ 每条锁都判"接线真的接上了"。
+//   · 两条**单文件**输入行（源 + 参考 OGM）+ 输出行，三行都是整行拖放区；
+//   · 「转换为 OGM」主按钮：未选源 ⇒ 灰；参考没落地 ⇒ 灰；两条都落地 ⇒ 亮（1.x `:574-577`/`:708`）；
+//   · 输出＝**文件**：默认名按 1.x `_auto_output` 三条规则推导，选择走**保存文件**对话框；
+//   · 进度条 + 文案接引擎 `progress_from_line`；
+//   · **取消**＝终止进程 + 删半成品，且"删没删掉"要**可见**（用户 2026-10-04：「不能静默报错」）；
+//   · 「视频参数」面板＝1.x `_refresh_display` 的字段，值取自引擎 `TranscodePlan`（不是页面自己判阈值）。
+//
+// ★ 两类锁**分开**（这是打包口径逼出来的）：
+//   · "不需要夹具"的一类（结构/置灰/面板/默认名/对话框语义/缺失报路径/自动安装/真 ffprobe 链路）
+//     在**任何**环境都要跑 —— 发行包里没有夹具，但[包内自检]也得跑得绿；
+//   · "夹具驱动"的一类（进度/取消删半成品/失败带 stderr/跳过计数）要**真起进程**，用的是
+//     构建产物 `xrkit_fake_ffmpeg.exe`；它在发行包里**故意不带** ⇒ 缺了要**如实出 note 跳过**
+//     （不静默、也不误判成失败）。
+// ═══════════════════════════════════════════════════════════════════════════════════════
 {
     namespace evid = xrkit::engine::video;
     const QString fake =
@@ -8231,6 +9298,8 @@ SmokeResult run_smoke() {
         QString open_title, open_filter, open_start, open_pick;
         QString save_start, save_initial, save_pick;
         int open_calls = 0, save_calls = 0;
+        // ★ 2026-10-07（审计补充 F1-2）：覆盖确认的**虚拟缝**（默认是 QMessageBox::question，
+        //   模态框会挂死自检）—— 生产路径与自检走同一份接线，判的是"问没问、答否时跑没跑"。
         int confirm_calls = 0;
         QString confirm_reason;
         bool confirm_answer = false;
@@ -8266,6 +9335,8 @@ SmokeResult run_smoke() {
     const QString src_dir2 = vt.path() + QStringLiteral("/vidsrc");
     const QString ref_dir2 = vt.path() + QStringLiteral("/refdir");
     const QString src_file = src_dir2 + QStringLiteral("/intro.avi");
+    // 参考**故意不同主名**：1.x `_auto_output` 在"源与参考同主名同目录"时会退成 `.new.ogm`，
+    // 那条专测放在下面（否则这条"落参考目录同主名"会一直被防自毁分支吃掉）。
     const QString ref_file = ref_dir2 + QStringLiteral("/ref.ogm");
     { std::ofstream out(src_file.toStdString(), std::ios::binary); out << "SRC"; }
     { std::ofstream out(ref_file.toStdString(), std::ios::binary); out << "REF"; }
@@ -8306,6 +9377,8 @@ SmokeResult run_smoke() {
     const evid::MediaInfo ref_info = make_info(true, 640, 480, 25.0, 800000, true, 2, 44100, 128000, 12.0);
 
     SelfCheckVideoPage page;
+    // ★ P-799 行为锁：产品页必须自己执行版本闸门（不靠插件页）。
+    //   放在这里是因为 SelfCheckVideoPage 定义在下方；用独立实例，不干扰后续 UI 用例。
     {
         SelfCheckVideoPage vpage;
         vpage.paths.found = true;
@@ -8337,6 +9410,7 @@ SmokeResult run_smoke() {
               !page.output_edit()->placeholderText().contains(QStringLiteral("目录")),
           QStringLiteral("视频①：输出是**文件**（占位 %1）").arg(page.output_edit()->placeholderText()));
 
+    // ② 主按钮的置灰口径（1.x：未选源灰；参考没落地也灰）
     check(page.convert_button() != nullptr &&
               page.convert_button()->text() == QStringLiteral("转换为 OGM") &&
               !page.convert_button()->isEnabled(),
@@ -8344,17 +9418,18 @@ SmokeResult run_smoke() {
     page.source_edit()->setText(src_file);
     page.apply_probe_result(src_file, VideoPage::ProbeTarget::Source, src_info, QString());
     check(page.convert_button()->isEnabled() == false,
-          QStringLiteral("视频②：源落地、参考没落地 ⇒ 仍灰"));
+          QStringLiteral("视频②：源落地、参考没落地 ⇒ 仍灰（1.x：参考必需）"));
     page.reference_edit()->setText(ref_file);
     page.apply_probe_result(ref_file, VideoPage::ProbeTarget::Reference, ref_info, QString());
     check(page.convert_button()->isEnabled(),
           QStringLiteral("视频②：源 + 参考都落地 ⇒ 主按钮亮"));
 
+    // ③「视频参数」面板：三段 + 1.x 的标记字段（值来自引擎的 plan）
     const QString panel = page.info_panel_text();
     check(panel.contains(QStringLiteral("══ 参考 OGM ══")) &&
               panel.contains(QStringLiteral("══ 源文件 ══")) &&
               panel.contains(QStringLiteral("══ 转换参数（匹配参考 OGM） ══")),
-          QStringLiteral("视频③：参数面板三段齐"));
+          QStringLiteral("视频③：参数面板三段齐（1.x `_refresh_display`）"));
     check(panel.contains(QStringLiteral("30.00 -> 25.00")) &&
               panel.contains(QStringLiteral("将调整")) &&
               panel.contains(QStringLiteral("320x240 -> 640x480")) &&
@@ -8364,7 +9439,7 @@ SmokeResult run_smoke() {
           QStringLiteral("视频③：对比行要给出引擎的结论（含将缩放/将调整/编码器）"));
     check(panel.contains(QStringLiteral("  文件: intro.avi")) &&
               panel.count(QStringLiteral("  文件: ")) == 2,
-          QStringLiteral("视频③：源/参考各只出一行「文件:」"));
+          QStringLiteral("视频③：源/参考各只出一行「文件:」（1.x 的面板形态）"));
     // ③b（P-782 反向）：编码器表齐 ⇒ 必须报 theora -> libtheora，且不许出现"缺 libtheora"。
     if (have_fake) {
         SelfCheckVideoPage ok_page;
@@ -8401,11 +9476,13 @@ SmokeResult run_smoke() {
           QStringLiteral("视频③：同尺寸/同帧率 ⇒ [OK]（与 argv 同一判据）"));
     page.apply_probe_result(src_file, VideoPage::ProbeTarget::Source, src_info, QString());
 
+    // ④ 输出默认名（1.x `_auto_output` 三条规则）
     const QString want_default =
         QDir::toNativeSeparators(QDir::cleanPath(ref_dir2 + QStringLiteral("/intro.ogm")));
     check(QDir::cleanPath(page.default_output_path()) == QDir::cleanPath(want_default),
           QStringLiteral("视频④：有参考 ⇒ 输出落**参考所在目录**同主名（实得 %1）")
               .arg(page.default_output_path()));
+    // 源与参考同目录同主名 ⇒ 默认值会砸到参考文件本身 ⇒ 必须改成 .new.ogm（1.x 的防自毁）
     const QString clash_ref = src_dir2 + QStringLiteral("/intro.ogm");
     { std::ofstream out(clash_ref.toStdString(), std::ios::binary); out << "REF2"; }
     page.reference_edit()->setText(clash_ref);
@@ -8506,6 +9583,9 @@ SmokeResult run_smoke() {
         page.paths.has_probe = true;
         page.paths.ffmpeg = fake.toStdString();
         page.paths.ffprobe = fake.toStdString();
+        // ★★ 2026-11-01（复核）：上面这行 `page.paths = find_ffmpeg_default()`（:9182）曾把
+        //   **真实 ffmpeg 的 7.x 版本串**留在 version 里 ⇒ ⑦ 的"能起跑"其实依赖本机恰好有真 ffmpeg；
+        //   干净机器上 version 为空 ⇒ fail-closed 拒 ⇒ 这条会红。现在显式写死夹具版本。
         result.notes.append(QStringLiteral("视频⑦ 诊断：注入前的 paths.version='%1'")
                                  .arg(QString::fromStdString(page.paths.version)));
         page.paths.version = "ffmpeg version 7.1.5 Copyright (c) 2000-2026 fake-fixture";
@@ -8548,6 +9628,9 @@ SmokeResult run_smoke() {
                 QThread::msleep(10);
             }
 
+            // 根因（2026-11-01）：第一版只调 apply_file 没写 source_edit ⇒
+            //   info_panel_text 读的是**输入框文本**，面板当然只有占位符。
+            //   端到端链路：输入框文本 → 无 ffprobe ⇒ 降级 → 解析出 MedInfo 上屏。
             check(tpage.source_ready() &&
                       tpage.info_panel_text().contains(QStringLiteral("320x240")) &&
                       tpage.info_panel_text().contains(QStringLiteral("theora")),
@@ -8564,6 +9647,7 @@ SmokeResult run_smoke() {
                   QStringLiteral("视频⑥b：状态行必须说降级、不误报读不出来（实得 '%1'）")
                       .arg(tpage.status_text()));
         }
+        // 构造即探测（用户 2026-11-02）：不许一进来就"未检测 ffmpeg"。
         {
             SelfCheckVideoPage ipage;
             ipage.paths.found = true;
@@ -8737,7 +9821,7 @@ SmokeResult run_smoke() {
             }
             check(page.info_panel_text().contains(QStringLiteral("══ 输出文件（本次转换结果） ══")) &&
                       page.info_panel_text().contains(QStringLiteral("vorbis")),
-                  QStringLiteral("视频⑦：转换完成后**再解析一次产物**并贴到面板"));
+                  QStringLiteral("视频⑦：转换完成后**再解析一次产物**并贴到面板（1.x）"));
         }
 
         // ⑧ 取消：真停 + **删半成品** + 理由可见（用户红线：不能静默）
@@ -8766,7 +9850,7 @@ SmokeResult run_smoke() {
         }
         check(!page.transcode_running(), QStringLiteral("视频⑧：取消要**真停**（进程没了）"));
         check(!QFile::exists(out_file),
-              QStringLiteral("视频⑧：取消要**删掉半成品**"));
+              QStringLiteral("视频⑧：取消要**删掉半成品**（1.x：不留「看着像成功」的输出）"));
         const QString cancel_msg = page.last_error();
         check(cancel_msg.contains(QStringLiteral("已取消")) &&
                   cancel_msg.contains(QStringLiteral("已删除半成品")) &&
@@ -8798,6 +9882,12 @@ SmokeResult run_smoke() {
               QStringLiteral("视频⑨：失败在状态栏与面板上都可见"));
         qunsetenv("XRKIT_FAKE_FFMPEG_MODE");
 
+        // ⑬ ★ 2026-10-07（审计补充 F1-2 / F1-3）：**起跑前的输出目标守卫**。
+        //   argv 里恒有 `-y` ⇒ 覆盖是静默的。判据全在"拒绝/确认"这两件事上：
+        //     ① 输出＝源 ⇒ 直接拒（连问都不问），**源文件一个字节都不许动**；
+        //     ② 输出＝参考 ⇒ 同样直接拒（参考也是输入）；
+        //     ③ 输出是别的已存在文件 ⇒ 必须**问一次**；答否 ⇒ 不跑、理由可见、既有文件原样；
+        //     ④ 答是 ⇒ 才真起进程（覆盖是有代价的动作，必须先点过头）。
         {
             const QString ogm_src = src_dir2 + QStringLiteral("/self.ogm");
             { std::ofstream out(ogm_src.toStdString(), std::ios::binary); out << "OGMSRC"; }
@@ -8921,6 +10011,7 @@ SmokeResult run_smoke() {
                       .arg(state_text.left(90)));
         }
 
+        // ⑪（2026-11-02 退役）：**设置小窗里不再有「自动安装」**，但手动选择还在。
     {
         VideoPage page;
         QWidget* dialog = page.request_setup();
@@ -8954,6 +10045,7 @@ SmokeResult run_smoke() {
         }
         QApplication::processEvents();
 
+        // ★ 2026-11-09：测试字体路径**不许写死本机**（`XRKIT_TEST_CJK_FONT` 覆盖；默认系统 msyh）
         const QString msyh = qEnvironmentVariableIsSet("XRKIT_TEST_CJK_FONT")
                                  ? qEnvironmentVariable("XRKIT_TEST_CJK_FONT")
                                  : QStringLiteral("C:/Windows/Fonts/msyh.ttc");
@@ -8976,6 +10068,12 @@ SmokeResult run_smoke() {
         check(page.font_state_text(QString()).contains(QStringLiteral("未选择字体")),
               QStringLiteral("⑪11.8 没选字体时不乱下结论"));
 
+        // ★★ 2026-10-06（审计处理批·0-3 之 B1-8）：上面三条锁（11.8 简体/日语、11.9 拒绝生成）
+        //   都包在 `if (exists(…))` 里，而 `msyh` 指向的是**仓库之外**开发机私有路径
+        //   （`…\otherTools\CN_Pack_Generator\msyh.ttf`）⇒ 换台机器三条锁**静默消失**，
+        //   连 `notes` 里都查不到（全文件其余条件跳过都写 note）。现在：
+        //     ① **三个夹具一个都没有** ⇒ 判红（"判据一条都没跑"不是通过）；
+        //     ② 每一个缺件都写进 `result.notes`（可见），缺哪个说哪个。
         const bool have_msyh = exists(msyh);
         const bool have_jpan = exists(jpan);
         const bool have_latin = exists(latin);
@@ -9008,9 +10106,21 @@ SmokeResult run_smoke() {
             QDir(out).removeRecursively();
         }
 
+        // ★★ 2026-10-10（P17-1，审计 03 F-01 **Critical**）：**worker 不许碰控件**的可判形态。
+        //
+        // 修前事实：点「生成汉化包」⇒ `task_->run` 的 worker **直接**调 `FontPackPage::build()`；
+        // 而 `build()` 里 `options_for()` 读下拉框/勾选框、又对 `result_label_`/`state_label_`
+        // 写文本、还裸 `++refused_count_` ⇒ 跨线程碰 QWidget ＋ 数据竞争；页析构时
+        // `result_label_`（页的子控件，**先于** `task_` 被删）正好撞上 worker 的写 ⇒ 访问违例。
+        //
+        // 判据（四条一起量）：工作线程里调那两个入口 ⇒
+        //   ① UI 线程守卫**逐条记账**（计数 +2，最近一条是 `options_for`）；
+        //   ② 控件文本与拒绝计数**一个字都不许变**；
+        //   ③ 读控件那条路在 worker 里**读不到**值（主线程读得到同一个值 —— 一正一反）；
+        //   ④ 拒绝理由可见（含「线程纪律」），且**没有**目录被建出来。
         {
             check(page.result_label() != nullptr && page.game_combo() != nullptr,
-                  QStringLiteral("前提：拿得到 fontpack 页的结果标签与游戏下拉"));
+                  QStringLiteral("P17-1 前提：拿得到 fontpack 页的结果标签与游戏下拉"));
             const int violations_before = ui_thread_violation_count();
             const QString label_before =
                 page.result_label() != nullptr ? page.result_label()->text() : QString();
@@ -9022,7 +10132,7 @@ SmokeResult run_smoke() {
             const std::string game_on_main =
                 page.options_for(QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z")).game;
             check(game_on_main == "CoP",
-                  QStringLiteral("前提：主线程读控件读得到当前下拉值（实得 %1）")
+                  QStringLiteral("P17-1 前提：主线程读控件读得到当前下拉值（实得 %1）")
                       .arg(QString::fromStdString(game_on_main)));
 
             bool worker_built = true;
@@ -9039,17 +10149,17 @@ SmokeResult run_smoke() {
             worker.join();
 
             check(!worker_built && reason.contains(QStringLiteral("线程纪律")),
-                  QStringLiteral("worker 里调 `FontPackPage::build` ⇒ 被守卫拒绝"
+                  QStringLiteral("P17-1 03 F-01：worker 里调 `FontPackPage::build` ⇒ 被守卫拒绝"
                                  "（理由含「线程纪律」；实得 built=%1 / reason=%2）")
                       .arg(worker_built ? QStringLiteral("true") : QStringLiteral("false"))
                       .arg(reason));
             check(worker_game != "CoP",
-                  QStringLiteral("worker 里调 `options_for` **读不到**控件值"
-                                 "")
+                  QStringLiteral("P17-1 03 F-01：worker 里调 `options_for` **读不到**控件值"
+                                 "（实得 %1；修前它会读到 CoP ⇒ 跨线程读 QWidget）")
                       .arg(QString::fromStdString(worker_game)));
             check(page.result_label() != nullptr && page.result_label()->text() == label_before &&
                       page.refused_count() == refused_before && !QDir(out).exists(),
-                  QStringLiteral("被拒之后控件文本 / 拒绝计数 / 落盘目录**都没变**"
+                  QStringLiteral("P17-1 03 F-01：被拒之后控件文本 / 拒绝计数 / 落盘目录**都没变**"
                                  "（标签 %1；拒绝计数 %2→%3）")
                       .arg(label_before == (page.result_label() != nullptr
                                                 ? page.result_label()->text()
@@ -9060,7 +10170,7 @@ SmokeResult run_smoke() {
                       .arg(page.refused_count()));
             check(ui_thread_violation_count() == violations_before + 2 &&
                       ui_thread_last_violation() == QStringLiteral("FontPackPage::options_for"),
-                  QStringLiteral("UI 线程守卫逐条记账（%1→%2，最近一条=%3）")
+                  QStringLiteral("P17-1 03 F-01：UI 线程守卫逐条记账（%1→%2，最近一条=%3）")
                       .arg(violations_before)
                       .arg(ui_thread_violation_count())
                       .arg(ui_thread_last_violation()));
@@ -9134,6 +10244,10 @@ SmokeResult run_smoke() {
         QDir(bad_dir).removeRecursively();
         QDir().mkpath(bad_dir);
         {
+            // ★★ 决策 1（C ABI 退净）：夹具从"坏 DLL"换成"**坏 .py**" ——
+            //   现在唯一会被扫描的是 `*.py`，坏 DLL 连扫都不会被扫到（也就不会有 registration_errors）。
+            //   ★ 顺带记一条真相（构建日志里出现过）：包里那条 `not_a_plugin.dll: LoadLibrary 失败（错误码 193）`
+            //     是**别的夹具**（`xrkit_test_plugin.dll` 时代）留下的日志，不是这条判据。
             std::ofstream out((bad_dir + QStringLiteral("/bad_plugin.py")).toStdString(),
                               std::ios::binary | std::ios::trunc);
             out << "def register(api):\n"
@@ -9162,6 +10276,8 @@ SmokeResult run_smoke() {
         QDir(empty_dir).removeRecursively();
         QDir(bad_dir).removeRecursively();
 
+        // ★ 2026-11-09（用户口径）：缺前置的插件**启动期自动禁用**（不调 register，不算加载失败），
+        //   并把清单交给插件管理器（离屏自检不弹窗，只断"禁用清单到了 Hub"）。
         const QString deps_dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_plugins_deps"));
         QDir(deps_dir).removeRecursively();
         QDir().mkpath(deps_dir);
@@ -9184,6 +10300,13 @@ SmokeResult run_smoke() {
         QDir(deps_dir).removeRecursively();
     }
 
+    // ⑬ ★★ Windows 版本资源（VERSIONINFO）——用户 2026-10-04 口径：exe "完全没有元数据、也没有签名"
+    //   是杀软误报的一半根因。判据落在**真实资源字节**上（读本进程 exe 的资源，不是看源码里写没写 .rc）：
+    //     · 三字段非空：ProductName / FileDescription / FileVersion —— 资源没挂上/挂错目标就红；
+    //     · FileVersion == core::version_string() 的版本号部分 —— **同一个进程里现取现比**：
+    //       在 .rc 里手写一个旧版本串 ⇒ 这里立刻红（.rc 与 version.h 的漂移另由门禁
+    //       `gen_winres.py --check` 拦；兄弟产物 CLI / 构建器由门禁 [30] 一起查）。
+    //       用户原话："版本只有一个事实来源，别处不许复制版本串"。
 #if defined(_WIN32)
     {
         const QString product = exe_version_field(QStringLiteral("ProductName"));
@@ -9212,6 +10335,15 @@ SmokeResult run_smoke() {
     }
 #endif
 
+    // ⑭ ★★ 2026-10-05 **像素级锁**：用户对着裁剪图说「那个露出深灰色底板的设计需要重做或者
+    //   改掉，很丑」「很多控件会露出深灰色的底板」「很多下拉栏设计太丑了」「勾就勾」。
+    //   机制（本轮实测）：泛化规则 `QWidget { background: @{bg}; }` 命中"没写 QSS 的裸容器"
+    //   （`path_row()` 的行容器、`TaskShell::panel()`、页视口…），容器自己涂了一层比卡片更深的
+    //   灰，又只露出**标签背后那一块** ⇒ 就是那块"缺了一块"的深灰圆角底板。
+    //   判据不靠肉眼：**把真实控件渲染成图，逐像素比**。
+    //     ① 行容器"标签区"的底色 == 卡片底色（`surface2`）—— 改回旧样式立刻红；
+    //     ② 同类容器（TaskShell 面板）里不许存在"整块 == `bg`"的填充；
+    //     ③ 下拉框 / 勾选框：控件矩形内**不许有与所在面板底色不同的整块填充**。
     {
         const auto color_of = [](const char* role) {
             return QColor(QString::fromUtf8(
@@ -9239,6 +10371,8 @@ SmokeResult run_smoke() {
                     best = it.key();
                 }
             }
+            // ★ 必须走 `fromRgba`：`QColor(QRgb)` 会把 **alpha 丢掉**（全透明区域会变成
+            //   "不透明的黑"）⇒ 把"容器没涂底"误判成"容器涂了 #000000"（本轮实测踩过一次）。
             return QColor::fromRgba(best);
         };
         // 一块区域里有几个"整块填充色"（同一颜色出现 >= 8 次算一块）—— 用来断言
@@ -9271,6 +10405,9 @@ SmokeResult run_smoke() {
         style_hub.resize(1600, 1000);
         style_hub.show();
         style_hub.set_current_page(5);   // 汉化包生成页（用户截图那一页：三条路径行 + 下拉 + 勾选框）
+        // ★★ 2026-10-06（审计处理批·0-3 之 B1-9）：下面这个 3 轮布局循环**未判空即解引用**
+        //   `style_hub.layout()->activate()` —— 壳的顶层布局真丢了（正是"排版回归"那种情形）
+        //   先崩而不是先判红。判据钉住它，崩之前先给出那条红。
         check(style_hub.layout() != nullptr,
               QStringLiteral("⑭ 前提：壳的顶层布局存在（nullptr ⇒ 下面全部像素判据没意义）"));
         for (int pass = 0; style_hub.layout() != nullptr && pass < 3; ++pass) {
@@ -9281,6 +10418,20 @@ SmokeResult run_smoke() {
             QApplication::processEvents();
         }
 
+        // ① 标签背后的底板：**字段行容器**（`DropZones::attach_row` 统一挂 `field_row` 名字，
+        //    六个页面都走这一条）自己不许涂底 —— 涂了就是用户截图里标签背后那块深灰圆角。
+        //
+        // ★★★ 2026-10-23（用户口径，替换"候选集为空就红"的一刀切）：**三态**
+        //     · PASS            ＝ 该页**有预期行**且量到了行；
+        //     · PRODUCT_FAIL    ＝ 有预期行却是 0（或标签带涂了底）—— 只有这一种是产品红；
+        //     · NOT_COVERED     ＝ 该页本来就没有字段行 / 页没建出来 / 不是当前页 ⇒ 单独计数，不冒充红；
+        //     · GATE_SELF_FAIL  ＝ **对照组**也为 0（判据/环境坏）⇒ 记 NOT_COVERED 并**点名**，
+        //                          绝不让"判据自己坏了"伪装成"产品坏了"。
+        //   对照组＝内置 `fs` 页（最简、永远存在）。若 fs 为 0 而**别的内置页**量到行 ⇒ 判据没坏
+        //   ⇒ fs 那 0 行算产品红；若**所有页**都 0 行 ⇒ 判据/环境坏（GATE_SELF_FAIL）。
+        //   期望值来自**设计**（`attach_row` 的调用点 × 该 helper 的调用次数）：
+        //   fs 1（另一行在"封包"标签页上，同一时刻不可见）/ convert 2 / text 2 / xml 2 /
+        //   video 3 / fontpack 3。
         struct ExpectedRow {
             const char* id;
             int rows;
@@ -9322,6 +10473,10 @@ SmokeResult run_smoke() {
                 QApplication::processEvents();
             }
             int scanned = 0;
+            // ★★★ 2026-10-27（用户：「一个有黑底，一个没有」就这样从我眼皮下漏过去）：
+            //   原来只扫 `objectName == "field_row"` —— 页面只要把行容器**改个名字**，
+            //   这块底板就扫不到（我那行就是这么漏的）。现在改成
+            //   **按名字 ∪ 按 `DropZones` 注册的容器**（注册是真源，名字只是 QSS 的约定）。
             QList<QWidget*> row_containers;
             auto* page_widget = style_hub.stack()->widget(page_index);
             if (auto* as_page = dynamic_cast<PageBase*>(page_widget)) {
@@ -9403,6 +10558,11 @@ SmokeResult run_smoke() {
                       .arg(plate_detail.isEmpty() ? QStringLiteral("无") : plate_detail));
         }
         if (pages_skipped > 0) {
+            // ★★ 2026-10-23（用户口径的细化）：**"不适用" ≠ "未覆盖"**。
+            //   `pages_measured == 0` 时本判据的**主体不存在**（例如判据 ④ 的抬夹具形态：六页
+            //   全被插件页顶替 ⇒ 本 Hub 里一个内置页都没有）⇒ 记一条**可见的 note**，但**不**
+            //   计 `not_covered`（否则"判据不适用"会让消费侧永远拿不到 PASS，反而逼人放宽判据）。
+            //   真正算未覆盖的是上面那条"对照组/全部页都为 0"（判据或环境不成立）。
             const bool applicable = pages_measured > 0;
             const QString detail = QStringLiteral("⑭ 字段行判据：%1 页不适用（%2）")
                                        .arg(pages_skipped)
@@ -9449,8 +10609,10 @@ SmokeResult run_smoke() {
         // ③ 下拉框：控件矩形内不许有"与面板底色不同的整块填充"
         {
             int offenders = 0;
-            int combos_scanned = 0;
+            int combos_scanned = 0;   // ★ 候选样本数（B1-5）
             QString detail;
+            // ★★ 2026-10-27（摘掉「文本提取」页之后）：**逐页切过去再扫** ——
+            //   只看当前页会得到 0 个样本（fs 页没有下拉），判据会变成"恒红"。
             const int keep_index = style_hub.stack()->currentIndex();
             for (int page_index = 0; page_index < style_hub.stack()->count(); ++page_index) {
                 style_hub.stack()->setCurrentIndex(page_index);
@@ -9486,6 +10648,9 @@ SmokeResult run_smoke() {
         //    未选中态**不许**有勾。判据：把方框渲染到哨兵底上，数"勾色像素"。
         {
             const QColor mark = color_of("text");
+            // ★ 判据用**亮度**而不是"精确等于令牌色"：勾是**抗锯齿**画的，一笔里只有少数像素
+            //   恰好等于纯色（实测 7/14px 框）。亮笔画 vs 深底（`entry_bg`/`selected` 都在
+            //   #23262a~#31363b）在本主题下分得很开，所以"亮像素数"既稳又能判红。
             const auto mark_pixels = [indicator = QSize(px(14), px(14))](bool on) {
                 QStyleOptionButton option;
                 option.rect = QRect(0, 0, indicator.width(), indicator.height());
@@ -9509,6 +10674,11 @@ SmokeResult run_smoke() {
             };
             const int on_hits = mark_pixels(true);
             const int off_hits = mark_pixels(false);
+            // ★★ 2026-10-06（审计处理批·0-3 之 B1-5）：下条判据是"选中态至少 12 个亮像素"，
+            //   修前**没有**"这一笔真的画出来了"的自证 —— 一旦 `PE_IndicatorCheckBox` 不再被
+            //   本项目样式接管（或探针尺寸退化成 0），`on_hits` 与 `off_hits` 会**一起**变成 0，
+            //   而 `off_hits <= 2` 照样绿 ⇒ "没画勾"被读成"未选中态正确"。
+            //   现在先钉住"画出来的东西有内容、且选中态严格多于未选中态"。
             check(on_hits > 0 && off_hits >= 0 && on_hits > off_hits,
                   QStringLiteral("⑭ 勾选框探针**真的画出了东西**（选中 %1 / 未选中 %2；两者同为 0 ⇒ "
                                  "primitive 没被接管，下面那条判据就是空转）")
@@ -9536,39 +10706,62 @@ SmokeResult run_smoke() {
         }
     }
 
+    // ═══════════════════════════════════════════════════════════════════════
+    // ★★ 2026-10-06（D2 批）：编码转换补齐 / XML 详情栏与多列 / 系统字体选择器
+    //
+    // 这一批的判据都按"能不能判红"来写：把新东西拆掉、把旧行为改回去，下面任意一条
+    // 都会立刻变红（每条的红/绿原始输出见交付报告）。三组的共同口径：
+    //   · **零静默**：跳过/排除/失败/降级都要能读出计数或理由；
+    //   · **同类东西一套组件**：批处理在 `engine::text::batch`、表格装配在 `pair_tree.h`、
+    //     字体判据在 `engine::font`、起点判据在 `dialog_start.h` —— 页面里**不许**再抄一份。
+    // ═══════════════════════════════════════════════════════════════════════
 
+    // ★★ P17-87（§四·9）：**真 GUI 那条路**（`install_encoding_confirm_modal`）也验一下。
+    //   上面那批用的是自检自己的**替身**确认器（验"引擎真的会问"）；这里验"宿主真的把
+    //   **模态确认装上了**"。做法刻意**不弹真窗口**（那会在离屏无人值守里阻塞）：
+    //   ① 撤掉替身 ⇒ `has_encoding_confirm()` 必须为假（＝"没有窗口可弹"那个状态）；
+    //   ② 真建一个 `ConvertPage`（构造期注入）⇒ 必须变真 —— 这条就是"页面把模态接上了"的接线判据，
+    //      **有牙**：把 `ConvertPage` 构造里那句 `install_encoding_confirm_modal(this);` 删掉 ⇒ 立刻红。
     {
         etxt::set_encoding_confirm(nullptr);
         check(!etxt::has_encoding_confirm(),
-              QStringLiteral("没有宿主注入时必须是「没有窗口可弹」（has_encoding_confirm=%1）")
+              QStringLiteral("P17-87 没有宿主注入时必须是「没有窗口可弹」（has_encoding_confirm=%1）")
                   .arg(etxt::has_encoding_confirm() ? 1 : 0));
+        // ★ 页面**立刻销毁**（作用域）—— 它那个确认器捕获了 `this`，页面一走就必须撤
+        //   （现在由 `~ConvertPage` 负责；否则进程级留着指向死窗口的回调 ⇒ 自检会卡在真模态上）。
         {
             ConvertPage modal_page;
             check(etxt::has_encoding_confirm(),
-                  QStringLiteral("编码转换页构造时必须**注入模态确认器**（真 GUI 那条路）"));
+                  QStringLiteral("P17-87 编码转换页构造时必须**注入模态确认器**（真 GUI 那条路）"));
         }
         check(!etxt::has_encoding_confirm(),
-              QStringLiteral("页面销毁后不许留下指向死窗口的确认器（析构必须撤）"));
+              QStringLiteral("P17-87 页面销毁后不许留下指向死窗口的确认器（析构必须撤）"));
         // 把替身装回来（后面的块还要用）
         smoke_confirm.install();
     }
 
+    // ── （D2-①）编码转换页：1.x 那 9 处"不必要阉割"逐条回接 ─────────────────
+    // ★★ P17-87（§四·9）：这一批里的转换/批处理判据都是 auto ⇒ 靠上面那个**管到函数结束**的
+    //   替身确认器（`smoke_confirm`）挡住真模态；这里不再重复装（重复装＝互相撤，反而出错）。
     {
         ConvertPage page;
         page.resize(900, page_min_h());
         page.show();
         QApplication::processEvents();
 
+        // ① 新控件在位且**默认值照 1.x**：扩展名 `.xml`、递归**开**、备份**开**、排除空
         check(page.ext_edit() != nullptr && page.ext_edit()->text() == QStringLiteral(".xml"),
-              QStringLiteral("扩展名默认 `.xml`（实得「%1」）")
+              QStringLiteral("D2① 扩展名默认 `.xml`（实得「%1」）")
                   .arg(page.ext_edit() == nullptr ? QString() : page.ext_edit()->text()));
         check(page.recursive_box() != nullptr && page.recursive_box()->isChecked(),
-              QStringLiteral("递归子目录**默认开**"));
+              QStringLiteral("D2② 递归子目录**默认开**（1.x `:70` value=True）"));
         check(page.backup_box() != nullptr && page.backup_box()->isChecked(),
-              QStringLiteral("备份**默认开**"));
+              QStringLiteral("D2③ 备份**默认开**（1.x `:71` value=True）"));
         check(page.exclude_edit() != nullptr && page.exclude_edit()->text().isEmpty(),
-              QStringLiteral("排除模式默认为空"));
+              QStringLiteral("D2④ 排除模式默认为空"));
 
+        // 附：★ `ascii` 只在**目标**编码里（1.x 目标下拉有它、源下拉没有）；
+        //     引擎侧的有损编解码对拍见 `tests/golden_lossy_codec.py`（补对拍时抓到真缺陷）。
         const auto has_item = [](QComboBox* combo, const QString& text) {
             if (combo == nullptr) return false;
             for (int i = 0; i < combo->count(); ++i) {
@@ -9577,22 +10770,27 @@ SmokeResult run_smoke() {
             return false;
         };
         check(has_item(page.target_combo(), QStringLiteral("ascii")),
-              QStringLiteral("附 目标编码下拉里有 ascii"));
+              QStringLiteral("D2附 目标编码下拉里有 ascii（1.x 目标表里有它）"));
         check(!has_item(page.source_combo(), QStringLiteral("ascii")),
-              QStringLiteral("附 源编码下拉里**没有** ascii"));
+              QStringLiteral("D2附 源编码下拉里**没有** ascii（源是猜的，1.x 源表里也没有）"));
         check(page.target_combo() != nullptr &&
                   page.target_combo()->currentData().toString() == QStringLiteral("utf-8"),
-              QStringLiteral("附 目标编码默认仍是 utf-8"));
+              QStringLiteral("D2附 目标编码默认仍是 utf-8"));
 
+        // ── （D3）三张东亚表上架：下拉里出现三项，且**与引擎编码名一一对应** ──
+        //   ★ 判据写"一一对应"不是"包含"：下拉的 itemData 必须是**引擎那三个常量本身**
+        //     （`etxt::kBig5/kShiftJis/kEucKr` 的字面值），否则界面选了 `big5`、
+        //     引擎收到的是别的名字，就会静默落到"未知编码"。
+        //     拆掉源表里的对应项 ⇒ 下面任意一条立刻红。
         {
             const char* kNew[] = {etxt::kBig5, etxt::kShiftJis, etxt::kEucKr};
             for (const char* name : kNew) {
                 const QString want = QString::fromUtf8(name);
                 check(has_item(page.source_combo(), want),
-                      QStringLiteral("源编码下拉里有 %1")
+                      QStringLiteral("D3① 源编码下拉里有 %1（1.x ENCODING_CHOICES 源侧有它）")
                           .arg(want));
                 check(has_item(page.target_combo(), want),
-                      QStringLiteral("目标编码下拉里也有 %1（引擎两侧都实现了）").arg(want));
+                      QStringLiteral("D3① 目标编码下拉里也有 %1（引擎两侧都实现了）").arg(want));
                 // 一一对应：下拉项 data → 页面取到的编码名
                 int idx = -1;
                 for (int i = 0; i < page.source_combo()->count(); ++i) {
@@ -9601,18 +10799,18 @@ SmokeResult run_smoke() {
                         break;
                     }
                 }
-                check(idx >= 0, QStringLiteral("源下拉里能定位到 %1").arg(want));
+                check(idx >= 0, QStringLiteral("D3② 源下拉里能定位到 %1").arg(want));
                 if (idx >= 0) {
                     const int keep = page.source_combo()->currentIndex();
                     page.source_combo()->setCurrentIndex(idx);
                     check(QString::fromStdString(page.current_source_encoding()) == want,
-                          QStringLiteral("源下拉选中 %1 ⇒ 交给引擎的编码名就是 %1（实得 %2）")
+                          QStringLiteral("D3② 源下拉选中 %1 ⇒ 交给引擎的编码名就是 %1（实得 %2）")
                               .arg(want)
                               .arg(QString::fromStdString(page.current_source_encoding())));
                     page.source_combo()->setCurrentIndex(keep);
                 }
             }
-            // 三项**顺序**与 ENCODING_CHOICES 一致（gb2312 之后、windows-1251 之前）
+            // 三项**顺序**与 1.x 的 ENCODING_CHOICES 一致（gb2312 之后、windows-1251 之前）
             const QStringList want_order = {QStringLiteral("big5"),
                                             QStringLiteral("shift_jis"),
                                             QStringLiteral("euc-kr")};
@@ -9625,12 +10823,16 @@ SmokeResult run_smoke() {
                 }
             }
             check(got_order == want_order,
-                  QStringLiteral("三项在源下拉里的相对顺序照 ENCODING_CHOICES"
+                  QStringLiteral("D3③ 三项在源下拉里的相对顺序照 1.x 的 ENCODING_CHOICES"
                                  "（big5 → shift_jis → euc-kr，实得 %1）")
                       .arg(got_order.join(QStringLiteral(" → "))));
             check(!has_item(page.source_combo(), QStringLiteral("ascii")),
-                  QStringLiteral("附 加了三个新项之后，源下拉里**仍然没有** ascii"));
+                  QStringLiteral("D2附 加了三个新项之后，源下拉里**仍然没有** ascii"));
 
+            // ★ 全库"编码名列表"同类搜索的落点：XML 校对页也有一张编码下拉，但它的
+            //   模型是 **1.x `xml_compare_app.py:302` 的 `ENCODINGS`**（六项，**不含**
+            //   big5/shift_jis/euc-kr）⇒ 那一页**故意不动**，这里把它钉住，免得日后
+            //   有人"顺手统一"成转换页那张表（那会偏离 1.x 的界面口径）。
             {
                 XmlPage xml;
                 xml.show();
@@ -9645,31 +10847,34 @@ SmokeResult run_smoke() {
                 for (const char* name : kNew) {
                     const QString want = QString::fromUtf8(name);
                     check(!enc_has(want),
-                          QStringLiteral("XML 校对页的编码下拉**不含** %1"
-                                         "")
+                          QStringLiteral("D3④ XML 校对页的编码下拉**不含** %1"
+                                         "（1.x 那一页的 ENCODINGS 只有六项）")
                               .arg(want));
                 }
                 check(enc_has(QStringLiteral("windows-1251")),
-                      QStringLiteral("XML 校对页的编码下拉仍是 那六项之一"));
+                      QStringLiteral("D3④ XML 校对页的编码下拉仍是 1.x 那六项之一"));
                 xml.close();
             }
         }
 
+        // ③ 输出目录非空 ⇒ 备份勾选框**禁用且取消勾选**（1.x `on_output_dir_change` `:575-580`）
         page.output_edit()->setText(QStringLiteral("E:/xrkit_d2_out"));
         check(!page.backup_box()->isEnabled() && !page.backup_box()->isChecked(),
-              QStringLiteral("输出目录非空 ⇒ 备份禁用且取消勾选（实得 enabled=%1 checked=%2）")
+              QStringLiteral("D2③ 输出目录非空 ⇒ 备份禁用且取消勾选（实得 enabled=%1 checked=%2）")
                   .arg(page.backup_box()->isEnabled() ? 1 : 0)
                   .arg(page.backup_box()->isChecked() ? 1 : 0));
         page.output_edit()->clear();
         check(page.backup_box()->isEnabled(),
-              QStringLiteral("输出目录清空 ⇒ 备份勾选框恢复可点"));
+              QStringLiteral("D2③ 输出目录清空 ⇒ 备份勾选框恢复可点"));
 
+        // ②⑥⑦⑧⑨ 五颗"1.x 有、2.x 没有"的按钮都在
         check(page.restore_button() != nullptr && page.clear_backup_button() != nullptr &&
                   page.open_output_button() != nullptr && page.export_button() != nullptr,
-              QStringLiteral("⑦⑧⑨ 恢复备份/清空备份/打开输出/导出统计四颗按钮都在"));
+              QStringLiteral("D2⑥⑦⑧⑨ 恢复备份/清空备份/打开输出/导出统计四颗按钮都在"));
 
+        // ★ 「取消」要**先确认**（1.x `:629-637` `askyesno`）—— 确认钩子挂在**共用**任务壳上
         check(page.task() != nullptr && page.task()->has_cancel_confirm(),
-              QStringLiteral("取消确认钩子挂上了"));
+              QStringLiteral("D2⑤ 取消确认钩子挂上了（1.x 取消前 askyesno）"));
         {
             bool asked = false;
             page.task()->set_cancel_confirm([&asked] {
@@ -9681,7 +10886,7 @@ SmokeResult run_smoke() {
             });
             page.task()->cancel_button()->click();
             check(asked && !page.task()->cancel_requested(),
-                  QStringLiteral("点取消时先确认；答「否」⇒ 不置位、不留痕"));
+                  QStringLiteral("D2⑤ 点取消时先确认；答「否」⇒ 不置位、不留痕"));
             for (int i = 0; i < 200 && page.task()->running(); ++i) {
                 QThread::msleep(5);
                 QApplication::processEvents();
@@ -9698,7 +10903,7 @@ SmokeResult run_smoke() {
             if (!file.open(QIODevice::WriteOnly)) return;
             file.write(body);
         };
-        // 源是 cp1251 的俄文 XML 声明；子目录中的 XML 也必须被扫描到。
+        // 源是 cp1251 的俄文 XML 声明；子目录里再放一个 —— **旧实现只读顶层，会静默漏掉它**
         const QByteArray cp1251_decl = "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<r>\n"
                                        "<s id=\"a\">\xCF\xF0\xE8\xE2\xE5\xF2</s>\n</r>\n";
         write_file(root + QStringLiteral("/top.xml"), cp1251_decl);
@@ -9708,6 +10913,8 @@ SmokeResult run_smoke() {
 
         page.source_edit()->setText(root);
         page.exclude_edit()->setText(QStringLiteral("*temp*"));
+        // 1.x 的备份勾选框被"输出目录非空"取消过之后**不会自己勾回来**（它只恢复可点）
+        // ⇒ 原地转换这一轮要显式勾上（这正是 1.x 的行为，不是绕过）
         page.backup_box()->setChecked(true);
         page.start_button()->click();
         for (int i = 0; i < 600 && page.task()->running(); ++i) {
@@ -9717,23 +10924,25 @@ SmokeResult run_smoke() {
         QApplication::processEvents();
         const etxt::BatchOutcome outcome = page.last_outcome();
         check(page.last_scan_text().contains(QStringLiteral("递归 2 层")),
-              QStringLiteral("台账报出递归层数（%1）").arg(page.last_scan_text()));
+              QStringLiteral("D2② 台账报出递归层数（%1）").arg(page.last_scan_text()));
         check(outcome.collect.skipped_excluded == 1 && outcome.collect.skipped_ext == 1,
-              QStringLiteral("排除/后缀不符各自记账（排除 %1 / 后缀 %2）")
+              QStringLiteral("D2④ 排除/后缀不符各自记账（排除 %1 / 后缀 %2）")
                   .arg(outcome.collect.skipped_excluded)
                   .arg(outcome.collect.skipped_ext));
+        // ★★ 这一条就是"子目录被静默漏掉"那个缺陷的锁：候选必须是 2 个（顶层 + 子目录）
         check(outcome.candidates == 2 && outcome.success == 2,
-              QStringLiteral("**递归进子目录**：候选 %1（应为 2）、成功 %2")
+              QStringLiteral("D2② **递归进子目录**：候选 %1（应为 2）、成功 %2")
                   .arg(outcome.candidates)
                   .arg(outcome.success));
         const bool saw_deep = outcome.processed == 2 && QFileInfo::exists(root + QStringLiteral("/sub/deep.xml"));
         check(saw_deep && outcome.collect.depth == 2,
-              QStringLiteral("台账里的层数 = 2（实得 %1）").arg(outcome.collect.depth));
+              QStringLiteral("D2② 台账里的层数 = 2（实得 %1）").arg(outcome.collect.depth));
         // ③ 备份落在 `源目录\backup\<相对路径>.bak`
         check(QFileInfo::exists(root + QStringLiteral("/backup/top.xml.bak")) &&
                   QFileInfo::exists(root + QStringLiteral("/backup/sub/deep.xml.bak")),
-              QStringLiteral("备份落在 源目录\\backup\\<相对路径>.bak（新增 %1 个）")
+              QStringLiteral("D2③ 备份落在 源目录\\backup\\<相对路径>.bak（新增 %1 个）")
                   .arg(outcome.backed_up));
+        // ★ 输出目录模式要**保留相对结构**（否则不同子目录的同名文件会互相覆盖）
         page.output_edit()->setText(root + QStringLiteral("/out"));
         page.source_edit()->setText(root);
         page.start_button()->click();
@@ -9743,26 +10952,27 @@ SmokeResult run_smoke() {
         }
         QApplication::processEvents();
         check(QFileInfo::exists(root + QStringLiteral("/out/sub/deep.xml")),
-              QStringLiteral("输出目录保留相对结构（out/sub/deep.xml 在）"));
+              QStringLiteral("D2② 输出目录保留相对结构（out/sub/deep.xml 在）"));
 
-        check(page.stats_ready(), QStringLiteral("跑完一批后有统计快照"));
+        // ⑨ 导出统计：utf-8-sig + 字段与 1.x 同序
+        check(page.stats_ready(), QStringLiteral("D2⑨ 跑完一批后有统计快照"));
         const QString csv = root + QStringLiteral("/stats.csv");
         QString problem;
-        check(page.export_stats(csv, &problem), QStringLiteral("导出统计成功（%1）").arg(problem));
+        check(page.export_stats(csv, &problem), QStringLiteral("D2⑨ 导出统计成功（%1）").arg(problem));
         {
             QFile file(csv);
             if (file.open(QIODevice::ReadOnly)) {
                 const QByteArray body = file.readAll();
                 const QString text = QString::fromUtf8(body);
-                check(body.startsWith("\xEF\xBB\xBF"), QStringLiteral("统计 CSV 是 utf-8-sig"));
+                check(body.startsWith("\xEF\xBB\xBF"), QStringLiteral("D2⑨ 统计 CSV 是 utf-8-sig"));
                 check(text.contains(QStringLiteral("编码转换统计报告")),
-                      QStringLiteral("统计 CSV 有标题行"));
+                      QStringLiteral("D2⑨ 统计 CSV 有标题行"));
                 check(text.contains(QStringLiteral("输出目录,")) &&
                           text.contains(QStringLiteral("耗时,")) &&
                           text.contains(QStringLiteral("候选文件数,")),
-                      QStringLiteral("统计 CSV 有 的那几行"));
+                      QStringLiteral("D2⑨ 统计 CSV 有 1.x 的那几行"));
             } else {
-                check(false, QStringLiteral("统计 CSV 读不回来"));
+                check(false, QStringLiteral("D2⑨ 统计 CSV 读不回来"));
             }
         }
 
@@ -9782,7 +10992,7 @@ SmokeResult run_smoke() {
             QByteArray got;
             if (back.open(QIODevice::ReadOnly)) got = back.readAll();
             check(got == good,
-                  QStringLiteral("恢复备份把内容还原（实得 %1 字节，应为 %2）")
+                  QStringLiteral("D2⑥ 恢复备份把内容还原（实得 %1 字节，应为 %2）")
                       .arg(got.size())
                       .arg(good.size()));
         }
@@ -9797,7 +11007,7 @@ SmokeResult run_smoke() {
             check(!QFileInfo::exists(root + QStringLiteral("/backup/top.xml.bak")) &&
                       page.status() != nullptr &&
                       page.status()->text().contains(QStringLiteral("清空完成")),
-                  QStringLiteral("清空备份真的删了且报数（状态栏「%1」）")
+                  QStringLiteral("D2⑦ 清空备份真的删了且报数（状态栏「%1」）")
                       .arg(page.status() == nullptr ? QString() : page.status()->text()));
         }
         // ⑧ 打开输出：目录不存在要**明确说**（不许点了没反应）
@@ -9805,21 +11015,22 @@ SmokeResult run_smoke() {
         page.open_output();
         check(page.status() != nullptr &&
                   page.status()->text().contains(QStringLiteral("目录不存在")),
-              QStringLiteral("打开输出：目录不存在时说清楚（「%1」）")
+              QStringLiteral("D2⑧ 打开输出：目录不存在时说清楚（「%1」）")
                   .arg(page.status() == nullptr ? QString() : page.status()->text()));
         QDir(root).removeRecursively();
         page.hide();
     }
 
-    // ── （-②）XML 校对页：结果表多列 + 详情栏 + 逐条复制id + 双击弹窗 ──────
+    // ── （D2-②）XML 校对页：结果表多列 + 详情栏 + 逐条复制id + 双击弹窗 ──────
     {
         namespace exml = xrkit::engine::xml;
         XmlPage page;
         page.resize(980, page_min_h());
         page.show();
         QApplication::processEvents();
+        // 1.x `:965-971` `_hide_detail`：没选中行时详情栏**不占位**
         check(page.detail_panel() != nullptr && !page.detail_panel()->isVisible(),
-              QStringLiteral("-XML 未选中时详情栏不占位"));
+              QStringLiteral("D2-XML 未选中时详情栏不占位（1.x `_hide_detail`）"));
 
         const QString root = QDir::temp().filePath(QStringLiteral("xrkit_smoke_d2_xml"));
         QDir(root).removeRecursively();
@@ -9840,10 +11051,11 @@ SmokeResult run_smoke() {
         page.select_visible_row(0);
         QApplication::processEvents();
 
+        // 10.1/★ 多列：列数/列头/列策略**来自模式声明**（1.x `_apply_columns`）
         const exml::XmlModeSpec* spec = exml::find_mode(page.current_mode_key());
         check(page.result_tree() != nullptr && spec != nullptr &&
                   page.result_tree()->columnCount() == static_cast<int>(spec->columns.size()),
-              QStringLiteral("-XML 结果表列数 = 模式声明（实得 %1 / 声明 %2）")
+              QStringLiteral("D2-XML 结果表列数 = 模式声明（实得 %1 / 声明 %2）")
                   .arg(page.result_tree() == nullptr ? -1 : page.result_tree()->columnCount())
                   .arg(spec == nullptr ? -1 : static_cast<int>(spec->columns.size())));
         if (page.result_tree() != nullptr && spec != nullptr) {
@@ -9854,7 +11066,7 @@ SmokeResult run_smoke() {
                     headers_ok = false;
                 }
             }
-            check(headers_ok, QStringLiteral("-XML 表头文本逐列等于模式声明"));
+            check(headers_ok, QStringLiteral("D2-XML 表头文本逐列等于模式声明"));
             // 列策略：一律 Interactive ＋ **末列吃剩余宽度**（用户 09-29 口径；
             // 把某列设成 Stretch ⇒ 丢掉"列可拖"，这条立刻红）
             int stretched = 0;
@@ -9870,58 +11082,67 @@ SmokeResult run_smoke() {
             }
             if (page.result_tree()->header()->stretchLastSection()) ++stretched;
             check(all_interactive && stretched == 1,
-                  QStringLiteral("-XML 列策略＝一律 Interactive ＋ 末列拉伸（stretch=%1 all_interactive=%2）")
+                  QStringLiteral("D2-XML 列策略＝一律 Interactive ＋ 末列拉伸（stretch=%1 all_interactive=%2）")
                       .arg(stretched)
                       .arg(all_interactive ? 1 : 0));
             // 行数与筛后行数一致；第 0 行第 0 列就是 rel（表格与 row_text 同源）
             check(page.result_tree()->topLevelItemCount() == page.visible_count(),
-                  QStringLiteral("-XML 表格行数 = 筛后行数（%1 / %2）")
+                  QStringLiteral("D2-XML 表格行数 = 筛后行数（%1 / %2）")
                       .arg(page.result_tree()->topLevelItemCount())
                       .arg(page.visible_count()));
         }
 
         // ② 选中 ⇒ 详情栏出现：头行 `[ rel ] ✓/✗ …`、正文非空、逐条 id 列表行数对得上
         check(page.detail_panel() != nullptr && page.detail_panel()->isVisible(),
-              QStringLiteral("-XML 选中一行 ⇒ 详情栏出现"));
+              QStringLiteral("D2-XML 选中一行 ⇒ 详情栏出现（1.x `_show_detail`）"));
         const QString head = page.detail_head() == nullptr ? QString() : page.detail_head()->text();
         check(head.startsWith(QStringLiteral("[ ")) &&
                   (head.contains(QStringLiteral("✗")) || head.contains(QStringLiteral("✓"))) &&
                   head.contains(QStringLiteral("ID 数: A=")),
-              QStringLiteral("-XML 头行形如 `[ rel ] ✗ 状态 ID 数: A= B=`（实得「%1」）").arg(head));
+              QStringLiteral("D2-XML 头行形如 `[ rel ] ✗ 状态 ID 数: A= B=`（实得「%1」）").arg(head));
         check(page.detail_view() != nullptr && !page.detail_view()->toPlainText().isEmpty(),
-              QStringLiteral("-XML 详情正文非空（%1 字节）")
+              QStringLiteral("D2-XML 详情正文非空（%1 字节）")
                   .arg(page.detail_view() == nullptr ? 0
                                                      : page.detail_view()->toPlainText().size()));
         const std::vector<XmlDetailId> ids = page.detail_ids_for(page.selected_visible_row());
         check(page.id_list() != nullptr &&
                   page.id_list()->topLevelItemCount() == static_cast<int>(ids.size()) &&
                   !ids.empty(),
-              QStringLiteral("-XML 逐条 id 列表行数 = 该行差异 id 数（%1 / %2）")
+              QStringLiteral("D2-XML 逐条 id 列表行数 = 该行差异 id 数（%1 / %2）")
                   .arg(page.id_list() == nullptr ? -1 : page.id_list()->topLevelItemCount())
                   .arg(ids.size()));
+        // ★ 每行一个「复制id」按钮 ⇒ 点它真的进剪贴板（1.x `:1183`/`_copy_one_id`）
+        // ★★ 2026-10-06（审计处理批·0-3 之 B1-9）：修前 `!ids.empty()` 只是**上一句里的断言**、
+        //   不是控制流 ⇒ 夹具真退化（`ids` 为空而列表行数 > 0）时下面 `ids.front()` 是空 vector
+        //   取下标（UB/崩溃）。现在把"ids 非空"也写进控制流条件里。
         if (page.id_list() != nullptr && page.id_list()->topLevelItemCount() > 0 && !ids.empty()) {
             QTreeWidgetItem* item = page.id_list()->topLevelItem(0);
+            // ★★ 2026-10-25 用户实测：按钮文字**被裁**（只看得见「:制」）⇒ 文案缩成「复制」、
+            //   外面包了一层容器做垂直居中（`setItemWidget` 会把控件拉伸到整个单元格）。
+            //   ⇒ 判据跟着改：从容器里按 objectName 找按钮；完整 id 必须落在 tooltip 里
+            //   （"看得见的短"与"拿得到的长"两件事都钉住，不是只放宽断言）。
             auto* cell = page.id_list()->itemWidget(item, 0);
             auto* button = cell != nullptr
                                ? cell->findChild<QPushButton*>(QStringLiteral("xml_copy_id"))
                                : nullptr;
             check(button != nullptr && button->text() == QStringLiteral("复制") &&
                       button->toolTip().contains(ids.front().id),
-                  QStringLiteral("-XML 每条 id 后面有「复制」按钮（完整 id 在 tooltip 里）"));
+                  QStringLiteral("D2-XML 每条 id 后面有「复制」按钮（完整 id 在 tooltip 里）"));
             if (button != nullptr) {
                 QGuiApplication::clipboard()->clear();
                 button->click();
                 check(QGuiApplication::clipboard()->text() == ids.front().id &&
                           page.status() != nullptr &&
                           page.status()->text().contains(QStringLiteral("已复制 id")),
-                      QStringLiteral("-XML 点「复制id」进剪贴板（实得「%1」，应为「%2」）")
+                      QStringLiteral("D2-XML 点「复制id」进剪贴板（实得「%1」，应为「%2」）")
                           .arg(QGuiApplication::clipboard()->text(), ids.front().id));
             }
         }
 
+        // ③ 双击 ⇒ 明细弹窗（1.x `:907-914`）：不 exec，只看内容
         {
             QDialog* dialog = page.make_detail_dialog(0, &page);
-            check(dialog != nullptr, QStringLiteral("-XML 双击能造出明细弹窗"));
+            check(dialog != nullptr, QStringLiteral("D2-XML 双击能造出明细弹窗"));
             if (dialog != nullptr) {
                 dialog->show();
                 QApplication::processEvents();
@@ -9929,23 +11150,24 @@ SmokeResult run_smoke() {
                 auto* list = dialog->findChild<QTreeWidget*>(QStringLiteral("xml_dialog_id_list"));
                 auto* head_label = dialog->findChild<QLabel*>(QStringLiteral("xml_dialog_head"));
                 check(text != nullptr && !text->toPlainText().isEmpty(),
-                      QStringLiteral("-XML 弹窗里有完整明细正文"));
+                      QStringLiteral("D2-XML 弹窗里有完整明细正文"));
                 check(list != nullptr && list->topLevelItemCount() == static_cast<int>(ids.size()),
-                      QStringLiteral("-XML 弹窗里也有逐条 id（%1）")
+                      QStringLiteral("D2-XML 弹窗里也有逐条 id（%1）")
                           .arg(list == nullptr ? -1 : list->topLevelItemCount()));
                 check(head_label != nullptr && head_label->text() == head,
-                      QStringLiteral("-XML 弹窗头行与详情栏**同一份**判据"));
+                      QStringLiteral("D2-XML 弹窗头行与详情栏**同一份**判据"));
                 check(page.make_detail_dialog(9999, &page) == nullptr,
-                      QStringLiteral("-XML 越界下标不造弹窗（不许空指针解引用）"));
+                      QStringLiteral("D2-XML 越界下标不造弹窗（不许空指针解引用）"));
                 dialog->close();
                 dialog->deleteLater();
             }
         }
 
+        // ★ 表格与 CSV **同源**（`cell_text` 唯一一份）：CSV 第一个数据格 == 表格第 0 行第 0 列
         {
             const QString csv = root + QStringLiteral("/same_source.csv");
-            check(page.export_csv(csv, QStringLiteral(" 00:00:00")),
-                  QStringLiteral("-XML 导出仍成功"));
+            check(page.export_csv(csv, QStringLiteral("2026-10-06 00:00:00")),
+                  QStringLiteral("D2-XML 导出仍成功"));
             QFile file(csv);
             QString body;
             if (file.open(QIODevice::ReadOnly)) body = QString::fromUtf8(file.readAll());
@@ -9957,14 +11179,14 @@ SmokeResult run_smoke() {
                     ? page.result_tree()->topLevelItem(0)->text(0)
                     : QString();
             check(!tree_cell.isEmpty() && first_cell.contains(tree_cell),
-                  QStringLiteral("-XML 表格与 CSV 同源（CSV「%1」/ 表格「%2」）")
+                  QStringLiteral("D2-XML 表格与 CSV 同源（CSV「%1」/ 表格「%2」）")
                       .arg(first_cell, tree_cell));
         }
         QDir(root).removeRecursively();
         page.hide();
     }
 
-    // ── （-③）汉化包生成页：系统字体选择器 / 尺寸档位 / 打开输出 / 语言后缀 ────
+    // ── （D2-③）汉化包生成页：系统字体选择器 / 尺寸档位 / 打开输出 / 语言后缀 ────
     {
         namespace fnt = xrkit::engine::font;
         FontPackPage page;
@@ -9972,18 +11194,22 @@ SmokeResult run_smoke() {
         page.show();
         QApplication::processEvents();
 
+        // ★ 1.x `toolkit_platform.system_font_dirs` `:222-234`：**不写死 C:\Windows**
+        //   ★★ P8a：目录清单的**唯一一份**在引擎（`system_dirs.cpp`），宿主门面与选择器都从它拿
+        //   —— 自检也直接问它，别再去摸一份"页面版"（那正是被抽掉的东西）。
         QStringList dirs;
         for (const std::string& dir : xrkit::engine::font::system_font_dirs()) {
             dirs << QString::fromStdString(dir);
         }
         const QString win_root = qEnvironmentVariable("SystemRoot");
-        check(!dirs.isEmpty(), QStringLiteral("-字体 系统字体目录非空（%1 个）").arg(dirs.size()));
+        check(!dirs.isEmpty(), QStringLiteral("D2-字体 系统字体目录非空（%1 个）").arg(dirs.size()));
         check(win_root.isEmpty() ||
                   QDir::cleanPath(dirs.first()) ==
                       QDir::cleanPath(QDir(win_root).filePath(QStringLiteral("Fonts"))),
-              QStringLiteral("-字体 第一个目录来自 %%SystemRoot%%（实得「%1」，SystemRoot=「%2」）")
+              QStringLiteral("D2-字体 第一个目录来自 %%SystemRoot%%（实得「%1」，SystemRoot=「%2」）")
                   .arg(dirs.isEmpty() ? QString() : dirs.first(), win_root));
 
+        // ★ 过滤：白名单后缀 + 文件名子串 + **完整路径**去重（1.x `:494-511`）
         const QStringList all_fonts = font_candidates(QString());
         const QStringList msyh_fonts = font_candidates(QStringLiteral("MSYH"));  // 大小写不敏感
         int bad_ext = 0;
@@ -9997,38 +11223,50 @@ SmokeResult run_smoke() {
             if (!name.contains(QStringLiteral("msyh"))) ++bad_keyword;
         }
         check(bad_ext == 0 && bad_keyword == 0,
-              QStringLiteral("-字体 候选项都在白名单后缀内且命中子串（坏后缀 %1 / 未命中 %2）")
+              QStringLiteral("D2-字体 候选项都在白名单后缀内且命中子串（坏后缀 %1 / 未命中 %2）")
                   .arg(bad_ext)
                   .arg(bad_keyword));
         check(QSet<QString>(all_fonts.begin(), all_fonts.end()).size() == all_fonts.size(),
-              QStringLiteral("-字体 候选项按**完整路径**去重（%1 项）").arg(all_fonts.size()));
+              QStringLiteral("D2-字体 候选项按**完整路径**去重（%1 项）").arg(all_fonts.size()));
         check(all_fonts.size() >= msyh_fonts.size(),
-              QStringLiteral("-字体 子串过滤真的在过滤（全部 %1 ≥ 命中 %2）")
+              QStringLiteral("D2-字体 子串过滤真的在过滤（全部 %1 ≥ 命中 %2）")
                   .arg(all_fonts.size())
                   .arg(msyh_fonts.size()));
 
+        // ★ 默认字体优先级（1.x `:129-149` 的形态，2026-10-25 改序）：上次用过的（存在）→
+        //   **NotoSansSC** → 系统雅黑（兜底）→ exe 旁（Noto → msyh.ttf）
+        // ★★ 2026-10-06（审计处理批·0-3 之 B1-5 同族）：修前两条锁包在 `if (!msyh_fonts.isEmpty())` 里，
+        //   候选集为空时（本机没装 MSYH ⇒ `font_candidates("MSYH")` 返回空）断言**整条消失**
+        //   且无痕迹 ⇒ 换台机器两条锁静默没了还看着像绿。现在：空集 ⇒ 明确记 note（可见），
+        //   并把"这一组锁到底跑没跑"作为单独一条判据（不许静默）。
         if (msyh_fonts.isEmpty()) {
-            result.notes.append(QStringLiteral("-字体 系统里没有 MSYH 候选字体 ⇒ "
+            result.notes.append(QStringLiteral("D2-字体 系统里没有 MSYH 候选字体 ⇒ "
                                                "「默认字体继承」与「列表标记同一判据」两条锁**未覆盖**"));
         }
+        // ★ 空集**不算通过**：这条判据钉的是"过滤器真的在按关键词过滤"这件事本身 ——
+        //   候选集为空就等于没过滤过（`all_fonts.size() >= 0` 恒真）。本机确实没装 MSYH 时
+        //   由上面那条 note 明确记"未覆盖"，这里不再用恒真式糊过去。
         check(!msyh_fonts.isEmpty(),
-              QStringLiteral("-字体 子串过滤有命中（MSYH 候选 %1 个；空 ⇒ 过滤器/字体扫描"
+              QStringLiteral("D2-字体 子串过滤有命中（MSYH 候选 %1 个；空 ⇒ 过滤器/字体扫描"
                              "至少一边是坏的，且下面两条锁没跑）")
                   .arg(msyh_fonts.size()));
         if (!msyh_fonts.isEmpty()) {
             check(default_font_path(msyh_fonts.first()) ==
                       QDir::toNativeSeparators(msyh_fonts.first()),
-                  QStringLiteral("-字体 默认字体：user.ltx 里那个仍存在 ⇒ 原样继承"));
+                  QStringLiteral("D2-字体 默认字体：user.ltx 里那个仍存在 ⇒ 原样继承"));
         }
         const QString fallback = default_font_path(QStringLiteral("Z:/nope/none.ttf"));
         check(fallback.isEmpty() || QFileInfo::exists(fallback),
-              QStringLiteral("-字体 默认字体兜底必须是个**真存在**的文件（实得「%1」）")
+              QStringLiteral("D2-字体 默认字体兜底必须是个**真存在**的文件（实得「%1」）")
                   .arg(fallback));
 
+        // ★★ 2026-10-25（用户）：**`user.ltx` 再记一项 —— 玩家选择的字体（家族名）**。
+        //   判据三格：① `[font] path` 与原值一致；② `[font] name` 非空且等于 `font_family_name()`
+        //   （= 落盘与展示**同源**，不许页面自己拼一个）；③ 这段写盘后 user.ltx **逐字节还原**。
         {
             const QString font_for_name = msyh_fonts.isEmpty() ? QString() : msyh_fonts.first();
             if (font_for_name.isEmpty()) {
-                result.notes.append(QStringLiteral("-字体 本机没有可用字体 ⇒ 「[font] name 落盘」未覆盖"));
+                result.notes.append(QStringLiteral("D2-字体 本机没有可用字体 ⇒ 「[font] name 落盘」未覆盖"));
             } else {
                 const QString ltx_path = QString::fromStdString(xrkit::core::user_ltx_path());
                 QFile backup(ltx_path);
@@ -10045,10 +11283,10 @@ SmokeResult run_smoke() {
                     xrkit::core::load_user_value("font", "name", ""));
                 const QString want_name = xrkit::shell::font_family_name(font_for_name);
                 check(wrote && !got_name.isEmpty() && got_name == want_name,
-                      QStringLiteral("-字体 选中字体 ⇒ user.ltx 记下 [font] name（实得「%1」，期望「%2」，problem=「%3」）")
+                      QStringLiteral("D2-字体 选中字体 ⇒ user.ltx 记下 [font] name（实得「%1」，期望「%2」，problem=「%3」）")
                           .arg(got_name, want_name, name_problem));
                 check(got_path == font_for_name,
-                      QStringLiteral("-字体 选中字体 ⇒ [font] path 仍是原值（实得「%1」）").arg(got_path));
+                      QStringLiteral("D2-字体 选中字体 ⇒ [font] path 仍是原值（实得「%1」）").arg(got_path));
 
                 QFile restore(ltx_path);
                 if (ltx_existed) {
@@ -10059,17 +11297,22 @@ SmokeResult run_smoke() {
                 restore.close();
                 QString why;
                 check(user_ltx_restored(ltx_path, ltx_existed, ltx_before, &why),
-                      QStringLiteral("-字体 记 [font] name 之后 user.ltx 逐字节还原（%1）").arg(why));
+                      QStringLiteral("D2-字体 记 [font] name 之后 user.ltx 逐字节还原（%1）").arg(why));
             }
         }
 
+        // 11.8 的"同一判据"：列表标记缓存 == 引擎的四态标记（不许页面自己判一遍）
+        //   ★★ P8a：选择器抽到 `font_picker.cpp`（宿主唯一一份）⇒ 缓存也用那份实现
         if (!msyh_fonts.isEmpty()) {
             check(font_mark_of(msyh_fonts.first()) ==
                       QString::fromUtf8(fnt::cjk_state_mark(
                           page.check_font(msyh_fonts.first()).state)),
-                  QStringLiteral("-字体 列表标记与预览标题**同一判据**（引擎 cjk_state_mark）"));
+                  QStringLiteral("D2-字体 列表标记与预览标题**同一判据**（引擎 cjk_state_mark）"));
         }
 
+        // ★ 预览缩放：1.x `set_zoom` —— 步进 0.5、夹在 [0.5, 4.0]。
+        //   ★★ P8a：缩放状态**只属于那个对话框**（原来挂在页面上），所以这条判据改成
+        //   **真的点按钮**（用户就是这么用的），而不是去摸页面方法。
 
         // 选择器打开/关闭必须快：不在构造期批量分类全部字体。
         {
@@ -10086,15 +11329,35 @@ SmokeResult run_smoke() {
             const qint64 elapsed = timer.elapsed();
             delete picker;
             check(closed && elapsed < 5000,
-                  QStringLiteral("-字体 选择器打开/关闭未卡死（实得 %1ms，closed=%2）")
+                  QStringLiteral("D2-字体 选择器打开/关闭未卡死（实得 %1ms，closed=%2）")
                       .arg(elapsed).arg(closed ? 1 : 0));
         }
         page.hide();
     }
 
+    // ★★ 2026-10-05 用户第 3 条（原话）：「**所有下拉老样式**…我实际想要的样式是 1.x 里的
+    //   那种，**1.x 线条比 2.0.0 硬朗多了**」——判据**读生成出来的 QSS**，不看截图观感。
+    //
+    //   ★★ 判据一律**按真值（token 已经替换完的色值/尺寸）**，**不按 token 名**：
+    //     `stylesheet_for()` 返回的是**已解析**的样式表 —— `@{pad4}` → `4px`、
+    //     `@{surface2}` → `#2b2f33`。拿 `contains("pad4")` 这种去判是**假判据**
+    //     （永远红，跟实现对不对无关）。这里改成拿 `theme_color_current()` / `px()`
+    //     算出的真值去比 —— 改回旧值（旧 token）照样立刻红，但红得**有依据**。
+    //
+    //   ★ 为什么这条能判红（逐条对应"旧值"）：
+    //     ① `::down-arrow` 槽底 2.0.0 从来没有这条规则（旧值＝零规则）；箭头本体由
+    //        `CheckMarkStyle` 画（见下 ①′ 的像素探针 —— 不画/画成 accent 都红）；
+    //     ② 下拉内距 2.0.0 是 `pad8 pad10`（＝`8px 10px`）⇒ 写回旧值立刻红；
+    //     ③ 弹层圆角：2.0.0 是 `r2`（`2px`，1.x 是**棱角** `0`）⇒ 写回 `2px` 立刻红；
+    //     ④ `QMenu { … }` 在 2.0.0 里**一条规则都没有**（走 Qt 默认 ⇒ 系统蓝高亮 +
+    //        立体弹层）⇒ 一条都不写就红；而且要求**恰好三条**（见下）。
     {
         const QString sheet = xrkit::shell::stylesheet_for(xrkit::core::theme_mode());
 
+        // 取出某选择器里**生效的那一条**规则体。★ 必须取**最后一条**：Qt 的 QSS 是
+        // "后写的赢"（`theme.cpp:447-451` 的注释自己写明了），而 `QComboBox, QLineEdit,
+        // QSpinBox` 在样式表里出现**两次**（基础表 + 尺寸档位段）—— 修前这里用 `indexOf`
+        // 取**第一条**，于是"把生效的那条改回缺陷写法"锁仍然绿（审计 B1-3）。
         const auto rule_body = [&sheet](const QString& selector) -> QString {
             return qss_rule_body(sheet, selector, /*last=*/true);
         };
@@ -10111,6 +11374,14 @@ SmokeResult run_smoke() {
         const QString c_selected = hex("selected");
         const QString c_accent = hex("accent");
 
+        // ① `::down-arrow` / `::drop-down`：箭头几何与"谁画箭头"这两件事必须在 QSS 里钉住。
+        //    ★★ 本批实测出来的机制（真 combo grab 后数 `text_dim` 像素，四种变体）：
+        //       · 有 `::drop-down` 规则（带 surface2 底 / 只有 `border: 0`）⇒ 箭头像素 **0**
+        //         （Qt 样式表样式接管绘制、不再回调基类，而它自己不会画箭头）；
+        //       · **去掉 `::drop-down` 规则** ⇒ 基类被调、箭头出来（6 像素）。
+        //    ⇒ 定案：**`::drop-down` 规则必须不存在**（否则用户看到空槽）；
+        //      `::down-arrow` 只留几何（不许带 background/image —— 带了 Qt 又会自己涂完不画箭头）；
+        //      槽底 + 三角整块由 `CheckMarkStyle::drawComplexControl(CC_ComboBox)` 画。
         const QString arrow = rule_body(QStringLiteral("QComboBox::down-arrow"));
         const QString arrow12 = QStringLiteral("%1px").arg(xrkit::core::px(12));
         check(has_rule(QStringLiteral("QComboBox::down-arrow")) &&
@@ -10124,6 +11395,16 @@ SmokeResult run_smoke() {
                   .arg(arrow)
                   .arg(has_rule(QStringLiteral("QComboBox::drop-down")) ? 1 : 0));
 
+        // ①′ **箭头真的出现在真 combo 的槽里**（端到端像素判据 —— 这一条才是"用户看得见"）。
+        //    ★ 为什么必须**端到端**量、不能只量 `drawPrimitive`：本批实测，**QSS 里只要存在
+        //      一条 `::drop-down` 规则（哪怕只有 `border: 0`），Qt 就接管绘制、连基类都不回调**
+        //      ⇒ 光量 primitive 会给出**假绿**（探针绿、真 combo 的槽里一个箭头都没有，实测 0）。
+        //      所以这里**真造一个 `QComboBox`**、`grab()` 下来，在最右那一列（＝箭头槽）里数
+        //      `text_dim` 像素。本批实测值：规则去掉后 ≈ 15 个（1.x 那种硬朗三角）；
+        //      带 `::drop-down` 规则时 = **0**。
+        //    ★ 判红办法：① 把 `::drop-down` 规则加回 QSS；② 给 `::down-arrow` 加
+        //      `background`；③ 在 `CheckMarkStyle::drawComplexControl` 里不画那个三角
+        //      ⇒ 三条路都让下面这条红。
         {
             QComboBox probe_combo;
             probe_combo.addItem(QStringLiteral("x"));
@@ -10155,6 +11436,10 @@ SmokeResult run_smoke() {
                       .arg(slot_w));
         }
 
+        // ①″ 箭头本体在 `CheckMarkStyle` 那一层**确实被调到**（往离屏 QImage 上打一笔
+        //    `PE_IndicatorArrowDown` —— `CC_ComboBox` 的 `SC_ComboBoxArrow` 画的就是这个
+        //    primitive）⇒ 必须量到 `text_dim` 像素。★ 与 ①′ 分工：①′ 证"用户看得见"，
+        //    ①″ 证"那一笔是主题色（不是写死的、不是 accent）"。
         {
             const int side = std::max(8, xrkit::core::px(16));
             QImage probe(side, side, QImage::Format_ARGB32_Premultiplied);
@@ -10186,6 +11471,9 @@ SmokeResult run_smoke() {
                       .arg(hits));
         }
 
+        // ② 主规则的内距 ＝ `pad4 pad8`（＝ `4px 8px`；1.x `TCombobox padding=(6,4)` 的收紧版）。
+        //    ★ `::drop-down` 那条规则**必须不在**（见 ①：它在 ⇒ 箭头没了）；槽的宽度因此
+        //      由 `CheckMarkStyle` 从 `SC_ComboBoxArrow` 量，QSS 里只剩 `::down-arrow` 的几何。
         const QString pad4 = QStringLiteral("%1px").arg(xrkit::core::px(4));
         const QString pad8 = QStringLiteral("%1px").arg(xrkit::core::px(8));
         const QString pad10 = QStringLiteral("%1px").arg(xrkit::core::px(10));
@@ -10202,11 +11490,15 @@ SmokeResult run_smoke() {
                   .arg(has_rule(QStringLiteral("QComboBox::drop-down")) ? 1 : 0)
                   .arg(arrow));
 
+        // ③ 弹层：**圆角 0**（1.x 是硬朗的直角）+ 1px solid 边框。
         const QString popup = rule_body(QStringLiteral("QComboBox QAbstractItemView"));
         check(popup.contains(QStringLiteral("border-radius: 0")) &&
                   popup.contains(QStringLiteral("1px solid")),
               QStringLiteral("下拉③ 弹层圆角 0 + 1px solid 边框（实测「%1」）").arg(popup));
 
+        // ④ `QMenu` 一套：**恰好三条属性**（background=surface2 / relief=flat /
+        //    border=1px solid）。★ `relief: flat` 不是装饰：Qt 只从 `QMenu {…}` 认这个 hint。
+        //    ★ 三条**全是真值**比：底＝surface2 的解析色、描边＝border 的解析色。
         const QString menu = rule_body(QStringLiteral("QMenu"));
         int menu_props = 0;
         {
@@ -10226,6 +11518,10 @@ SmokeResult run_smoke() {
                   .arg(menu_props)
                   .arg(menu, c_surface2, c_border));
 
+        // ④′ 选中行用**中性灰**（用户口径：**不许系统蓝高亮**）。
+        //     ★ 判据看 `QMenu::item:selected` 那一条（选中态的真身就在那里）——
+        //     按**值**判：必须出现 `selected` 的解析色，且不许出现 `accent` 的解析色
+        //     （accent 就是"系统蓝那一族"；Qt 默认高亮也在这条锁的射程内）。
         const QString sel_rule = rule_body(QStringLiteral("QMenu::item:selected"));
         check(!c_selected.isEmpty() && sel_rule.contains(c_selected) &&
                   (c_accent.isEmpty() || !sel_rule.contains(c_accent)),
@@ -10234,6 +11530,23 @@ SmokeResult run_smoke() {
                   .arg(c_selected, sel_rule, c_accent));
     }
 
+    // ★★ 2026-10-05（用户报告 #2）右栏＝**解包产物预览**，必须体现「**真实落点**」。
+    //
+    // 用户原话（2026-10-03）：「**这是一个解包的工具，而右边罗列的是包的内容，换句话说就是
+    //   解包产物的预览。**」；本批原话：「`…\地图包\新建文件夹`还是那样。」
+    // ⇒ 判据：把**同一份落点规则**用在预览上 —— 2026-11-09 起落点是"**壳不保留**"
+    //   （按解包内核参照 `converter.exe` 实测复证：`-unpack -xdb` 直接落 `-dir` 根），
+    //   所以 `xr.db` 的条目 `gamemtl.xr` 在右栏**就是** `gamemtl.xr`；
+    //   自带壳的 `ai.db`（条目已 `ai/…`）同样原样（无 `ai/ai/`）。
+    // ★ 判红办法：把 `rebuild_tree()` 里那句 `efs::preview_entries_in_layout(...)` 换回
+    //   `entries_[i]`（＝"原始包内路径"）⇒ 下面两条立刻红。
+    //
+    // ★★ 2026-10-06（审计处理批·0-3 之 B1-2）：修前这一整组（三条断言）包在
+    //   `if (std::getenv("XRKIT_SKIP_LOCK2") == nullptr) { … }` 里 —— 一个环境变量就能
+    //   **无声**关掉"#2 解包产物预览"的整组断言，而且跳过后**既不写 note 也不计数**，
+    //   自检照样全绿（"门禁可以被静默关掉"正是本轮最重的根因）。
+    //   现在**删掉后门**：这三条断言**无条件执行**（它们只依赖引擎函数与临时夹具，
+    //   在离屏自检里本来就跑得通 —— 后门是历史遗留，不是必要前提）。
     {
         namespace efs = xrkit::engine::fs;
         // ① 同一份落点规则算出来的**相对路径**（不是另写一遍字符串拼接）
@@ -10286,8 +11599,16 @@ SmokeResult run_smoke() {
         shell_page.resize(760, page_min_h());
         shell_page.show();
         QApplication::processEvents();
+        // ★ 诊断块已撤：这里**只留判据**。左栏的包行与右栏的条目走两条不同的装配路径，
+        //   用**真实入口** `add_paths()` 加包（也是用户拖入/加包走的那条），不是内部
+        //   `add_source`（后者只在别处的夹具里用）。
         const int added = shell_page.add_paths({shell_dir + QStringLiteral("/database/config/xr.db")});
         QApplication::processEvents();
+        // ★ 2026-10-05（本批）：**先展开壳那一层再找深层项** —— 右栏是**懒建**的
+        //   （`refresh_rows` 只建顶层，子项在 `itemExpanded`/`expand_entry` 时才建），
+        //   不展开就找 `xr/gamemtl.xr` 必然是 nullptr（实测：加包 1 / 找到 0 / 根级 0 —— 假红）。
+        //   ★ 这一句**不放松判据**：`gamemtl.xr`（根级）那一条照样必须找不到（壳没生效就红），
+        //     而"展开成功"本身也进了判据（`shell_expanded`）—— 壳不在了这一步就红。
         const bool shell_visible =
             added == 1 && shell_page.find_entry_item(QStringLiteral("gamemtl.xr")) != nullptr;
         check(shell_visible,
@@ -10299,6 +11620,17 @@ SmokeResult run_smoke() {
         QDir(shell_dir).removeRecursively();
     }
 
+    // ★★ 2026-10-05（用户报告 #3「勾选汇总断链（目录级＋源级；用户说「普遍存在」）」）。
+    //
+    // 口径：**自下而上汇总 + 自上而下传播**必须**逐级**成立 ——
+    //   子全勾 ⇒ 父 ✓／**部分 ⇒ 父 ■**／全不勾 ⇒ 父 □。
+    // 夹具（对应用户给的两张图；★判据**读状态值** `Qt::CheckState`，不靠截图观感）：
+    //   ① `config/text/` 全勾而父 `config/` 未勾 ⇒ `config/` 必须 ■；
+    //   ② `scripts/addon/*`（来源 `gamedata.db0`）全勾而**源行**未勾 ⇒ 源行必须 ■。
+    // 另断言"一侧变⇒另一侧立刻跟随""多来源合并节点同样三态自洽"。
+    // ★ 判红办法：把 `on_entry_item_changed` / `on_package_item_changed` 里那句
+    //   `refresh_package_checks()` 去掉（源行卡在 □）⇒ ② 立刻红；
+    //   把 `sync_entry_states()` 去掉（父目录卡在 □）⇒ ① 立刻红。
     {
         namespace efs = xrkit::engine::fs;
         FsPage tri2;
@@ -10337,7 +11669,7 @@ SmokeResult run_smoke() {
         QApplication::processEvents();
         check(state_of(QStringLiteral("config/text")) == Qt::Checked &&
                   state_of(QStringLiteral("config")) == Qt::PartiallyChecked,
-              QStringLiteral("#3 ① 子全勾 ⇒ 父 ■")
+              QStringLiteral("#3 ① 子全勾 ⇒ 父 ■（text=%1 / config=%2；修前 config 卡在 □）")
                   .arg(static_cast<int>(state_of(QStringLiteral("config/text"))))
                   .arg(static_cast<int>(state_of(QStringLiteral("config")))));
         // ② **源行**必须立刻跟随成 ■（`scripts/addon/*` 还没勾，所以这一包不是全勾）
@@ -10345,7 +11677,7 @@ SmokeResult run_smoke() {
             QTreeWidgetItem* src = find_package_source_node(tri2.package_list(),
                                                             QStringLiteral("gamedata.db0"));
             check(src != nullptr && src->checkState(0) == Qt::PartiallyChecked,
-                  QStringLiteral("#3 ② 右栏部分勾 ⇒ **源行**立刻 ■")
+                  QStringLiteral("#3 ② 右栏部分勾 ⇒ **源行**立刻 ■（实测 %1；修前卡在 □）")
                       .arg(src != nullptr ? static_cast<int>(src->checkState(0)) : -1));
         }
         // ③ `scripts/addon/*` 两个文件全勾 ⇒ 那一支的父目录 ✓；config 支不变（仍 ■）
@@ -10412,9 +11744,17 @@ SmokeResult run_smoke() {
         tri2.hide();
     }
 
+    // ★★ 2026-10-05（#4 作为**回归锁**保留；用户已复测"勾选不会刷状态"）。
+    //
+    // 断言：**勾选前后所有已展开节点的 `isExpanded()` 快照不变、item 指针不变、
+    // 滚动位置不变**（含"按钮触发"的勾选）。
+    // ★ 判红办法：往 `on_package_item_changed` / `on_entry_item_changed` 里注入
+    //   `refresh_rows()`（＝clear + rebuild）⇒ 下面几条立刻红。
     {
         namespace efs = xrkit::engine::fs;
         FsPage keep2;
+        // ★ 源名带 `.db0`：落点壳让两个源落到**同一个顶层目录**（`keep2/`）——
+        //   这正是本锁要的形态（一个顶层节点、它下面有子项可展开、可滚动）。
         keep2.add_source(QStringLiteral("keep2_a.db0"),
                          {efs::EntryInfo{std::string("d"), true, 0},
                           efs::EntryInfo{std::string("d/a.txt"), false, 10},
@@ -10511,6 +11851,14 @@ SmokeResult run_smoke() {
         keep2.hide();
     }
 
+    // ★★ 2026-10-05（用户报告 #6）「**编码转换的中间那块区域并没有设计滚动条。**」
+    //
+    // 判据（滚动不变量 ①②，**不是**"条子看不看得见"）：
+    //   · 内容超高 ⇒ **必须能滚**（条子存在且 `maximum() > 0`）；
+    //   · 装得下 ⇒ **不占位**（`bar_shown()` 假）；
+    //   · 行为：**滚轮 / 拖动都改变 `value()`**。
+    // ★ 判红办法：把 `make_inner_scroll(...)` 换成直接 `addWidget(rows_, 1)`（修前形态，
+    //   结果区没有自己的条子）⇒ 下面 ①②③ 立刻红。
     {
         ConvertPage cp;
         cp.resize(720, page_min_h());
@@ -10533,7 +11881,7 @@ SmokeResult run_smoke() {
         QApplication::processEvents();
         QScrollBar* bar = cp.rows_viewport() != nullptr ? cp.rows_viewport()->vbar() : nullptr;
         check(bar != nullptr && bar->maximum() > 0,
-              QStringLiteral("#6 ② 内容超高 ⇒ **能滚**")
+              QStringLiteral("#6 ② 内容超高 ⇒ **能滚**（条子=%1 / range 0..%2；修前没有条子）")
                   .arg(bar != nullptr ? 1 : 0)
                   .arg(bar != nullptr ? bar->maximum() : -1));
         check(bar != nullptr && ScrollViewport::bar_shown(bar),
@@ -10552,7 +11900,17 @@ SmokeResult run_smoke() {
         } else {
             check(false, QStringLiteral("#6 ③ 拖动：夹具没做出可滚的条子"));
         }
+        // ★★ P16-3b：**自带滚动的画布几何 == 视口几何** —— `docs/2.0.0-行为口径对照表.md`
+        //   第 9.12 行**自己点名**"★目前无锁，建议补"的那条（现有 #6 只锁了条子/偏移）。
+        //   它是"不挪整块画布"那条模型的反面判据：修前的模型把 body 设成
+        //   `(-hbar, -vbar, body_w, body_h)`（画布撑到**内容高**、靠挪它来滚）⇒ 这里必红。
+        //   本夹具内容高（200×20 = 4000）远大于视口 ⇒ body 高只许**等于视口可用高**、
+        //   且 x/y 恒为 0。判红办法：把 `scroll_viewport.cpp` 的自滚分支改回
+        //   `body_->setGeometry(-hbar, -vbar, body_w_, body_h_)` ⇒ 立刻红。
         if (cp.rows_viewport() != nullptr && cp.rows() != nullptr) {
+            // ★ 先**强制跑一遍布局**再量：③ 拖过条子后不一定触发 `sync_layout()`，
+            //   而旧模型恰恰只在布局那一刻把画布挪成 `(-hbar, -vbar, …)` ——
+            //   不强制布局的话这条锁会被"布局没跑"蒙过去（第一版就是这么假绿的）。
             cp.rows_viewport()->sync_layout();
             const QRect body_geo = cp.rows()->geometry();
             const QRect view_rect = cp.rows_viewport()->rect();
@@ -10561,14 +11919,14 @@ SmokeResult run_smoke() {
                       body_geo.width() <= view_rect.width() &&
                       body_geo.height() <= view_rect.height() &&
                       body_geo.height() < content_h,
-                  QStringLiteral("b 自带滚动的画布几何必须 == 视口（不许挪画布、不许撑到内容高）："
+                  QStringLiteral("P16-3b 自带滚动的画布几何必须 == 视口（不许挪画布、不许撑到内容高）："
                                  "body=%1x%2@(%3,%4) 视口=%5x%6 内容高=%7")
                       .arg(body_geo.width()).arg(body_geo.height())
                       .arg(body_geo.x()).arg(body_geo.y())
                       .arg(view_rect.width()).arg(view_rect.height())
                       .arg(content_h));
         } else {
-            check(false, QStringLiteral("b 夹具没拿到（行列表 / 自带滚动视口）"));
+            check(false, QStringLiteral("P16-3b 夹具没拿到（行列表 / 自带滚动视口）"));
         }
         // ④ 行为：**滚轮**也改变 value()（走全局路由 —— 由滚动视口自己认领）
         if (bar != nullptr && bar->maximum() > 0) {
@@ -10596,6 +11954,17 @@ SmokeResult run_smoke() {
     }
 
 
+    // ★★ 2026-10-05（**落点覆盖必须可见 / 零静默**）—— **GUI 那一面**的锁。
+    //   起因（用户报的真事故）：一次默认落点（＝来源所在目录）解包把 **3.9 万个文件**盖在
+    //   模组目录上，工具**一个字都没说**。口径：**不改默认落点**（用户口径）、
+    //   **不弹模态确认框**（那会改交互口径）；但"任何改写都必须可见"：
+    //     ① 解包**前**逐条打印 `包 → 落点`；
+    //     ② 覆盖已存在文件时**逐条**报出路径 + 汇总**计数**。
+    //   判据（可判红）：同一枚夹具**解两遍** ⇒ 第一遍 `覆盖 0` 且**一条 `覆盖：` 都没有**，
+    //   第二遍**必须**出现 `覆盖：` 逐条行且计数非零。
+    //   ★ 判红办法：把 `run_unpack_jobs` 里那两段（`解包目标：` 预打印 + `覆盖：` 逐条）
+    //     删掉，或把引擎 `extract_tree.cpp` 里两处 `result.overwritten.push_back(...)` 去掉
+    //     ⇒ 下面两条立刻红。**引擎/CLI 那一面**同源（`core: 落点覆盖可见` 的 selftest 锁）。
     {
         namespace efs = xrkit::engine::fs;
         const QString ov_dir = QDir::temp().filePath(QStringLiteral("xrkit_smoke_overwrite_gui"));
@@ -10647,6 +12016,23 @@ SmokeResult run_smoke() {
         QDir(ov_dir).removeRecursively();
     }
 
+    // ★★ 2026-10-05（#8）：**包内自检把插件数与名字打出来**。
+    //   用户约定「开发版包内带全部插件」，任务书的判据是"包内 `plugins\` 非空 + **包内自检**
+    //   打印插件数与名字"。这里报两样，缺一不可：
+    //     · 目录里到底有几个 `*.dll`、叫什么 —— "文件在不在"；
+    //     · **装载结论**取自检里那个**真外壳实例** `hub`（本函数第 ⑤ 组就建好了）：它启动时走的
+    //       正是 `Hub::load_plugins` → `xrkit::plugin::load_plugins_from_dir(app_dir()/plugins)`
+    //       —— 与**用户双击启动**那条路一条不差（缺依赖 / ABI 不匹配会以 `RegistrationError`
+    //       的形式出现在 `hub.plugin_errors()` 里；实测 `not_a_plugin.dll` 那种就是 LoadLibrary 失败）。
+    //   ★ 为什么不自己再跑一遍 `load_plugins_from_dir`：那是**重复注册**（同一个 dll 的
+    //     `stk_plugin_init` 会被调第二次）。
+    //   ★ 为什么不用 `plugin::loaded_count()`：那是**进程级**的、自检自己也会 LoadLibrary
+    //     一堆测试插件夹具 ⇒ 分不清"包里的插件"与"自检自己的夹具"（本批实测：构建目录里
+    //     `plugins\` 是空的，末尾问出来却是 1）。
+    //   ★ `package.ps1` 按这一行判：开发版要 `N ≥ 1 且 errors == 0`；发行版要 `N == 0`。
+    //   ★★ P16-2a（切打包口径）：**同时报 dll 与 py**。修前只数 `*.dll` ⇒
+    //      "六页 + 三插件（那 7 枚 `.py`）进包"这件事在包内自检里**根本看不见**
+    //      （`package.ps1` 的判据也照旧只认 dll ⇒ 谁把 .py 那一段删掉都不会红）。
     {
         const QString plugin_dir =
             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("plugins"));
@@ -10666,6 +12052,12 @@ SmokeResult run_smoke() {
                 .arg(hub.plugin_errors().size())
                 .arg(hub.plugin_notice())
                 .arg(QDir::toNativeSeparators(plugin_dir)));
+        // ★★ B-4（第三方只读审计 2026-10-18）：**机器消费行改成 ASCII `KEY k=v`**。
+        //   修前：这一行与 `PLUGIN-PAGES …` 都拿**中文当分隔符**（`个文件`/`（`/`）`/`页`/`结束`）⇒
+        //   消费侧的正则必须写死中文标点与全角括号，改一个标点就**静默失配**（最难查的一类）。
+        //   迁移策略（本批＝第一步）：**新旧两行都打** —— 旧行还能服务"老包/老判据"，
+        //   消费侧**优先认新行、认不到再退回旧行**；等新包产出后再把旧行删掉。
+        //   ★ 固定骨架里**只有 ASCII**；`names=`/`dir=` 的**值**允许非 ASCII（插件名/路径）。
         result.notes.append(
             QStringLiteral("PKG-PLUGINS files=%1 dll=%2 py=%3 errors=%4 names=[%5] dir=%6")
                 .arg(dlls.size() + pys.size())
@@ -10675,6 +12067,17 @@ SmokeResult run_smoke() {
                 .arg(names.isEmpty() ? QStringLiteral("-") : names.join(QStringLiteral(",")))
                 .arg(QDir::toNativeSeparators(plugin_dir)));
 
+        // ★★ P17-81（甲：产品实现＝C++ 内置六页；`plugins\*_page.py` 降级为**夹具**）：
+        //   **逐页点出"当前可见页集合"**，供门禁/打包链断言 —— 这是"同一份实现"那件事唯一的
+        //   可判红出口。修前的事实：包内只报"插件 N 个文件"，而**可见页到底是内置页还是
+        //   插件页**在判据里根本看不见 ⇒ 夹具一旦不再自动加载，"插件页生效"就没人验了
+        //   （P17-78/79 的"验收物 ≠ 交付物"）。
+        //   两种形态都必须判绿，所以这里**不判红、只如实列**（真正的断言在消费侧）：
+        //     · 默认（夹具在 `plugins\_fixtures\`、不在扫描路径）⇒ builtin=六、plugin_py=0；
+        //     · 门禁把夹具**显式抬上来**跑一次 ⇒ plugin_py=六＋新增页、builtin=0。
+        //   判据口径：`结束` 之前逐页 `<序号>=<id>`（等号那一边＝这一页**来自内置注册表**，
+        //   依据是 `page_owner(i) == kBuiltinPageOwner`；序号从 1 起，与 `Hub::page_count()`
+        //   同源 —— 列出的页数必须等于它）。
         QStringList page_names;
         int page_builtin = 0;
         int page_plugin_py = 0;
@@ -10706,6 +12109,9 @@ SmokeResult run_smoke() {
                                           : page_names.join(QStringLiteral(" ")))
                 .arg(QDir::toNativeSeparators(plugin_dir))
                 .arg(owner_matches_id ? QStringLiteral("1") : QStringLiteral("0")));
+        // ★★ B-4：同一笔事实的 **ASCII 版**（`KEY k=v`，迁移期与上面那行并存）。
+        //   条目形如 `1=fs` / `7=toolchain_py`（与上面那行**同一个** `page_names` 来源，
+        //   只是连接符从空格改成逗号 —— 逗号在中文文案里不会出现，机器切分不会歧义）。
         result.notes.append(
             QStringLiteral("PLUGIN-PAGES pages=%1 builtin=%2 plugin_py=%3 owner_matches_id=%4 names=[%5] dir=%6")
                 .arg(hub.page_count())
@@ -10717,6 +12123,17 @@ SmokeResult run_smoke() {
                 .arg(QDir::toNativeSeparators(plugin_dir)));
     }
 
+    // ══════════════════════════════════════════════════════════════════════════
+    // ★★ 2026-10-06（审计 §7 **第 3 组**：3-1 ~ 3-4）：fs_page 状态族四条判红锁。
+    //
+    // 这四条审计给的判据都是"**数字/行数**"级的（不靠眯眼看图），逐条照抄在这里：
+    //   3-1 勾 3 项 → 加一个包 ⇒ `checked_file_count()` 必须仍为 3；
+    //   3-2 搜一个不存在的名字 ⇒ **0 行**（且计数为 0）；
+    //   3-3 用 `E:\a\x` 与 `E:/a/x` 各加一次 ⇒ **只 1 个源、左树有节点**；
+    //   3-4 按 basename 升序加载两个同名包 ⇒ **赢家是后者**。
+    // 判红办法（逐条写在各自旁边）：把修法那一行换回修前形态即可（例如把 `push_source`
+    // 里的 `apply_load_order()` 删掉 ⇒ 3-4 立刻红）。
+    // ══════════════════════════════════════════════════════════════════════════
     {
         namespace efs = xrkit::engine::fs;
 
@@ -10736,11 +12153,13 @@ SmokeResult run_smoke() {
             check(page.checked_file_count() == 3,
                   QStringLiteral("3-1 前提：勾 3 项后 checked_file_count()==3（实测 %1）")
                       .arg(page.checked_file_count()));
+            // ★ 判据：再加一个包（源集合变化 ⇒ 走 rebuild_tree）⇒ 勾选**不许被清空**
             page.add_source(QStringLiteral("three_b.db0"),
                             {efs::EntryInfo{"k/d.txt", false, 4}});
             QApplication::processEvents();
             check(page.checked_file_count() == 3,
-                  QStringLiteral("3-1 加一个包后已勾选的 3 项必须还在")
+                  QStringLiteral("3-1 加一个包后已勾选的 3 项必须还在（实测 %1；"
+                                 "修前 rebuild_tree 丢整棵树 ⇒ 这里必为 0）")
                       .arg(page.checked_file_count()));
             // 半勾态也要经得起重建（别的源并进来时 merge 会走"勾选态跟随原节点"那条路）
             page.check_all(false);
@@ -10773,15 +12192,19 @@ SmokeResult run_smoke() {
             const int all_rows = page.entry_top_level_count();
             check(all_rows == 1, QStringLiteral("3-2 前提：无查询时顶层 = 壳一个节点（实测 %1）")
                                      .arg(all_rows));
+            // ★ 判据①：搜一个**不存在**的名字 ⇒ 树上 0 行（修前：整棵树照显示）
             page.search_edit()->setText(QStringLiteral("这个名字一定不存在_zzz"));
             QApplication::processEvents();
             check(page.entry_top_level_count() == 0,
-                  QStringLiteral("3-2 搜不存在的名字 ⇒ 0 行")
+                  QStringLiteral("3-2 搜不存在的名字 ⇒ 0 行（实测顶层 %1；"
+                                 "修前 '没查询' 与 '无命中' 共用空集 ⇒ 这里必为 1）")
                       .arg(page.entry_top_level_count()));
+            // ★ 判据②：计数也是 0（修前计数读的是"全量"）
             const QString count_text =
                 page.entry_count_label() != nullptr ? page.entry_count_label()->text() : QString();
             check(count_text.isEmpty() || count_text.startsWith(QStringLiteral("0 ")),
                   QStringLiteral("3-2 无命中时计数为 0（实测「%1」）").arg(count_text));
+            // ★ 反向锁：**有命中**时照旧要看得见（别把过滤做成了"永远 0 行"）
             page.search_edit()->setText(QStringLiteral("c.txt"));
             QApplication::processEvents();
             QStringList visible_names;
@@ -10799,6 +12222,7 @@ SmokeResult run_smoke() {
                   QStringLiteral("3-2 反向：搜 c.txt 仍能看见命中项（顶层 %1 / 行「%2」）")
                       .arg(page.entry_top_level_count())
                       .arg(visible_names.join(QStringLiteral(","))));
+            // ★ 反向锁②：清空查询 ⇒ 回到"不过滤"
             page.search_edit()->setText(QString());
             QApplication::processEvents();
             check(page.entry_top_level_count() == 1,
@@ -10820,6 +12244,7 @@ SmokeResult run_smoke() {
                 out.close();
             }
             FsPage page;
+            // ★ 判据：同一份文件、两种写法各加一次 ⇒ 只 1 个源
             page.add_paths({QDir::toNativeSeparators(file)});   // `...\xrkit_smoke_pathdedup\x.db`
             page.add_paths({QDir::fromNativeSeparators(file)}); // `.../xrkit_smoke_pathdedup/x.db`
             QApplication::processEvents();
@@ -10835,8 +12260,11 @@ SmokeResult run_smoke() {
             page2.add_source(QDir::fromNativeSeparators(file),
                              {efs::EntryInfo{"dedup/b.txt", false, 2}});
             QApplication::processEvents();
+            // `add_source` 是"已在内存里的条目"那条路（它自己也会 push 源）—— 这里的判据是
+            // **左树必须有节点**（修前同层同名覆盖 ⇒ 先来的源一个节点都没有）
             check(package_source_node_count(page2.package_list()) == page2.source_count(),
-                  QStringLiteral("3-3 左树源节点数必须等于源数")
+                  QStringLiteral("3-3 左树源节点数必须等于源数（节点 %1 / 源 %2；"
+                                 "修前同层同名覆盖 ⇒ 节点数会少）")
                       .arg(package_source_node_count(page2.package_list()))
                       .arg(page2.source_count()));
             // 真判据（`add_paths` 这条路）：把**认得出来的**包夹具造出来再各加一次。
@@ -10854,11 +12282,16 @@ SmokeResult run_smoke() {
         // ── 3-4：加载序只有 scan_dir 会排 ⇒ 6.2 在加包路径不成立 ────────────────
         {
             FsPage page;
+            // ★ 夹具口径与 6.1 那条锁同源：**自带包名壳**的两个包落在同一个壳目录里
+            //   （`gamedata.sq_base` / `gamedata.sqzy_patch` ⇒ 壳都是 `gamedata`）⇒
+            //   同名文件真的会合并；basename 升序 ⇒ **后者（sqzy_patch）赢**。
             page.add_source(QStringLiteral("gamedata.sqzy_patch"),
                             {efs::EntryInfo{"gamedata/same.txt", false, 20}});
             page.add_source(QStringLiteral("gamedata.sq_base"),
                             {efs::EntryInfo{"gamedata/same.txt", false, 10}});
             QApplication::processEvents();
+            // ★ 右栏是**懒建**的（目录的子项要展开才建）⇒ 先把整棵树展开几层再找。
+            //   用项自己的路径（`data(0, UserRole)` 存的就是模型路径）走公共的 `expand_entry`。
             for (int pass = 0; pass < 4; ++pass) {
                 QStringList pending;
                 std::function<void(QTreeWidgetItem*)> collect = [&](QTreeWidgetItem* node) {
@@ -10902,7 +12335,7 @@ SmokeResult run_smoke() {
             check(item != nullptr && from.contains(QStringLiteral("sqzy_patch")),
                   QStringLiteral("3-4 按 basename 升序加载两个同名包 ⇒ 赢家是**后者**"
                                  "（gamedata.sqzy_patch）；来源列实得「%1」（树里：%2 / 顶层：%3）"
-                                 "")
+                                 "（修前加包路径不排 ⇒ 后加的 sq_base 会赢）")
                       .arg(from, all_paths.join(QStringLiteral(" | ")),
                            kid_counts.join(QStringLiteral(" , "))));
             check(item != nullptr && item->text(1).contains(QStringLiteral("20")),
@@ -10913,11 +12346,15 @@ SmokeResult run_smoke() {
 
         // ── 3-6：~TaskShell 只 join 不取消 ⇒ 暂停中关窗进程永不退出 ──────────────
         {
+            // 判据：**暂停 + 关窗 ⇒ 进程必须退出**。这里用"析构必须在有界时间内返回"来量：
+            // worker 是一个"只有取消位才能让它退出"的循环（正是"暂停中"的形态）。
+            // 修前 `~TaskShell` 只 join ⇒ 这里**永远不返回**（离线自检会挂死 = 判据本身）。
             auto* shell = new TaskShell(nullptr);
             QElapsedTimer clock;
             clock.start();
             const bool started = shell->run(QStringLiteral("3-6 取消锁"),
                                             [shell](const ProgressSink&, const MessageSink&) {
+                                                // 没有取消位就永远停不下来（修前的形状）
                                                 while (!shell->cancel_requested()) {
                                                     std::this_thread::sleep_for(
                                                         std::chrono::milliseconds(2));
@@ -10929,14 +12366,16 @@ SmokeResult run_smoke() {
                 QApplication::processEvents();
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
-            delete shell;
+            delete shell;   // ★ 判据点：修复后 ~TaskShell 先置取消位再 join ⇒ 立刻返回
             const qint64 elapsed = clock.elapsed();
             check(elapsed < 5000,
-                  QStringLiteral("3-6 暂停中析构必须有界返回")
+                  QStringLiteral("3-6 暂停中析构必须有界返回（实测 %1 ms；"
+                                 "修前 ~TaskShell 只 join ⇒ 这里永远不返回）")
                       .arg(elapsed));
         }
     }
 
+    // ★★ 2026-10-06（审计 §7 第 3 组 3-5 / 3-7）：XML 页的两条。
     {
         namespace exml = xrkit::engine::xml;
 
@@ -10975,6 +12414,10 @@ SmokeResult run_smoke() {
                       .arg(on_main)
                       .arg(page.result_tree() != nullptr ? page.result_tree()->topLevelItemCount()
                                                          : -1));
+            // ★ 判据：**让 `refresh_rows` 在工作线程里被调** ⇒ 树上**当场不许动**
+            //   （必须在主线程排队），事件泵过一次之后才允许出现。
+            //   修前 `compare_dirs` 无条件直调 `refresh_rows()` ⇒ 工作线程当场就把
+            //   `QTreeWidget` 重建了（这里会看到"当场就动"= 红）。
             page.set_mode(QStringLiteral("stats"));   // 清空结果（4-5 步骤之间别互相污染）
             QApplication::processEvents();
             const int before_worker = page.result_tree()->topLevelItemCount();
@@ -10988,10 +12431,14 @@ SmokeResult run_smoke() {
             const int right_after_worker = page.result_tree()->topLevelItemCount();
             check(worker_rows == 2 && right_after_worker == before_worker,
                   QStringLiteral("3-5 worker 里调 compare_dirs ⇒ **树上当场不变**（排队回主线程）；"
-                                 "实测 worker 行=%1 / 树 %2→%3")
+                                 "实测 worker 行=%1 / 树 %2→%3（修前无条件直调 ⇒ 当场就被重建）")
                       .arg(worker_rows)
                       .arg(before_worker)
                       .arg(right_after_worker));
+            // ★ 判据②（审计那条的后半句：**比较期间模式/筛选控件按需禁用**，消除 results_
+            //   的主/worker 并发写）。这一条走**真实入口**（点「开始比较」那颗按钮 ⇒
+            //   按钮 lambda 在起 worker 之前禁用、worker 收尾时排队恢复）。
+            //   判红办法：把按钮 lambda 里 `set_compare_controls_enabled(false)` 删掉 ⇒ 立刻红。
             {
                 page.set_mode(QStringLiteral("stats"));
                 QApplication::processEvents();
@@ -11013,24 +12460,31 @@ SmokeResult run_smoke() {
                                      "禁用=%1 / running=%2）")
                           .arg(off_now ? 1 : 0)
                           .arg(page.task()->running() ? 1 : 0));
+                // ★★ 2026-10-10（P17-6，审计 03 F-04 Medium）：**「导出 CSV」与「清除」也要一起禁**。
+                //   事实（修前）：比较期间只禁了模式/筛选。其中**导出是真竞态** ——
+                //   `export_csv` 遍历 `results_`/`visible_` + `count_kinds()`，而 worker 正在
+                //   `results_.clear()+push_back()` ⇒ 同一个 std::vector 的主/worker 并发读写（UB/崩）；
+                //   「清除」只清输入框（不碰 `results_`），一并禁是按审计口径、防收尾统计对着空名字。
+                //   判红办法：把 `set_compare_controls_enabled` 里那两行删掉 ⇒ 下面两条立刻红。
                 QPushButton* export_btn = page.findChild<QPushButton*>(QStringLiteral("xml_export"));
                 check(export_btn != nullptr && page.export_button() == export_btn,
-                      QStringLiteral("前提：拿得到「导出 CSV」按钮（xml_export）"));
+                      QStringLiteral("P17-6 前提：拿得到「导出 CSV」按钮（xml_export）"));
                 const bool export_off = export_btn != nullptr && !export_btn->isEnabled();
                 const bool clear_off =
                     page.clear_button() != nullptr && !page.clear_button()->isEnabled();
                 check(export_off && clear_off,
-                      QStringLiteral("比较期间「导出 CSV」「清除」也被禁用"
+                      QStringLiteral("P17-6 03 F-04：比较期间「导出 CSV」「清除」也被禁用"
                                      "（导出禁用=%1 / 清除禁用=%2 / running=%3）")
                           .arg(export_off ? 1 : 0)
                           .arg(clear_off ? 1 : 0)
                           .arg(page.task()->running() ? 1 : 0));
+                // ★ 第二道闸：**绕过按钮直调**也必须被拒（零静默：状态栏要说清为什么）。
                 const QString csv_path =
                     QDir::temp().filePath(QStringLiteral("xrkit_smoke_xml_busy_export.csv"));
                 QFile::remove(csv_path);
                 const bool exported_while_running = page.export_csv_auto(csv_path);
                 check(!exported_while_running && !QFileInfo::exists(csv_path),
-                      QStringLiteral("比较进行中直调 `export_csv` 被拒且不留文件"
+                      QStringLiteral("P17-6 03 F-04：比较进行中直调 `export_csv` 被拒且不留文件"
                                      "（返回=%1 / 文件在=%2）")
                           .arg(exported_while_running ? 1 : 0)
                           .arg(QFileInfo::exists(csv_path) ? 1 : 0));
@@ -11047,11 +12501,16 @@ SmokeResult run_smoke() {
                       QStringLiteral("3-5 比较收尾后控件恢复可用（running=%1 / 启用=%2）")
                           .arg(page.task()->running() ? 1 : 0)
                           .arg(page.compare_controls_enabled() ? 1 : 0));
+                // ★★ 2026-10-10（P17-10，审计 02 F-05 Medium）：**遍历出错必须在页面上可见**。
+                //   修前：某侧目录遍历中途出错被引擎 `break` 吞掉 ⇒ 结果表可能是"虚假的一致/缺失"，
+                //   页面上一个字都没有。判据：拿**不存在的目录**比一次 ⇒ 统计行必须写明
+                //   "结论不可信"；对照组（两个真目录）不许出现那句话。
+                //   判红办法：把 `refresh_stats_label` 里贴 `last_scan_errors_` 那一段删掉 ⇒ 立刻红。
                 {
                     const QString before_errors =
                         page.stats_label() != nullptr ? page.stats_label()->text() : QString();
                     check(!before_errors.contains(QStringLiteral("结论不可信")),
-                          QStringLiteral("前提：正常比较之后统计行不该有'结论不可信'"));
+                          QStringLiteral("P17-10 前提：正常比较之后统计行不该有'结论不可信'"));
                     page.compare_dirs(root + QStringLiteral("/__not_exist__"),
                                       root + QStringLiteral("/b"), QStringLiteral("auto"),
                                       QStringLiteral("auto"));
@@ -11060,7 +12519,7 @@ SmokeResult run_smoke() {
                         page.stats_label() != nullptr ? page.stats_label()->text() : QString();
                     check(after_errors.contains(QStringLiteral("目录遍历出错")) &&
                               after_errors.contains(QStringLiteral("结论不可信")),
-                          QStringLiteral("一侧目录不存在 ⇒ 统计行必须明说"
+                          QStringLiteral("P17-10 02 F-05：一侧目录不存在 ⇒ 统计行必须明说"
                                          "'目录遍历出错…结论不可信'（实得「%1」）")
                               .arg(after_errors.right(120).replace(QLatin1Char('\n'),
                                                                    QLatin1Char(' '))));
@@ -11078,6 +12537,8 @@ SmokeResult run_smoke() {
             QDir(root).removeRecursively();
         }
 
+        // ── 3-7：插件比较模式"注册成功后无人消费" ────────────────────────────────
+        // ★★ 决策 1（C ABI 退净）：这一块整段删除（它用 `PluginApiAdapter` / `load_plugin` 测 C 插件）。
     }
 
     // 1786×1111 五页几何门禁：每页只能有一个 stretch 目标，且它必须吃掉剩余高度。
@@ -11138,6 +12599,7 @@ SmokeResult run_smoke() {
         }
     }
 
+    // 审计 A1/A2/A3：版本通道与 x.y.z.n 比较。
     {
         struct Case {
             const char* candidate;
@@ -11153,6 +12615,10 @@ SmokeResult run_smoke() {
             {"2.0.0", "2.0.0.244", true, "同号正式版高于测试版"},
             {"2.0.0", "2.0.0", false, "同版本不提示"},
             {"2.0.1", "2.0.0", true, "补丁版本升"},
+            // ★ 2026-11-20：测试版内部还有通道次序 ALPHA < BETA < RC。
+            //   修前只比 build ⇒ RC.1（build=1）被判成比 BETA.253 旧，RC 升级不上去。
+            // ★ 2026-11-20（模型 C）：测试版之间只比**全局构建号**，不看通道字母。
+            //   RC.1 = 512 ⇒ 比 BETA.253 新；而 RC7 < BETA72（7 < 72）也自洽。
             {"2.0.0.512", "2.0.0.253", true, "同版本按全局构建号升（RC.1 高于 BETA.253）"},
             {"2.0.0.253", "2.0.0.512", false, "同版本构建号小不提示"},
             {"2.0.0.72", "2.0.0.7", true, "同版本 RC7 < BETA72（只比号）"},
@@ -11161,20 +12627,21 @@ SmokeResult run_smoke() {
         for (const Case& c : cases) {
             const bool got = xrkit::shell::HostUpdate::versionIsNewer(
                 QString::fromLatin1(c.candidate), QString::fromLatin1(c.current));
-            check(got == c.want, QStringLiteral("版本比较：%1（%2 → %3，实得 %4）")
+            check(got == c.want, QStringLiteral("审计版本：%1（%2 → %3，实得 %4）")
                                      .arg(QString::fromLatin1(c.why),
                                           QString::fromLatin1(c.current),
                                           QString::fromLatin1(c.candidate))
                                      .arg(got ? 1 : 0));
         }
         check(!xrkit::shell::HostUpdate::upgradeAllowed("2.0.0.244", "2.0.0"),
-              QStringLiteral("版本规则：正式版不接受测试版候选"));
+              QStringLiteral("审计 A1：正式版不接受测试版候选"));
         check(xrkit::shell::HostUpdate::upgradeAllowed("2.0.0.244", "2.0.0.244"),
-              QStringLiteral("版本规则：测试版可继续测试通道"));
+              QStringLiteral("审计 A1：测试版可继续测试通道"));
         check(xrkit::shell::HostUpdate::upgradeAllowed("2.1.1", "2.1.1.103"),
-              QStringLiteral("版本规则：测试版可接受更高正式版"));
+              QStringLiteral("审计 A1：测试版可接受更高正式版"));
     }
 
+    // 审计 F-076 行为判据：备份路径不可读时必须 fail-closed，不能删已装文件。
     {
         namespace ep = xrkit::plugin;
         const QString root = QDir::temp().filePath(QStringLiteral("xrkit_smoke_f076"));
@@ -11199,11 +12666,12 @@ SmokeResult run_smoke() {
             refused = !restored.ok && !restored.failures.empty();
             kept = QFileInfo::exists(root + QStringLiteral("/target/a/b.txt"));
         }
-        check(refused, QStringLiteral("备份状态不可读 ⇒ 还原失败而不是当无备份"));
-        check(kept, QStringLiteral("备份状态不可读时 target 文件必须保留"));
+        check(refused, QStringLiteral("审计 F-076：备份状态不可读 ⇒ 还原失败而不是当无备份"));
+        check(kept, QStringLiteral("审计 F-076：备份状态不可读时 target 文件必须保留"));
         QDir(root).removeRecursively();
     }
 
+    // ★ 2026-10-22（用户口径）：**子进程内**落盘（外壳/引擎各一份），atexit 兜底（幂等）。
     static bool flush_registered = false;
     if (!flush_registered) {
         flush_registered = true;

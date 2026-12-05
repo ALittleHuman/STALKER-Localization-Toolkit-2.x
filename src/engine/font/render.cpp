@@ -4,7 +4,7 @@
 #include "xrkit/engine/font/metrics.h"
 #include "xrkit/engine/font/resample.h"
 
-#include "bitmap_gray.h"
+#include "bitmap_gray.h"   // ★ P17-3：MONO/GRAY → 8bpp 的**唯一一份**读法
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -22,6 +22,7 @@
 namespace xrkit::engine::font {
 namespace {
 
+// 1.x `font_pack.FIT_SAMPLE`（定标样本：常用汉字 + 全角标点）
 constexpr const char* kFitSample =
     "永你好汉化测试这说们书见风阳光束类型，。！";
 
@@ -39,6 +40,7 @@ int floor_div(int a, int b) {
 // Pillow 的 `round()` 是**四舍六入五成双**；`std::nearbyint` 在默认舍入模式下同口径。
 int py_round(double x) { return static_cast<int>(std::nearbyint(x)); }
 
+// 把 UTF-8 样本串拆成码位（样本全是常规字符，不走代理对）。
 std::vector<uint32_t> sample_cps() {
     std::vector<uint32_t> out;
     const uint8_t* p = reinterpret_cast<const uint8_t*>(kFitSample);
@@ -69,12 +71,22 @@ std::vector<uint32_t> sample_cps() {
     return out;
 }
 
+// 一个字形在 Pillow 那套"布局盒画布"上的结果。
+//
+// ★ 实测口径（2026-09-24，见 `docs/2.0.0-字库模块规格.md` §2.1 与 §2.1.1）：
+//   Pillow 的 `getmask` 画布 = `font.getbbox` 给出的**布局盒**，不是"advance 宽 × 墨迹高"：
+//     x0 = min(0, bitmap_left)                      y0 = ascent − max(0, bitmap_top)
+//     x1 = max(advance 像素, bitmap_left + 位图宽)   y1 = max(ascent, ascent − bitmap_top + 位图行数)
+//   墨迹贴在 `(bitmap_left − x0, (ascent − bitmap_top) − y0)`；`mb` = 该画布的非零紧致 bbox。
+//   旧结论（"宽 = advance 像素、高 = max(行数, bitmap_top)、墨迹贴 (bitmap_left, 0)"）在
+//   **槽位字号**上碰巧成立，换到**定标字号**（16/17/18/21…）就错：'&' 少一列、'j' 偏 2 列、
+//   '_' 偏 2 行（y0 要夹在 ascent 线上）。
 struct Raster {
     bool has_ink = false;   // = Pillow 的 `mb is not None`
     int32_t advance = 0;    // 26.6
     int bitmap_top = 0;
     int asc_px = 0;         // `font.getmetrics()[0]`
-    int box_y0 = 0;
+    int box_y0 = 0;         // = Pillow `getbbox(ch)[1]`（1.x 的 `top` 用它）
     int canvas_w = 0;
     int canvas_h = 0;
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // 墨迹的紧致 bbox（画布坐标，右/下开区间）
@@ -119,6 +131,11 @@ void raster_glyph(FT_Face face, FT_UInt index, Raster& out) {
 
     const int pen_x = left - ink_left;
     const int pen_y = ink_top - ink_top_y0;
+    // ★★ 2026-10-10（P17-3，审计 02 F-01 High）：**MONO 内嵌位图也要认**。
+    //   修前这一支只认 `FT_PIXEL_MODE_GRAY`，而带内嵌位图 strike 的字体（simsun 在 ppem
+    //   12..17）经 `FT_LOAD_DEFAULT` 加载出来就是 1bpp MONO ⇒ 画布全 0 ⇒ 整字被判"缺墨迹"
+    //   ⇒ **ini 里槽位框照写、DDS 上空白**（实测 S=1 的 13/15 档 97.2% 槽位全空）。
+    //   读法只有一份：`bitmap_gray.h`（与 `glyph.cpp` 共用，别再各写各的）。
     std::vector<uint8_t> tight;
     if (bitmap_to_gray_tight(bm, width, rows, tight)) {
         for (int r = 0; r < rows; ++r) {
@@ -154,6 +171,7 @@ void raster_glyph(FT_Face face, FT_UInt index, Raster& out) {
     out.y1 = max_y + 1;
 }
 
+// 1.x `fit_render_size`：把渲染字号放大到"字填满格子、但不越界也不与邻字相碰"为止。
 int fit_render_size(FT_Face face, int size, bool x2) {
     const int S = x2 ? 2 : 1;
     const int cell_h = cell_height_for(size);
@@ -183,6 +201,7 @@ int fit_render_size(FT_Face face, int size, bool x2) {
     return best;
 }
 
+// DDS legacy 头（128 B，无 DX10 头）—— 与 1.x `write_dds` 的那串常量逐字段相同。
 void append_dds_header(std::vector<uint8_t>& out, int w, int h, bool fmt_8888) {
     auto put32 = [&out](uint32_t v) {
         out.push_back(static_cast<uint8_t>(v & 0xFF));
@@ -258,6 +277,7 @@ struct FontProbe {
 
     FontProbe(const std::string& font_path, int pixel_size) {
         if (FT_Init_FreeType(&lib) != 0) return;
+        // 与 glyph.cpp 同口径：FreeType 要"本地编码的路径"（UTF-8 → 宽字符 → UTF-8）
         native = core::path_to_utf8(core::path_from_utf8(font_path));
         if (FT_New_Face(lib, native.c_str(), 0, &face) != 0) {
             face = nullptr;
@@ -275,6 +295,7 @@ struct FontProbe {
     bool ok() const { return face != nullptr; }
 };
 
+// = 1.x `bytes(f.getmask(ch, mode="L"))`：Pillow 掩码画布的字节（行距 = 画布宽）。
 void mask_bytes(FT_Face face, uint32_t cp, std::vector<uint8_t>& out) {
     Raster r;
     raster_glyph(face, FT_Get_Char_Index(face, cp), r);
@@ -285,7 +306,7 @@ void mask_bytes(FT_Face face, uint32_t cp, std::vector<uint8_t>& out) {
 
 std::vector<uint32_t> font_missing_chars(const std::string& font_path,
                                          const std::vector<uint32_t>& chars) {
-    FontProbe probe(font_path, 24);
+    FontProbe probe(font_path, 24);  // 1.x 固定 24px 取样
     std::vector<uint32_t> miss;
     if (!probe.ok()) return miss;
     std::vector<uint8_t> ref;
@@ -368,6 +389,8 @@ std::vector<uint32_t> font_unrenderable(const std::string& font_path,
 }
 
 
+// ★ 2026-11-21：给可变字体设 wght 轴（NotoSansSC-VF 含 100..900，默认实例偏细）。
+//   静态字体没有轴 ⇒ 直接跳过（msyhbd 之类不受影响）。
 void apply_variation_weight(FT_Library lib, FT_Face face, int weight) {
     if (weight <= 0 || !FT_HAS_MULTIPLE_MASTERS(face)) return;
     FT_MM_Var* mm = nullptr;
@@ -400,6 +423,16 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         out.error = "未知 DDS 格式：" + fmt;
         return false;
     }
+    // ★★ 2026-10-06（审计处理批·2-3 / A1-3 / A4）：`render_size` 的**入参域**此前没有定义、
+    //   也没有自校验 —— 除零就发生在下面 `slots = tex_w / cell_h`：
+    //     · `render_size == 0` ⇒ `cell_height_for(0)` 走表外兜底 `ceil(0*1.40) == 0`
+    //       ⇒ `1024 / 0` = **整数除零**（x64 上 SIGFPE / 0xC0000094）；
+    //     · `render_size >= 732` ⇒ `cell_h >= 1025 > 1024` ⇒ `slots == 0`
+    //       ⇒ `(chars.size() + slots - 1) % slots` 再次除零。
+    //   可达性：`xrkit_cli --font-render <字体> 0 0 A8 …`（GUI 够不到，CLI/脚本够得到）。
+    //   ★ 按 A4 的口径收口在**引擎自己**（而不是只改调用方）：下一个调用点不会再踩。
+    //   为什么放在打开字体**之前**：这样"参数非法 ⇒ 可见错误"这条判据不需要一枚真字体
+    //   （判据只判参数域，不该依赖外部前提）。
     const int cell_h_guard = cell_height_for(render_size);
     if (render_size <= 0 || cell_h_guard <= 0 || cell_h_guard > 1024) {
         out.error = "渲染字号超出可渲染域：render_size=" + std::to_string(render_size) +
@@ -430,7 +463,7 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
     } face_guard{face};
     apply_variation_weight(lib, face, weight);
 
-    const int S = x2 ? 2 : 1;
+    const int S = x2 ? 2 : 1;  // 1.x `S = 2 if x2 else 1`（x2 档渲染字号翻倍、最后再降采样回去）
     const int cell_h = cell_height_for(render_size);
     const int fitted = fit_render_size(face, render_size, x2);
     out.fitted_size = fitted;
@@ -487,6 +520,7 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         Raster r;
         raster_glyph(face, FT_Get_Char_Index(face, cp), r);
 
+        // 推进宽（1.x `widths_of`）：表/方块兜底 → 表外按字体 advance 现算 → 封顶 cell
         int raw = rect_w_for(render_size, cp);
         if (raw < 0) {
             const double adv_px = static_cast<double>(r.advance) / 64.0;
@@ -528,6 +562,8 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
 
         if (!r.has_ink || box.gw_draw < 1 || gh < 1) continue;
 
+        // 裁出紧致墨迹（= 1.x 的 `Image.frombytes(...).crop(mb)`）；S>1 再按 LANCZOS 压到
+        // `(box.gw_draw, gh)`（= 1.x 的 `glyph.resize((gw, gh), Image.LANCZOS)`）。
         const int ink_w = r.x1 - r.x0;
         const int ink_h = r.y1 - r.y0;
         std::vector<uint8_t> glyph(static_cast<size_t>(ink_w) * static_cast<size_t>(ink_h));
@@ -561,6 +597,8 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
             src_y0 += clip_top;
             top += clip_top;
         }
+        // S=1 且没触发裁剪时贴的是**原始**墨迹宽（`ink_draw_w` 只影响 S>1 的压宽与守卫）；
+        // 触发裁剪时 1.x 会 `crop((0, clip_top, gw, clip_top+keep))`，宽度随之变成 gw。
         const int draw_x = x + box.pl;
         const int draw_y = y + top;
         const int paste_w = (clip_top != 0 || clip_bot != 0)
@@ -579,6 +617,7 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         }
     }
 
+    // ini 正文（LF；落盘时按 1.x 的文本模式翻成 CRLF，见 to_windows_newlines）
     out.ini = "[mb_symbol_coords]\nheight=" + std::to_string(cell_h) + "\n";
     for (const std::string& line : ini_lines) {
         out.ini += line;
@@ -607,6 +646,7 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
 
 
 namespace {
+// 本 TU 的 UTF-8 解码（与 sample_cps 同一读法；预览文本允许任意字符）
 std::vector<uint32_t> decode_utf8_text(const std::string& text) {
     std::vector<uint32_t> out;
     const uint8_t* p = reinterpret_cast<const uint8_t*>(text.data());
@@ -635,6 +675,7 @@ std::vector<uint32_t> decode_utf8_text(const std::string& text) {
 
 namespace xrkit::engine::font {
 
+// ── ★★ 2026-10-26：文本样张（预览用）。复用本文件的 `raster_glyph` —— 口径只一份。
 FontVariationInfo font_variation_info(const std::string& font_path) {
     FontVariationInfo out;
     FT_Library lib = nullptr;
@@ -647,6 +688,7 @@ FontVariationInfo font_variation_info(const std::string& font_path) {
         ~LibGuard() { if (lib) FT_Done_FreeType(lib); }
     } guard{lib};
     FT_Face face = nullptr;
+    // 与 render_font 同口径：FreeType 要本地编码路径（UTF-8 中文/西里尔路径不能直接 c_str）。
     const std::string native = core::path_to_utf8(core::path_from_utf8(font_path));
     if (FT_New_Face(lib, native.c_str(), 0, &face) != 0) {
         out.error = "字体打不开";
@@ -721,8 +763,11 @@ TextSample render_text_sample(const std::string& font_path, const std::string& u
         FT_UInt index = FT_Get_Char_Index(face, cp);
         Raster r;
         raster_glyph(face, index, r);
+        // ★ 只有 `index == 0`（字体里根本没有这个码位）才算缺字；
+        //   空格之类本来就没墨迹，不能算缺（修前把空格记成 1 个缺字 —— 假红）。
         if (index == 0) {
         ++out.missing;
+        // ★ P2-6：只报数字不可行动 —— 把"缺哪个码位"带出去（去重，保持出现顺序）
         if (std::find(out.missing_chars.begin(), out.missing_chars.end(), cp) ==
             out.missing_chars.end()) {
             out.missing_chars.push_back(cp);

@@ -29,7 +29,7 @@ fs::path join(const fs::path& a, const std::string& b) { return a / fs::path(b);
 std::string base_name(const fs::path& p) { return p.filename().string(); }
 
 std::string read_small_text(const fs::path& path) {
-    // 整文件读取使用统一上限。
+    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string out;
     std::string read_error;
     if (!xrkit::core::read_file_capped(xrkit::core::path_to_utf8(path), out, read_error)) return {};

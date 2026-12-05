@@ -34,6 +34,7 @@ std::string hex_byte(uint8_t b) {
     return s;
 }
 
+// ── UTF-8（严格，与 Python 的 utf-8 解码器同判据）─────────────────────
 void append_utf8(std::string& out, uint32_t cp) {    if (cp <= 0x7F) {
         out.push_back(static_cast<char>(cp));
     } else if (cp <= 0x7FF) {
@@ -169,8 +170,14 @@ bool gb18030_decode(const uint8_t* data, size_t size, std::string& text, std::st
             continue;
         }
         if (b1 < 0x81 || b1 > 0xFE) {
-            // gb18030 的合法首字节范围是 0x81..0xFE；其它值直接拒绝，避免越界查表。
-            // gbk/gb2312 共用同一段解码逻辑。
+            // ★★ 2026-10-06（审计处理批·2-1 / H1-3 / A1-1）：**严格**路径修前只挡了 `0x80`。
+            //   表 `kGb18030TwoByte[24066]` 的合法首字节域是 `0x81..0xFE`（生成器
+            //   `tools/gen_encoding_tables.py:68 GB_TWO_W = 126 * 191` 的同一条算式），
+            //   而 `0xFF` 落下来会算出下标 `(0xFF-0x81)*191 + (b2-0x40)` = 24066..24256
+            //   ⇒ **越界读最多 191 项**；读到 ≠ kUndefined 时还把**非法序列当合法解出**
+            //   （实测修前：`FF 40` → `ef a6 a1`、`FF FE` → `c2 a6`，都不是合法解码结果）。
+            //   有损路径早就挡住了 0xFF（本文件 `:256`、`:650`）⇒ 这是漏写、不是有意。
+            //   gbk/gb2312 走下面同一个 `gb_two_byte_decode`，同一处一并收口。
             err = "gb18030：非法首字节 " + hex_byte(b1);
             return false;
         }
@@ -222,6 +229,21 @@ bool gb18030_decode(const uint8_t* data, size_t size, std::string& text, std::st
     return true;
 }
 
+// ── 有损解码/编码（Python 的 errors="replace"）───────────────────────
+//
+// 转换页的两条写出路径（转换分支与"已是目标编码"分支）都用 `errors="replace"`，
+// 而 replace 的输出**直接进正文**、最终进产物 —— 所以它必须逐字节对齐 Python，
+// 不能"看着差不多"。下面的规则是**实测**出来的（`tests/golden_lossy_codec.py` 会持续对拍）：
+//
+//   UTF-8（CPython 的 replace）：
+//     · 非法前导（<C2 或 >F4）⇒ 一个 U+FFFD，吃掉 1 字节；
+//     · 合法前导但后续字节越界 ⇒ 一个 U+FFFD，吃掉**到越界字节之前**为止；
+//     · 合法前导但在**输入末尾被截断** ⇒ 一个 U+FFFD，吃掉**已经吃掉的**那些字节。
+//   实测样本：e4b8→1 个；e4b8e4→2 个；e441→1 个 + 'A'；e08080→3 个（E0 的次字节必须
+//   A0..BF，80 越界 ⇒ 第一个 FFFD 只吃 E0）；eda080→3 个；f4908080→4 个；c080→2 个。
+//   gb18030：非法/截断各自一个 U+FFFD，规则同上（截断时吃到末尾）。
+//   单字节表：未定义字节（表里 0xFFFF）⇒ 一个 U+FFFD。
+//   编码方向：目标编码表示不了的码位 ⇒ `?`（0x3F）。
 void append_replacement(std::string& text) { text += "\xEF\xBF\xBD"; }  // U+FFFD
 
 // gbk / gb2312 的有损解码：**只有两字节路径**（gb18030 才认四字节）。
@@ -262,8 +284,23 @@ bool gb_two_byte_decode_lossy(const uint16_t* table, const uint8_t* data, size_t
     return true;
 }
 
-// big5 / shift_jis / euc-kr 的 lead/trail 集合不连续，必须使用区间/集合表判断。
-// shift_jis 还要先尝试双字节，失败后再尝试单字节半角片假名。
+// ── big5 / shift_jis / euc-kr（D3 批，2026-10-05）────────────────────────
+//
+// 这三个编码**形状各不相同**，照 gb 那套 `(b1-0x81)*191+(b2-0x40)` 硬套一定错：
+//   · trail 是**离散集合**，不是区间。big5 的 trail ∈ [0x40..0x7E] ∪ [0xA1..0xFE]
+//     —— 中间的 [0x7F..0xA0] 与 0xFF **不是 trail**。实测区别（Python 同名 codec）：
+//     `A1 7F` → 一个 U+FFFD + 0x7F（0x7F 不是 trail ⇒ 只吃 lead）；而
+//     `A1 80` → **两个** U+FFFD。所以判据必须是"是不是 trail"的布尔表，不能写成
+//     `tmin <= b2 && b2 <= tmax`。
+//   · shift_jis 另有**单字节半角片假名** 0xA1..0xDF → U+FF61..U+FF9F，而且这些字节
+//     同时又是双字节形态的 lead ⇒ 必须"**先试双字节、失败再落单字节**"。
+//     实测：`A1 A1` → `'｡｡'`（双字节表里 `A1 A1` 有定义），`A1 7F` → `'｡\x7f'`
+//     （双字节没定义、但有单字节形态 ⇒ 吃 1 字节出 '｡'），
+//     `A0 20` → `'� '`（0xA0 既不是 lead 也没单字节形态 ⇒ 替换），
+//     `81 20` → `'� '`（lead 但 trail 非法，且 0x81 无单字节形态 ⇒ 替换）。
+//     这三条穷举验证过（`tests/golden_lossy_codec.py` + 生成器同源）。
+// 字节区间的显式清单（**不能写成 `lo <= b && b <= hi` 一条区间**：三个编码的 lead/trail
+// 集合都有空洞与不连续段，实测 `A1 7F`（big5）与 `A1 80` 的结果完全不同就是这条）
 struct ByteRange {
     uint8_t lo;
     uint8_t hi;
@@ -308,11 +345,14 @@ const ByteRange kEucKrLead[] = {{0xA1, 0xFD}};
 const ByteRange kEucKrTrail[] = {{0xA1, 0xFE}};
 
 // 表尺寸（与生成器 `emit_mw` 写出来的下标算法一一对应，**改了表就必须同步改这里**）：
-//   big5      89 行 × 191 列（trail 0x40..0xFE，含 0x7F..0xA0 的空档列）
+//   big5      89 行 × 190 列（trail 0x40..0xFE，含 0x7F..0xA0 的空档列）
 //   shift_jis 124 行 × 189 列（lead 0x81..0xFC；其中 0xA0..0xDF 整段是空档行）
 //   euc-kr    93 行 × 94 列（lead 0xA1..0xFD；trail 0xA1..0xFE）
-// rows 用于给建立反向表的循环定上界，必须是表的真实行数。
-// big5 的列数由 0xFE - 0x40 + 1 算出，为 191。
+// ★ `rows` 只用来给"建反向表"的循环定上界，必须是**表的真实行数**：写成 188
+//   （= 0xFC-0x40）会让循环读出表尾之后的内存，凭空造出 `FD44 → U+FF61` 这种
+//   假映射（实测踩到：`shift_jis` 编码侧把 `｡` 写成 `fd44` 而不是 `a1`）。
+// ★★ P17-94（审计 `02 F-10`）：这行的注释值曾写 `// 190`，而**算出来就是 191**
+//   （`0xFE - 0x40 + 1`）；`big5_tables.inc` 里 `kBig5TwoByte[16999] = 89 × 191` 也证实现值是 191。
 constexpr uint16_t kBig5Cols = 0xFE - 0x40 + 1;      // 191
 constexpr uint16_t kShiftJisCols = 0xFC - 0x40 + 1;  // 189
 constexpr uint16_t kEucKrCols = 0xFE - 0xA1 + 1;     // 94
@@ -381,9 +421,16 @@ bool mw_decode_strict(const MultibyteSpec& s, const char* name, const uint8_t* d
     return true;
 }
 
-// 有损解码按字节对齐 Python 的 errors="replace" 行为：
-// 合法序列输出码位；非法或未定义序列输出 U+FFFD，并按规则消费 1 或 2 字节。
-// euc-kr 的 A4 D4 make-up 序列需要按 Python 行为单独处理。
+// ── 有损解码（Python `errors="replace"`；逐字节对齐，见下面的实测规则）────
+//   · 合法双字节 → 码位；
+//   · "首字节是合法 lead、次字节是合法 trail、但表里没定义" ⇒ **只吃首字节**、写一个
+//     U+FFFD（实测 big5 `A3C0` → 两个替换、shift_jis `81E9` → 两个替换）；
+//   · 其余（非法首字节 / 截断 / trail 非法）也各自只吃 1 字节、写一个 U+FFFD。
+//   ★ **唯一的例外**是 euc-kr 的 `A4 D4`：它是 KS X 1001:1998 的"字母拼合（make-up）
+//     序列"领头（`A4` + FILLER），Python 的 `bytes.decode()` 里 FILLER 常量的值写成了
+//     0xD4 而判断要求 0xA4，于是这条分支永不成立 ⇒ 解码器报"输入不完整"，错误处理器写
+//     **一个**替换符后**丢弃整个剩余缓冲**。实测 `A4D4` / `A4D44141` / `A4D4CAF7D6`
+//     全都是恰好一个 `U+FFFD`。这一格必须原样复刻，否则门禁 [12] 的对拍立刻红。
 bool mw_decode_lossy(const MultibyteSpec& s, const uint8_t* data, size_t size,
                      std::string& text) {
     text.clear();
@@ -426,8 +473,13 @@ bool mw_decode_lossy(const MultibyteSpec& s, const uint8_t* data, size_t size,
 }
 
 // ── 严格编码 ─────────────────────────────────────────────────────────
-// 反向表在首次使用时静态构造；默认选择字节序较小的映射。
-// big5 有 4 个同义重复码位，编码方向使用 CPython 选择的较大字节序，需显式覆盖。
+// 反向表在**函数内静态构造**（第一次用到时建，避免静态初始化顺序问题）：
+// 扫一遍双字节表，**较小的字节序优先**（CPython 的生成表就是这个顺序）。实测：
+// 三个编码照这条规则建出来的表与 `str.encode(codec)` 在**全部可编码位**上一致
+// （big5 13706 / shift_jis 6942 / euc-kr 8225 项，逐项对过）。
+// ★ 不能想当然：big5 有 4 处**同义重复**码位，CPython 的编码器选的是顺序**较大**的
+//   那一格（U+FF0F→A241、U+FF3C→A242、U+5341→A451、U+5345→A4CA，而最小序是
+//   A1FE/A240/A2CC/A2CE）⇒ 这 4 格必须显式列出来，否则编码方向会写出另一个字节对。
 struct Big5EncOverride {
     uint32_t cp;
     uint16_t bytes;
@@ -444,14 +496,17 @@ const std::unordered_map<uint32_t, uint32_t>& mw_reverse(const MultibyteSpec& s,
                 const uint16_t cp = kBig5TwoByte[idx];
                 if (cp != kUndefined) m.emplace(cp, idx);
             }
-            // 覆盖 big5 的 4 个同义重复码位
+            // 4 处同义重复：CPython 的编码器选的是顺序**较大**的那一格，覆盖掉最小序
             for (const auto& ov : kBig5EncOverrides) {
                 m[ov.cp] = mw_slot(kBig5Spec, static_cast<uint8_t>(ov.bytes >> 8),
                                    static_cast<uint8_t>(ov.bytes & 0xFF));
             }
             return m;
         }(),
-        // shift_jis：先放单字节半角片假名，再放双字节映射（emplace 不覆盖）。
+        // shift_jis（双字节表 + 单字节半角片假名）
+        // ★ **单字节优先**：U+FF61..FF9F 在双字节表里可能也有格子（CPython 的
+        //   `_codecs_jp.c` 编码器把这段**显式路由**到单字节），实测 `'｡'.encode('shift_jis')`
+        //   = `a1` 而不是任何双字节对 ⇒ 先放单字节、再放双字节（`emplace` 不覆盖）。
         [] {
             std::unordered_map<uint32_t, uint32_t> m;
             for (uint8_t b = 0xA1; b <= 0xDF; ++b) {
@@ -719,6 +774,10 @@ bool gb18030_encode(const std::string& text, std::vector<uint8_t>& out, std::str
     return true;
 }
 
+// ── GBK / GB2312（只有双字节形态）────────────────────────────────────
+// 两个编码共用同一个循环：非法组合查表得 0xFFFF ⇒ 严格失败。
+// gb2312 只用于判定链第 4 步的"声明被字节证实"（1.x `bytes_fit_encoding` 直接
+// `raw.decode("gb2312")`），所以表必须与 Python 的 gb2312 codec 逐项一致。
 bool gb_two_byte_decode(const uint16_t* table, const char* name, const uint8_t* data,
                         size_t size, std::string& text, std::string& err) {
     text.clear();
@@ -732,7 +791,10 @@ bool gb_two_byte_decode(const uint16_t* table, const char* name, const uint8_t* 
             continue;
         }
         if (b1 < 0x81 || b1 > 0xFE) {
-            // gbk/gb2312 的合法首字节范围是 0x81..0xFE；其它值直接拒绝，避免越界查表。
+            // ★★ 2026-10-06（审计处理批·2-1 / H1-3）：与 `gb18030_decode` 同一处漏写的收口。
+            //   两张表的 lead 域同样是 `0x81..0xFE`（生成器 `GB_TWO_W = 126 * 191`），
+            //   修前只挡 `0x80` ⇒ `0xFF` 算出的下标直接越过表尾（`gbk` 实测解出 `00`、
+            //   `gb2312` 实测解出 `e4 be 99` —— 越界读到的垃圾被当成合法解码结果写出）。
             err = std::string(name) + "：非法首字节 " + hex_byte(b1);
             return false;
         }
@@ -764,6 +826,7 @@ bool gb2312_decode(const uint8_t* data, size_t size, std::string& text, std::str
     return gb_two_byte_decode(kGb2312TwoByte, "gb2312", data, size, text, err);
 }
 
+// ── UTF-16 / UTF-32（B 链的 BOM 分支与"按名字解码"都要用）─────────────
 enum class ByteOrder { Little, Big, Native };
 
 bool utf16_decode(const uint8_t* data, size_t size, ByteOrder order, bool allow_bom,
@@ -895,8 +958,10 @@ std::vector<std::pair<uint32_t, std::string>> codec_encode_table(int which) {
     return out;
 }
 
-// 编码名归一：统一大小写、空白和常见别名。
-// 解码与编码使用同一份归一逻辑。
+// ★ 2026-11-05（CoP 107 交接 P1-4）：编码名别名。
+//   真实用户/Python 习惯写 `cp1251`，而我们的表名是 `windows-1251` —— 修前直接报
+//   "未知编码：cp1251"，用户得去猜。这里做**单一处**归一（大小写/空白/别名），
+//   解码与编码两侧都走它 ⇒ 不会再出现"decode 认、encode 不认"。
 std::string canonical_encoding_name(const std::string& raw) {
     std::string n;
     for (char c : raw) {
@@ -1212,6 +1277,12 @@ bool utf32_encode_impl(const std::string& encoding, const std::string& text, boo
         uint32_t cp = 0;
         if (!utf8_decode_one(p, text.size(), i, cp)) {
             if (lossy) {
+                // ★★ 2026-10-06（审计处理批·2-2 / A1-2）：修前这里只 `cp = 0x3F`，
+                //   **`i` 不前进**（`utf8_decode_one` 失败时按契约不推进，见 `encoding.h:87`）
+                //   ⇒ `while (i < text.size())` 恒真、`out` 每轮 +4 字节 ⇒ **死循环 + 无限增长**。
+                //   两个兄弟分支都处理了（utf-16 的下面那段、`encode_lossy` 的兜底）；
+                //   只有 utf-32 有损分支漏了。照 utf-16 同口径收尾：写一个 `?` 就结束
+                //   （1.x 对"正文不是合法 UTF-8"的语义是整串替换，不是逐字节打补丁）。
                 for (int k = 0; k < 4; ++k) {
                     const int shift = little ? (8 * k) : (8 * (3 - k));
                     out.push_back(static_cast<uint8_t>((0x3Fu >> shift) & 0xFF));
@@ -1295,7 +1366,10 @@ bool encode_strict(const std::string& encoding_raw, const std::string& text,
         return utf32_encode_impl(encoding, text, /*lossy=*/false, out, err);
     }
     if (encoding == kGb18030) return gb18030_encode(text, out, err);
-    // big5、shift_jis、euc-kr 同时支持严格编码和有损编码。
+    // D3 批：三张新表的严格编码。★ 这一侧**必须有** —— ALPHA.44 的 `ascii` 就是
+    //   只有解码侧、编码侧一行都没有，于是 `encode_strict` 报"未知编码"，上层
+    //   `encode_lossy` 走"逐码位、表示不了就写 `?`"的兜底 ⇒ 连纯 ASCII 正文都被
+    //   整篇写成 `?`（`期望 6173… 得到 3f3f…`）。三个新编码**两侧都做**。
     if (encoding == kBig5) return mw_encode_strict(kBig5Spec, 0, text, out, err, kBig5);
     if (encoding == kShiftJis) {
         return mw_encode_strict(kShiftJisSpec, 1, text, out, err, kShiftJis);
@@ -1325,7 +1399,15 @@ bool encode_strict(const std::string& encoding_raw, const std::string& text,
         }
         return true;
     }
-    // ascii 编码只接受 0x00..0x7F 的码位；超出范围时报错。
+    // ★★ 2026-10-06（D2 批，**实测查实的真缺陷**）：`ascii` 原来**只有解码侧**，
+    //   编码侧一行都没有 ⇒ `encode_strict("ascii", "abc")` 报"未知编码：ascii"，
+    //   `encode_lossy` 于是走"逐码位、表示不了就写 `?`"的兜底 ⇒ **连纯 ASCII 正文
+    //   也被整篇写成 `?`**（`tests/golden_lossy_codec.py` 加进 ascii 后立刻判红：
+    //   `encode ascii 'ascii only'：期望 6173636969206f6e6c79，得到 3f3f…`）。
+    //   这就是"目标编码下拉里不能列没对拍过的编码"那条纪律救回来的一次：1.x 的下拉里
+    //   有 ascii，我们一直没列，理由正是"没对拍过" —— 补对拍时才发现它根本不能编码。
+    //   严格语义照 Python 的 `ascii` codec：任何 > 0x7F 的码位都报错（有损侧由
+    //   `encode_lossy` 的逐码位兜底写成 `?`）。
     if (encoding == kAscii) {
         out.clear();
         const uint8_t* p = reinterpret_cast<const uint8_t*>(text.data());
@@ -1344,8 +1426,13 @@ bool encode_strict(const std::string& encoding_raw, const std::string& text,
         }
         return true;
     }
-    // gbk/gb2312 先按 GB18030 编码，再拒绝其中出现的四字节序列，
-    // 避免把超出 GBK 范围的字符静默写成 GB18030。
+    // ★ 2026-11-05（P1-4 补）：gbk / gb2312 的**编码**侧此前没有分支 ⇒ cp936 别名归一后
+    //   仍报"未知编码"。GB18030 是 GBK 的超集，但**不能静默兜底**：
+    //   GBK 范围外的字会被写成 4 字节 GB18030 序列，文件对外还自称 gbk ⇒
+    //   游戏/1.x 的 Python gbk codec 读不了（2026-11-05）。所以：
+    //   · 先按 GB18030 编；一旦出现 4 字节序列 ⇒ 报错，不写盘；
+    //   · GBK 的两字节第二字节范围是 0x40–0xFE（不含 0x7F），永远不可能是 0x30–0x39
+    //     ⇒ "首字节 0x81–0xFE + 次字节 0x30–0x39" 就是 GB18030 四字节序列的可靠判据。
     if (encoding == kGbk || encoding == kGb2312) {
         std::vector<uint8_t> tmp;
         if (!gb18030_encode(text, tmp, err)) return false;
@@ -1364,9 +1451,10 @@ bool encode_strict(const std::string& encoding_raw, const std::string& text,
 }
 
 DecodeResult decode_text_chain(const std::vector<uint8_t>& raw) {
-    // 解码顺序固定为：
+    // ★ 顺序 = 1.x `read_text_file` 的顺序，不能改：
     //   utf-8-sig → utf-8 → gb18030 → windows-1251 → windows-1252 → latin-1
-    // gb18030 必须排在 windows-1251 之前，避免单字节代码页先把中文内容解成乱码。
+    //   gb18030 必须排在 windows-1251 之前：cp1251 对任意字节都能解成功，
+    //   放前面会把中文文件整篇吞成乱码（1.x 注释里记着这次回归）。
     static const char* kChain[] = {kUtf8Sig, kUtf8, kGb18030, kWindows1251, kWindows1252, kLatin1};
     DecodeResult res;
     std::string err;
@@ -1401,7 +1489,7 @@ void normalize_newlines(std::string& text) {
 }
 
 DecodeResult read_text_file(const std::string& path) {
-    // 整文件读取使用统一上限。
+    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string raw_text;
     std::string read_error;
     if (!core::read_file_capped(path, raw_text, read_error)) {
@@ -1413,7 +1501,8 @@ DecodeResult read_text_file(const std::string& path) {
     DecodeResult res = decode_text_chain(raw);
     if (res.ok) {
         normalize_newlines(res.text);
-        // 换行归一后再统计码位，避免 CRLF 源文件多算一个字符。
+        // ★ 码位数必须**归一之后**再数：1.x 的 len(text) 是文本模式读出来的正文
+        //   （通用换行已生效）。在归一前数，CRLF 源文件会多算一个字符。
         res.chars = utf8_codepoint_count(res.text);
     }
     return res;
@@ -1421,7 +1510,8 @@ DecodeResult read_text_file(const std::string& path) {
 
 }  // namespace xrkit::engine::text
 
-// 模块在编探针：缺少本模块时链接失败，而不是静默少报功能。
+// ── ★★ 2026-10-06（审计第 4 组）：模块**在编**探针（见 `probe_decls.h`）────────
+// 本模块被摘掉 ⇒ 链接失败，而不是 `status_line()` 里少报一个数字。
 extern "C" const char* xrkit_engine_probe_text_tag() { return "xrkit-engine-module-text"; }
 
 namespace xrkit::engine {

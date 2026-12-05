@@ -1,3 +1,20 @@
+// SquashFS writer（M1-5）—— 自实现封包，产物必须与 1.x 的 `tar2sqfs` 1.3.2 逐字节一致。
+//
+// 这份实现不是"照着格式规范重写一遍"，而是**照着参照实现的行为逐项复刻**：
+// 每一条规则都在 `docs/2.0.0-SquashFS-writer规格.md` 里带着证据（源码位置或镜像实测）。
+// 复刻清单（漏一条就不是逐字节）：
+//   ① 目录子节点按**名字字节序**插入（fstree_insert_sorted / strcmp）；
+//   ② inode 编号：先递归子目录，再给本层子节点按名字顺序编号，**根最后**；
+//      inode 表按编号顺序落盘（所以子节点一定先于父目录）；
+//   ③ 数据块按**输入顺序**写盘；块满 128 KiB 即写；文件尾部（不满一块）进 fragment；
+//   ④ fragment 块攒满即写、结束时写；碎片同名（校验和 + 长度 + 逐字节）去重；
+//   ⑤ 有数据块的文件在结束时做**整段去重**（校验和序列 + 盘上逐字节），命中则
+//      把刚写的块截掉、blocks_start 指回旧位置；
+//   ⑥ 元数据块 8 KiB 一分块，压不小就置 bit15 原样存；块头 2 字节；
+//   ⑦ 超块 flags = NO_XATTRS | NO_DUPLICATES | ALWAYS_FRAGMENTS（碎片全压缩时
+//      还会带 UNCOMPRESSED_FRAGMENTS 的清零规则）；
+//   ⑧ 表顺序：数据 → inode 表 → 目录表 → fragment 表 → id 表；缺表写 0xFFFF…
+//   ⑨ 结尾补零到 4096 的整数倍（bytes_used 不含补零）。
 
 #include "xrkit/engine/fs/compress.h"
 #include "xrkit/engine/fs/squashfs.h"
@@ -319,7 +336,10 @@ struct Node {
     std::vector<uint32_t> block_sizes;
 };
 
-// Packer 的 Node 树在进程退出时回收；封包规模有限，不单独实现释放函数。
+// ★ H7（2026-10-24 全量审计）：这里原来有一个 `free_tree()` —— **全仓零调用**：
+//   `Packer` 的 Node 树在成功与失败路径上都不释放（一进程一次封包，量小、退出即回收），
+//   但那个函数**看起来像"会释放"**，是死代码里最容易误导人的一类。删掉它，
+//   并把"树不释放"这条事实写在这里（要真释放得给 `Packer` 加 RAII，单独立项）。
 
 // ── 写表（复刻 sqfs_write_table：数据块 + 位置数组）────────────────────
 bool write_table(OutFile& file, Compression comp, const std::vector<uint8_t>& data,
@@ -662,7 +682,11 @@ bool Packer::write_fragment_block(std::string& err) {
     }
     frag_table_[pending_frag_index_] = FragEntry{location, size_field};
 
-    // fragment 块也必须记入块账本，否则去重截断会删除仍被 frag 表引用的数据。
+    // ★ fragment 块必须**也记进块账本**：参照实现里数据块与 fragment 块共用同一张
+    //   `wr->blocks` 记录（write_data_block 对 FRAGMENT_BLOCK 同样 store_block_location）。
+    //   漏掉它，数据块去重命中后的"截断到上一个记录末尾"就会把刚写下的 fragment 块删掉
+    //   （frag 表还指着它）—— 真机抽验（加密包 sqz_wasteland）就是这么被抓出来的：
+    //   镜像小 700 KB、碎片去重从 206 掉到 136。
     blocks_.push_back(BlockRec{location, size_field, sum});
     blocks_by_sum_[sum].push_back(blocks_.size() - 1);
 
@@ -882,7 +906,8 @@ void Packer::write_dir_inode(std::vector<uint8_t>& out, const Node* n, uint64_t 
         put16(out, block_offset);
         put32(out, kNoFrag);  // xattr_idx
         for (size_t i = 0; i < index_records.size(); ++i) {
-            // sqfs_dir_index_t 的磁盘字段顺序：index、start_block、size。
+            // ★ 磁盘上的 sqfs_dir_index_t 字段顺序是 **index, start_block, size**
+            //   （libsquashfs 的内存结构体同序；先写 start_block 会被逐字节对拍抓住）。
             put32(out, static_cast<uint32_t>(index_records[i].second));  // index（未压缩偏移）
             put32(out, static_cast<uint32_t>(index_records[i].first));   // start_block（元数据块偏移）
             put32(out, static_cast<uint32_t>(index_names[i].size() - 1));
@@ -1065,7 +1090,9 @@ bool Packer::run(const std::vector<PackItem>& items, PackResult& res) {
     put32(sb, opt_.mtime);
     put32(sb, opt_.block_size);
     put32(sb, fragment_entry_count_);
-    // 超块的 compression 编号必须与写入、读取 fragment 时使用的压缩器一致。
+    // ★★ T-07：这一行是**超块的 compression 编号**（探针的主判据）；上面 7 处同样跟着
+    //   `opt_.compressor` 走 —— 特别是 `load_frag_block` 的**解压**必须与**写**用同一个压缩器，
+    //   否则去重比对会读到错数据（产物看起来能生成、内容是坏的）。
     put16(sb, static_cast<uint16_t>(opt_.compressor));
     put16(sb, static_cast<uint16_t>(block_log_of(opt_.block_size)));
     put16(sb, flags);
@@ -1122,12 +1149,17 @@ PackResult pack_squashfs(const std::string& out_path, const std::vector<PackItem
         return res;
     }
 
-    // 封包先写同目录的 .part，成功并关闭文件后再原子 rename 到目标；
-    // 失败时删除 .part，目标文件保持不变。
+    // ★★ 2026-10-10（P17-18，审计 01 F-16 Info）：**封包产物改原子写**。
+    //   事实（修前）：`OutFile file; file.open(out_path)` 直接**流式写目标文件** ——
+    //   中途失败（读盘错、压缩错、进程被杀、断电）会在目标路径留下一个**半截包**，
+    //   而它看起来就是个正常的 .sqfs（用户拿去用才发现读不开）。本仓别处（原子写、
+    //   逐字节对拍的产物）早有 `write_file_atomic` 的规矩，封包这条却是例外。
+    //   改法：先写同目录的 `<out>.part`，成功且文件**已关闭**之后再 rename 到目标
+    //   （同目录 ⇒ 同卷 ⇒ rename 是原子的）；失败则把 .part 删掉，目标路径**一个字节都不动**。
     const std::string part_path = out_path + ".part";
     bool packed_ok = false;
     {
-        // OutFile 在作用域结束时关闭句柄，rename 必须在它之后。
+        // ★ 全部落在**这一个作用域**里：`OutFile` 析构时才关句柄，rename 必须在它之后
         OutFile file;
         std::string err;
         if (!file.open(part_path, err)) {
@@ -1135,7 +1167,9 @@ PackResult pack_squashfs(const std::string& out_path, const std::vector<PackItem
             return res;
         }
 
-        // 先预留 96 字节超块，数据区从偏移 96 开始。
+        // ★ 先占住超块那 96 字节：数据区从**偏移 96** 开始（参照实现是 init 时就把超块
+        //   写在盘头、finish 时再覆盖一次）。少了这一步，整条数据区会前移 96 字节，
+        //   inode 里的 blocks_start 全错 —— 实测就是这么被逐字节对拍抓住的。
         {
             std::vector<uint8_t> head(96, 0);
             if (!file.write(head.data(), head.size(), err)) {
@@ -1146,13 +1180,13 @@ PackResult pack_squashfs(const std::string& out_path, const std::vector<PackItem
 
         Packer packer(file, options);
         packed_ok = packer.run(items, res);
-    }   // OutFile 析构时关闭句柄
+    }   // ← `OutFile` 析构：句柄在这里关闭（它没有公开的 close()，只能靠作用域）
 
     const auto t1 = std::chrono::steady_clock::now();
     res.elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     if (!packed_ok) {
-        // 失败时删除 .part；删除失败也会记录原因。
+        // ★ 失败：把半截 `.part` 清掉（清不掉也要说出来），目标路径保持原样
         std::error_code rm_ec;
         std::filesystem::remove(part_path, rm_ec);
         if (res.error.empty()) res.error = "封包失败";

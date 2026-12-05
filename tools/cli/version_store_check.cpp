@@ -81,6 +81,7 @@ void register_version_store_check(xrkit::core::CheckRegistry& reg) {
                             "还原失败：" + err);
                 core::check(ctx, slurp(path) == before, "还原后与备份**不是逐字节相同**");
 
+                // ④ 带 UTF-8 BOM 的文件必须能读（且读出来内容正确）
                 const std::string bom_path = core::path_to_utf8(work / "bom.json");
                 {
                     std::string text = "\xEF\xBB\xBF";

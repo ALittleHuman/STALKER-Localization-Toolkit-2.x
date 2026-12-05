@@ -11,6 +11,10 @@
 namespace xrkit::plugin {
 namespace {
 
+// 门面指针与"当前面板根"都是**进程级**的：外壳启动时注入、退出时撤销；
+// 面板根在宿主调 builder 的那个作用域里有效（`UiPanelScope`）。
+// ★ 用 `std::mutex` 保护不是为了并发（UI 全在主线程），而是为了"读的人不会读到写一半"——
+//   探针/自检可能从别的线程问可用性。
 std::mutex& facade_mutex() {
     static std::mutex instance;
     return instance;
@@ -26,6 +30,8 @@ UiHandle& panel_root_storage() {
     return instance;
 }
 
+// ★★ P13-2a-2：当前面板的**页面身份**（页面 id + 注册表）—— 门面菜单用它去取
+//   "其它插件注册的右键命令"。写法与面板根同一套（进程级 + 互斥保护）。
 std::string& page_id_storage() {
     static std::string instance;
     return instance;
@@ -43,25 +49,31 @@ const char* const kMethodNames[] = {
     "combo",      "drop_box",   "pack",      "text_view",   "progress",  "set_progress",
     "progress_value", "set_text",  "get_text",
     "set_enabled", "alive",     "log_append", "ask_yes_no", "ask_open_file", "ask_save_file",
+    // ★ P7c：目录选择（门面新能力；C ABI 那张表没有它）
     "ask_directory",
     "pick_font", "open_path", "context_menu", "copy_text",
+    // ★ P7c：读控件当前值
     "combo_value", "checkbox_state", "set_checked", "combo_set_items",
+    // ★★ P4：重型 L2 第一批（虚拟列表 / 日志视图 / 拖放目标 / 任务壳 / 线程判定）
     "list",        "list_self_scrolling", "button_on_menu", "list_set_row_count",
     "list_set_row_text",
     "list_row_text",
     "list_select_row", "list_selected_row", "list_set_multi", "list_selected_rows",
     "list_set_selected_rows", "list_on_activate", "list_content_height",
+    // ★★ P17-82：拖放到插件造的 tree/list（**本体拖入**；用户 2026-10-09 已拍板要补）
     "list_on_drop", "tree_on_drop",
     "log_view",    "log_view_append",    "log_view_clear",    "log_view_text",
     "drop_zone",   "drop_zone_on_drop",
     "task_panel",  "task_run",           "task_status",       "task_cancel",
     "task_cancel_requested", "task_on_message",
     "on_ui_thread", "post",
+    // ★★ P5：重型 L2 第二批（滚动视口 / 可分栏）
     "viewport",    "viewport_fit_content", "viewport_set_min_body_height", "viewport_sync",
     "viewport_can_scroll", "viewport_scroll_top",
     "split",       "split_add_pane",       "split_set_max_size",          "split_set_collapsed",
     "split_is_collapsed", "split_pane_count", "split_sash_pos",
     "tabs", "tabs_add_page", "tabs_page_count", "tabs_set_current", "tabs_current_index",
+    // ★★ P6：重型 L2 第三批（树）
     "tree",           "tree_set_columns",   "tree_set_root",       "tree_set_children",
     "tree_on_action", "tree_clear",
     "tree_row_count", "tree_keys",          "tree_set_expanded",   "tree_expanded_keys",
@@ -70,7 +82,9 @@ const char* const kMethodNames[] = {
     "tree_selected_keys",
     "tree_on_expand",  "tree_on_check",     "tree_on_activate",
     "tree_on_click",
+    // ★★ 2026-10-26：P2 三件原语（复杂插件页的前提）
     "set_visible", "destroy", "timer",
+    // ★★ 2026-10-26：P3 图片预览
     "image",
 };
 
@@ -101,6 +115,9 @@ bool has_impl(const UiFacade& facade, const std::string& name) {
     if (name == "pick_font") return static_cast<bool>(facade.pick_font);
     if (name == "open_path") return static_cast<bool>(facade.open_path);
     if (name == "context_menu") return static_cast<bool>(facade.context_menu);
+    // ★★ P16-0：补登记（修前只有字段与 Qt 实现，`kMethodNames`/`has_impl` 都没有 ⇒
+    //   `ui_facade_has("copy_text")` 恒 false、`api.ui.copy_text()` 恒返回 False，
+    //   而 xml 插件不看返回值照样显示"已复制 ID"）。见 tests/check_facade_registry.py。
     if (name == "copy_text") return static_cast<bool>(facade.copy_text);
     if (name == "combo_value") return static_cast<bool>(facade.combo_value);
     if (name == "checkbox_state") return static_cast<bool>(facade.checkbox_state);
@@ -118,6 +135,8 @@ bool has_impl(const UiFacade& facade, const std::string& name) {
     if (name == "list_selected_rows") return static_cast<bool>(facade.list_selected_rows);
     if (name == "list_set_selected_rows") return static_cast<bool>(facade.list_set_selected_rows);
     if (name == "list_on_activate") return static_cast<bool>(facade.list_on_activate);
+    // ★★ P17-82：按结构体字段顺序排（`check_facade_order` 会逐项对位：
+    //   结构体里 `list_on_drop` 紧跟 `list_on_activate`、`tree_on_drop` 在 `tree_on_click` 之后）
     if (name == "list_on_drop") return static_cast<bool>(facade.list_on_drop);
     if (name == "list_content_height") return static_cast<bool>(facade.list_content_height);
     if (name == "log_view") return static_cast<bool>(facade.log_view);
@@ -236,6 +255,9 @@ std::vector<std::string> ui_facade_method_names() {
     return out;
 }
 
+// ── ★★ P17-1：跨线程只读白名单（声明与理由见 widget_facade.h）────────────────────
+// 与 `kMethodNames[]` 放在同一处（**唯一一份口径**）：评审时两张名单一眼能对着看。
+// 进表的两个条件缺一不可：① 只读（不碰控件）；② 实现侧线程安全。
 namespace {
 const char* const kWorkerSafeMethods[] = {
     // 只读 `TaskShell` 的**原子取消位**（`task_shell.h` 的 `cancel_requested_`）——
@@ -270,6 +292,7 @@ void set_current_panel_root(UiHandle root, const char* reason) {
         page = page_id_storage();
         panel_root_storage() = root;
     }
+    // ★★ 2026-10-22（用户口径）：`current_root=0` 要当成**事件**看 —— 谁写的、哪个线程、当时哪页。
     std::ostringstream detail;
     detail << "old=" << old_root << " new=" << root
            << " page=" << page
@@ -289,6 +312,12 @@ void set_current_page_context(const std::string& page_id, xrkit::plugin::Registr
     page_registry_storage() = registry;
 }
 
+// ★ 2026-10-22（用户口径）：**带 page 的无锁版本** —— `set_current_panel_root` 持有
+//   `facade_mutex` 时不能再调 `current_page_id()`（同一把锁 ⇒ 自死锁）。
+// ★★ 2026-10-22：**诊断开关**。这套 trace 每行一次 open/write/close，
+//   一次 `xrkit_smoke.exe` 会写几百 KB；开着它本身就会拖慢器件、改变时序
+//   ⇒ 我把它从"总是开"改成"默认关、`XRKIT_PAGE_TRACE=1` 才开"。
+//   （教训与用户 2026-10-21 那条一致：**加诊断不许改变被测对象**。）
 bool page_trace_enabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("XRKIT_PAGE_TRACE");
@@ -297,6 +326,8 @@ bool page_trace_enabled() {
     return enabled;
 }
 
+// ★ 2026-10-22（用户口径）：**只筛一页**（`XRKIT_PAGE_TRACE_FILTER=门面L2夹具页`），
+//   避免全量 trace 把文件写大、也避免 I/O 改变时序。
 const std::string& page_trace_filter() {
     static const std::string filter = [] {
         const char* v = std::getenv("XRKIT_PAGE_TRACE_FILTER");
@@ -308,9 +339,12 @@ const std::string& page_trace_filter() {
 bool page_trace_accepts(const std::string& page) {
     const std::string& filter = page_trace_filter();
     if (filter.empty()) return true;
+    // ★ 2026-10-22（用户口径）：**ASCII 子串**（过滤值只许 ASCII，避开 PowerShell 的编码坑）。
     return page.find(filter) != std::string::npos;
 }
 
+// ★ 2026-10-22（用户口径）：**进程内 ring buffer**（固定容量、丢最旧），
+//   失败时一次性 dump —— 不再每条 open/write/close（前一版正是它把 P5 竞态拖过去的）。
 std::mutex& trace_ring_mutex() {
     static std::mutex m;
     return m;
@@ -324,6 +358,8 @@ constexpr size_t kTraceRingCap = 4096;
 void flush_page_trace();   // 前置声明（下面的自动 flush 结构要用）
 
 namespace {
+// ★ 2026-10-22（用户口径）：**由引擎自己**在进程退出前 flush —— 不靠外部调用者，
+//   也不从 Python 父进程调（父进程拿不到子进程的 ring）。
 struct PageTraceAutoFlush {
     PageTraceAutoFlush() { std::atexit([] { flush_page_trace(); }); }
 };
@@ -349,10 +385,13 @@ void flush_page_trace() {
 
 void trace_event_raw(const std::string& page, const std::string& kind,
                      const std::string& detail) {
+    // ★ 2026-10-22（用户口径）：page 为空时**不许盲用当前页**（scope_dtor 之后可能已还原），
+    //   用 thread-local 的"最后一个非空页"兜底。
     static thread_local std::string engine_last_page;
     const std::string effective_page = !page.empty() ? page : engine_last_page;
     if (!page.empty()) engine_last_page = page;
     if (!page_trace_enabled() || !page_trace_accepts(effective_page)) return;
+    // ★ 只记这几类（用户口径）：place 太密，默认不记。
     static const bool trace_place = [] {
         const char* v = std::getenv("XRKIT_PAGE_TRACE_PLACE");
         return v != nullptr && v[0] == '1';
@@ -389,6 +428,8 @@ xrkit::plugin::Registry* current_page_registry() {
 UiPanelScope::UiPanelScope(UiHandle root) : scope_root_(root) {
     previous_ = current_panel_root();
     set_current_panel_root(root, "py_scope_ctor");
+    // ★ 2026-10-22（用户口径）：带 **scope 地址**（this）与 previous/root ——
+    //   只看 ctor/dtor 数量不够，要看 dtor 的 `current_before` 是不是它自己的 root。
     std::ostringstream detail;
     detail << "scope=" << static_cast<const void*>(this) << " root=" << root
            << " previous=" << previous_
@@ -396,6 +437,7 @@ UiPanelScope::UiPanelScope(UiHandle root) : scope_root_(root) {
     trace_event("scope_ctor", detail.str());
 }
 
+// ★ P13-2a-2：连页面身份一起设（宿主建插件页/面板时用）
 UiPanelScope::UiPanelScope(UiHandle root, const std::string& page_id,
                            xrkit::plugin::Registry* registry)
     : restores_page_context_(true),

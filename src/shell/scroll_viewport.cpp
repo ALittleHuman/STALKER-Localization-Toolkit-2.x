@@ -17,6 +17,7 @@
 namespace xrkit::shell {
 namespace {
 
+// 1.5：沿父链上溯的上限（1.x 是 ≤60 层）
 constexpr int kMaxParentHops = 60;
 // 1.3：没有事件身份（serial）时退回的时间窗口
 constexpr qint64 kClaimWindowMs = 60;
@@ -41,6 +42,10 @@ ScrollViewport::ScrollViewport(QWidget* parent) : QWidget(parent) {
     hbar_->setObjectName(QStringLiteral("viewport_hbar"));
     vbar_->hide();
     hbar_->hide();
+    // ★★ 2026-10-07（P5 批）：**条子一动就挪画布**（拖滑块 / 点箭头 / 点空白槽都算）。
+    //   修前这里没有这两条连接 ⇒ 普通视口只有滚轮能动画面（用户可见缺陷，自检 P5 抓到）。
+    //   自带滚动的画布由 `set_self_scrolling_body` 的 offset delegate 接管，`sync_body_offset()`
+    //   在 `self_scrolling_` 时直接返回 ⇒ 两条路不打架。
     QObject::connect(vbar_, &QScrollBar::valueChanged, this, [this](int) { sync_body_offset(); });
     QObject::connect(hbar_, &QScrollBar::valueChanged, this, [this](int) { sync_body_offset(); });
 }
@@ -79,6 +84,7 @@ void ScrollViewport::set_min_body_height(int height) {
     sync_layout();
 }
 
+// ★★ 2026-10-05（#6）：自带滚动的画布 —— 见头文件的长注释（为什么 `VirtualList` 必须走这条）
 void ScrollViewport::set_self_scrolling_body(bool on) {
     if (self_scrolling_ == on) {
         sync_layout();
@@ -130,6 +136,9 @@ void ScrollViewport::apply_fit() {
     const int bar_w = need_v_ ? bar : 0;
     const int bar_h = need_h_ ? bar : 0;
 
+    // 内容"请求尺寸"：Qt 里 = `sizeHint()`（有布局的容器会反映子控件）；裸 QWidget 的
+    // sizeHint 是无效值（-1）⇒ 退回 `minimumSizeHint()`（设过 minimumSize 才有效）。
+    // 语义对齐 1.x 的 `winfo_reqheight()/reqwidth()`（几何管理器算出的请求尺寸）。
     const auto request_size = [&]() {
         QSize hint = body_->sizeHint();
         const QSize min_hint = body_->minimumSizeHint();
@@ -142,6 +151,9 @@ void ScrollViewport::apply_fit() {
     const auto compute = [&](int avail_w, int avail_h) {
         const QSize req = request_size();
         if (self_scrolling_) {
+            // ★★ 2026-10-05（#6）：**自带滚动的画布**（`VirtualList`）——
+            //   画布高**必须**等于视口高：那个类拿 `height()` 当视口高算 `visible_range`，
+            //   撑到内容高就等于把虚拟化关掉；量程单独用 `scroll_h_`（＝页面声明的内容总高）。
             body_h_ = avail_h;
             scroll_h_ = std::max(min_body_height_, avail_h);
         } else if (fit_ == Fit::Content) {
@@ -168,6 +180,7 @@ void ScrollViewport::apply_fit() {
         need_h = body_w_ > avail_w(need_v);
     }
     body_w_ = std::max(body_w_, avail_w(need_v));
+    // ★ 自带滚动的画布**不许**被抬到 avail 之上（否则又回到"画布比视口高"那条错路上）
     body_h_ = self_scrolling_ ? avail_h(need_h) : std::max(body_h_, avail_h(need_h));
 
     // 1.2：装得下就收起（滞回 >= 1.0）；否则必须看得见条
@@ -190,6 +203,10 @@ void ScrollViewport::sync_layout() {
     syncing_ = true;
     apply_fit();
 
+    // 1.8：**显式整组重排**（竖条(右) → 横条(底) → 画布(expand 吃剩余)），不靠记忆
+    // ★ 这里必须用 `need_v_/need_h_`（本轮算出来的），**不能**用 `isVisible()` ——
+    //   父窗口还没 show 时 `isVisible()` 恒为假，会把条子几何算成 0 宽（实测：
+    //   `bar_shown` 的第四看当场红：0x120）。这正是"条子被压成 0/1 px 等于不存在"那条。
     const int bar = px(12);
     const int vw = need_v_ ? bar : 0;
     const int hh = need_h_ ? bar : 0;
@@ -197,6 +214,8 @@ void ScrollViewport::sync_layout() {
     const int view_h = std::max(0, height() - hh);
     if (body_ != nullptr) {
         if (self_scrolling_) {
+            // ★ 2026-10-05（#6）：**自带滚动的画布不许挪** —— 偏移由它自己按
+            //   `set_offset_delegate` 收到的值体现；几何＝视口（见 set_self_scrolling_body）。
             body_->setGeometry(0, 0, view_w, view_h);
         } else {
             // 画布位置 = 负偏移（等价 Tk 里 canvas 的滑动）
@@ -215,6 +234,15 @@ void ScrollViewport::resizeEvent(QResizeEvent* event) {
 
 bool ScrollViewport::claim_wheel(quint64 serial) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // ★ 2026-09-27 用户实测缺陷（"FS 滚轮滚下去之后就滚不回来了"）：
+    //   身份用的是 **QWheelEvent 对象的地址**（见 `serial_of`，"冒泡时地址不变"这条没错），
+    //   但 **Qt 会复用事件槽位** ⇒ 后续事件的地址与上一个**完全相同**。原实现只要
+    //   `serial` 非 0 且等于上次值就**永久**判为"已被认领" ⇒ 第二个滚轮事件起一律被撤销
+    //   （`route_wheel` 把 bar 值改回去并吃掉事件）⇒ 一次之后再也滚不动。
+    //   ★ 修法：**认领只在"这次事件派发"内有效** —— 记下串号后，用 `QTimer::singleShot(0, …)`
+    //   把表清掉：同一个事件的冒泡重复发生在**同一次派发内（同步）**，必被拒；
+    //   而下一个滚轮事件必然落在**下一次事件循环迭代**（清理已经跑过）⇒ 地址被复用也照常能滚。
+    //   （不要用"固定毫秒时间窗"：人手快速滚动的事件间隔可能只有十几毫秒，会被误拒。）
     if (serial != 0) {
         if (g_last_serial == serial) return false;  // 同一事件的重复认领（同一次派发内）
         g_last_serial = serial;
@@ -236,6 +264,20 @@ ScrollViewport::WheelDecision ScrollViewport::decide_wheel(QWidget* target, int 
     WheelDecision out;
     if (target == nullptr || (dy == 0 && dx == 0)) return out;
 
+    // ★★ 2026-09-30 **用户真机缺陷的根因就在这里**（原话："把日志调出来，光标放在小滚动条的
+    //   窗口内滚轮就不是控制小滚动条而是控制大滚动条，把日志收起就正常。日志内也是正常。"）：
+    //
+    //   原实现是**两圈**：第一圈只找 `ScrollViewport`（自己的视口），第二圈才看
+    //   `QAbstractScrollArea`（树/列表/文本框这类"会自己滚的原生滚动区"）。
+    //   于是"树套在能滚的页视口里"这种情况：树是 `QAbstractScrollArea` 而**不是**
+    //   `ScrollViewport` ⇒ 被第一圈整圈跳过 ⇒ 第一圈直接命中**祖先页视口**并把事件消费掉
+    //   ⇒ 用户看到的就是"滚的是大滚动条，小滚动条不动"。
+    //   为什么"把日志一收起就正常"：日志收起时页视口装得下（range==0），第一圈找不到能滚的
+    //   视口，才轮到第二圈让树自己滚 —— 症状与机制完全对得上。
+    //
+    //   正确口径（= 1.x 在 Tk 下的实际行为：Text/Listbox 的**类绑定先拿到事件**）：
+    //   **按"离指针由近及远"找第一个能滚的滚动件**，两类混在一起比远近，谁近谁赢；
+    //   装得下的不拦（1.1），继续往外找。
     QWidget* widget = target;
     for (int hop = 0; widget != nullptr && hop <= kMaxParentHops; ++hop) {
         // ① 自家视口（`ScrollViewport` 不是 `QAbstractScrollArea`，两类互不包含）
@@ -253,6 +295,12 @@ ScrollViewport::WheelDecision ScrollViewport::decide_wheel(QWidget* target, int 
         // ② 原生滚动区（QPlainTextEdit / QTreeWidget / QListView …）
         if (auto* area = qobject_cast<QAbstractScrollArea*>(widget)) {
             QScrollBar* bar = (dy != 0) ? area->verticalScrollBar() : area->horizontalScrollBar();
+            // ★ 用户 2026-09-27：「控件里没显示滚动条，但光标放在那里时**主窗口的滚动条不能用
+            //   滚轮控制**」—— 判据不是"条子看不见"，而是**"它到底能不能滚"**：
+            //   · 装得下（range==0）⇒ **不吃**，让事件继续往外给外层视口/主窗口的条子（1.1）；
+            //   · 能滚但条子被藏起来 ⇒ 吃事件、**不许它自己滚**（挡"没有条子也在滚"）；
+            //   · 能滚且条子看得见 ⇒ **由它自己滚**（2026-09-29 用户："小滚动条在不隐藏的时候
+            //     也没法滚，还是控制的整个界面的滚动条" ⇒ 旧写法 `return false` 是错的）。
             const bool can_scroll = bar != nullptr && bar->maximum() > bar->minimum();
             if (can_scroll) {
                 out.owner = area;
@@ -286,7 +334,7 @@ bool ScrollViewport::route_wheel(QWidget* target, QWheelEvent* event) {
     const int before = bar->value();
 
     if (auto* viewport = qobject_cast<ScrollViewport*>(decision.owner)) {
-        const int delta = px(24) * 3 * step;
+        const int delta = px(24) * 3 * step;   // 一格 = 3 行，与 1.x 的滚轮步进同量级
         bar->setValue(before + delta);
         // 1.4：声明在**确认能滚之后**；被抢先就撤销自己刚才的滚动
         if (bar->value() != before && !claim_wheel(serial_of(event))) {
@@ -301,6 +349,8 @@ bool ScrollViewport::route_wheel(QWidget* target, QWheelEvent* event) {
         return true;
     }
 
+    // 原生滚动区：步进要用**条子自己的**单位（行/项）—— 按像素加 72 会一格跳到最上/最下
+    //（用户 2026-09-30 实测）。滚到头顶/底也别放它冒泡（否则"一滚到底就跳去滚外层"）。
     const int unit = bar->singleStep() > 0 ? bar->singleStep() : 1;
     bar->setValue(before + unit * 3 * step);
     event->accept();

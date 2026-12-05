@@ -163,6 +163,8 @@ bool ensure_ixr_font_atlas_size(const std::string& out_dir, const std::string& r
         read_lines(lines);
     }
     if (!has_section(lines, "general")) {
+        // 旧版曾在这里直接新建一个只有 [render] 的 30 字节文件 ⇒ 引擎读不到 Platform，
+        // JSGME 覆盖游戏原件后直接 FATAL。先尝试用参照包完整文件修复；修不了就拒绝。
         if (!copy_ref() || !read_lines(lines) || !has_section(lines, "general")) {
             if (error != nullptr) {
                 *error = "engine_external.ltx 缺 [general]（Platform 等），参照包也没有可复制的完整文件；"
@@ -251,16 +253,17 @@ bool ensure_ixr_font_atlas_size(const std::string& out_dir, const std::string& r
     return true;
 }
 
-// 旧字库清理。
+// ── ★ 2026-11-21（已知问题 §7）：旧字库清理 ──────────────────────────────────
 //
-// 同一输出目录重复生成、修改后缀或字号档位后，上一次生成但本次未生成的 `ui_font_*`
-// 需要删除。清单只记录本工具生成过的字体路径：
-//   · 全量生成：旧清单减去本次清单，剩余项删除并计入 stale_removed；
-//   · patch_only（字号补丁）：只增不删，因为补丁叠加在既有产物上。
-// 删除范围仅限 `gamedata/textures/ui/ui_font_` 开头的路径。
+// 同一输出目录重复生成、改了 `--suffix` 或字号档位后，上一次的 `ui_font_*` 不会被删，
+// 会被一起打进包。这里用一份清单 `<out>/_xrkit_fonts.json` 记录"本工具生成过哪些字体"：
+//   · 全量重生成 ⇒ 旧清单 − 本次生成 = 陈旧，删掉并记账；
+//   · patch_only（字号补丁）⇒ 只增不删（它本来就叠加在既有产物上）。
+// 删除范围**双保险**：只碰 `gamedata/textures/ui/ui_font_` 开头的路径。
 constexpr const char* kFontManifestName = "_xrkit_fonts.json";
 
-// 清单是临时记账，不写入发布目录；放在用户本地缓存中，避免 JSGME 摆盘后错位。
+// ★ 2026-11-21（用户）：清单是**临时记账**，不许落进发布目录（更别说 JSGME 摆盘后会错位）。
+//   改放 `%LOCALAPPDATA%\xrkit\fontpack\<输出目录哈希>.json` —— 产物目录因此保持干净。
 std::string font_manifest_path(const std::string& out_dir) {
     const char* base = std::getenv("LOCALAPPDATA");
     std::string dir = base != nullptr ? std::string(base) : std::string(".");
@@ -271,6 +274,7 @@ std::string font_manifest_path(const std::string& out_dir) {
     return dir + "\\" + key + ".json";
 }
 
+// 旧版本把清单写在 `<out>/_xrkit_fonts.json`；生成时顺手删掉，避免残留进包。
 void drop_legacy_manifest(const std::string& out_dir) {
     if (out_dir.empty()) return;
     std::error_code ec;
@@ -305,6 +309,7 @@ void write_font_manifest(const std::string& out_dir, const std::vector<std::stri
 
 // 收集 staged 里的字体相对路径（以 `gamedata/` 开头）
 std::vector<std::string> collect_staged_fonts(const std::string& staged_gd) {
+    // ★ D2（同类只有一套）：递归遍历一律转调 `fs::collect_tree`，不在这里再写一份。
     std::vector<std::string> out;
     xrkit::engine::fs::WalkReport walk;
     for (const xrkit::engine::fs::TreeItem& item :
@@ -321,8 +326,8 @@ bool is_font_rel(const std::string& rel) {
     return rel.rfind("gamedata/textures/ui/ui_font_", 0) == 0;
 }
 
-// 出包先写临时目录，成功后才合并到最终 gamedata/。
-// 失败只清理临时目录，不删除最终产物目录。
+// 出包先写 <out>/gamedata.xrkit_part；成功后才合并到 gamedata/。
+// 失败只删临时目录，绝不 remove_tree(最终 gamedata)（审计 F-061）。
 bool commit_staged_gamedata(const std::string& staged, const std::string& final_dir,
                             std::string* error) {
     namespace fs = std::filesystem;
@@ -387,8 +392,9 @@ bool commit_staged_gamedata(const std::string& staged, const std::string& final_
         if (ec) continue;
         const fs::path target = dst / rel;
         std::error_code exists_ec;
-        // 目标文件不存在时 is_regular_file 也会设置 no_such_file_or_directory；
-        // 这属于正常分支：不备份，直接写入。
+        // ★ 2026-11-21：`is_regular_file` 在**目标还不存在**时也会置 ec（ERROR_FILE_NOT_FOUND），
+        //   原来把它当"检查失败"⇒ 合并到既有 gamedata 且本次有**新文件名**（如换 --suffix）时
+        //   整批回滚。这里把"文件不存在"当成正常分支（目标不存在 = 不备份、直接写）。
         const bool target_exists = fs::is_regular_file(target, exists_ec);
         if (exists_ec == std::errc::no_such_file_or_directory) exists_ec.clear();
         if (exists_ec) {
@@ -449,6 +455,8 @@ struct TextRootLayout {
     std::string error;
 };
 
+// `--text-root` 既接受包根，也接受 gamedata 根、configs 根、text/<lang> 或文本目录本身。
+// 旧实现把输入直接当“只含顶层 XML 的目录”，所以指向包根时 xml=0；这里先归一化。
 TextRootLayout resolve_text_root(const std::string& value, const std::string& lang) {
     namespace fs = std::filesystem;
     TextRootLayout out;
@@ -514,6 +522,10 @@ int copy_tree_files(const std::filesystem::path& src, const std::filesystem::pat
     return copied;
 }
 
+// ★★ 2026-10-07（审计补充 A1-4）：本文件原来的本地 `read_bytes`（打不开就 `return {}`）
+// 已**删除** —— 读 XML 只有 `read_file_bytes()` 一份实现（`xml_bytes.h`）。修前那条路
+// 把"打不开"当成空文件，而 `decode_xml_bytes({})` 必然成功 ⇒ **写出空 XML 并记成功**。
+
 const GameTemplate* find_game(const std::string& game) {
     for (const GameTemplate& t : kGameTemplates) {
         if (game == t.game) return &t;
@@ -521,6 +533,7 @@ const GameTemplate* find_game(const std::string& game) {
     return nullptr;
 }
 
+// 1.x `build_package`：`os.path.join(out_dir, "gamedata", ...)`。
 std::string join(const std::string& a, const std::string& b) {
     if (a.empty()) return b;
     if (a.back() == '/' || a.back() == '\\') return a + b;
@@ -570,7 +583,7 @@ int ref_segment_count(const std::string& pack_dir) {
         core::path_from_utf8(pack_dir) / "gamedata" / "configs" / "fonts.ltx";
     std::error_code ec;
     if (!std::filesystem::is_regular_file(p, ec)) return -1;
-    // 整文件读取使用统一上限。
+    // 2026-11-20（H5）：整文件读走上限（512 MB）
     std::string raw_text;
     std::string read_error;
     if (!core::read_file_capped(core::path_to_utf8(p), raw_text, read_error)) return -1;
@@ -590,11 +603,10 @@ int template_segment_count(const std::string& game) {
     return static_cast<int>(parse_segments(t->fonts_ltx).size());
 }
 
-// writer 与段表来源解耦：`--ref <目录>` 也可以生成位图包。
-// 扫描内容：
-//   ① `fonts.ltx` 原文，位图 writer 按它生成；
-//   ② `localization.ltx`，缺失时回落到该游戏族的内置文本；
-//   ③ `.ttf` 与 `ui_font_*.dds` 的证据计数，用于在未指定 writer 时选择矢量或位图。
+// ★ 2026-11-21（用户口径）：**writer 与段表来源解耦** —— `--ref <目录>` 也要能出位图包。
+//   扫描三样东西：① `fonts.ltx` 原文（位图 writer 逐字节套模板，必须原样带过去）；
+//   ② `localization.ltx`（有就用，没有回落到该游戏族的内置文本）；③ 证据计数（.ttf vs
+//   `ui_font_*.dds`），用来在"没显式指定 writer"时判断该走矢量还是位图。
 struct RefFontScan {
     bool ok = false;
     std::string error;
@@ -635,6 +647,7 @@ RefFontScan scan_ref_font(const std::string& ref) {
         out.error = "参照包目录不存在：" + ref;
         return out;
     }
+    // ① cfg 目录：两个候选都认（1.x 的 SoC 用 `config`，ClS/CoP/IXR 用 `configs`）
     fs::path cfg;
     for (const char* name : {"configs", "config"}) {
         if (fs::is_directory(gd / name, ec)) {
@@ -647,13 +660,15 @@ RefFontScan scan_ref_font(const std::string& ref) {
         out.error = "参照包缺 configs/ 或 config/：" + ref;
         return out;
     }
-    // fonts.ltx 可能缺失或没有纹理行；是否回落到内置模板由后续逻辑决定。
+    // ★ 2026-11-21（用户）：**引用不是总能拿到** —— fonts.ltx 缺失/不含纹理行时，
+    //   把判断留给回落链（有 --game 就用内置模板），不要在这里一刀切失败。
     std::string read_error;
     if (!core::read_file_capped(core::path_to_utf8(cfg / "fonts.ltx"), out.fonts_ltx,
                                 read_error)) {
         out.fonts_ltx.clear();
     }
-    // 扫描到的模板可能带 CRLF；后续写盘还会统一换行。先归一，避免产生 \r\r\n。
+    // ★ 2026-11-21（A.R.E.A 实测）：扫描来的模板是**磁盘原文**（多半 CRLF）；后面写盘还会
+    //   再走一次 `to_windows_newlines` ⇒ 不先归一就会出现 `\r\r\n`（产物里每行之间多空行）。
     const auto normalize_newlines = [](std::string& text) {
         std::string out;
         out.reserve(text.size());
@@ -677,9 +692,10 @@ RefFontScan scan_ref_font(const std::string& ref) {
     } else {
         normalize_newlines(out.localization_ltx);
     }
-    // ② 证据计数：fonts/ 下的 .ttf，以及 textures/ui/ 下的 ui_font_*.dds。
+    // ② 证据计数（不递归太深：fonts/<lang>/*.ttf、textures/ui/ui_font_*.dds）
+    // 按**后缀**数（不是前缀）：`a.ttf` 的扩展名在结尾。
     const auto count_ext = [](const fs::path& dir, const std::string& ext) {
-        // 统一使用 fs::collect_tree 遍历。
+        // ★ D2：遍历转调 `fs::collect_tree`（不新增 recursive_directory_iterator）。
         int n = 0;
         xrkit::engine::fs::WalkReport walk;
         for (const xrkit::engine::fs::TreeItem& item :
@@ -700,7 +716,9 @@ RefFontScan scan_ref_font(const std::string& ref) {
         std::error_code count_ec;
         const fs::path ui = gd / "textures" / "ui";
         if (fs::is_directory(ui, count_ec)) {
-            // 需要递归扫描 textures/ui：自定义字体纹理可能位于子目录中。
+            // ★ 2026-11-22：不能只扫 textures/ui 的**直接子项**。A.R.E.A 的
+            //   electron 等自定义字体在 textures/ui/fonts/ 下；只扫一层会看不见
+            //   DDS，进而把参照包误判成“没有位图证据”。用统一遍历（D2）。
             xrkit::engine::fs::WalkReport walk;
             for (const xrkit::engine::fs::TreeItem& item :
                  xrkit::engine::fs::collect_tree(core::path_to_utf8(ui), &walk)) {
@@ -737,10 +755,11 @@ RefFontScan scan_ref_font(const std::string& ref) {
     return out;
 }
 
-// 参照包的 fonts.ltx 需要保留完整段表。逐行扫描：
-//   · 纹理名是 ui_font_<数字> 时保持原样；
-//   · 纹理名非标准时，使用段名中的数字作为字号，生成 ui_font_<数字> 并改写 texture 行；
-//   · hud/stat 基础段跳过。
+// ★ 2026-11-21（用户「段表修」）：参照包的 `fonts.ltx` 必须**整段保留**。
+//   做法：逐行扫描分节；对每个"要我们生成纹理"的段：
+//     · 纹理已是 `ui_font_<数字>` ⇒ 原样保留（不破坏原版映射）；
+//     · 纹理名非标准 ⇒ 取**段名里的数字**当字号，生成 `ui_font_<数字>` 并改写这几个 texture 行；
+//     · hud/console/stat 段（纹理在 `ui\fonts\` 下，或段名带 hud/stat）⇒ 不动。
 struct RefFontsLtx {
     std::string ltx;             // 改写后的全文（段名/其它键原样）
     std::vector<int> sizes;      // 需要生成的槽位（升序去重）
@@ -786,8 +805,9 @@ bool is_standard_font_texture(const std::string& base) {
 }
 
 bool is_hud_section(const std::string& name, const std::string& /*texture_value*/) {
-    // 不能按 ui\fonts\ 路径整类排除：自定义段与普通字体段结构相同，也要参与生成。
-    // 这里只跳过明确的 HUD/STAT 基础字体。
+    // ★ 2026-11-22（用户口径）：**不能按 `ui\fonts\` 路径整类排除**。
+    //   electron 等自定义段和正常字体段在 fonts.ltx 里结构完全一样，必须参与生成；
+    //   生成后由人复核是否要保留原贴图/英文。这里只跳过明确的 HUD/STAT 基础字体。
     return name.rfind("hud", 0) == 0 || name.rfind("stat_", 0) == 0;
 }
 
@@ -888,14 +908,16 @@ RefFontsLtx rewrite_ref_fonts_ltx(const std::string& in) {
 
 FontPackOutcome build_font_pack(const FontPackRequest& request) {
     FontPackOutcome out;
-    // 扫描与生成分两步：游戏版本优先由参照包判定；没有参照或判定不出时才使用 --game。
+    // ★ 2026-11-21（用户）：**扫描与生成分两步** —— 游戏版本以扫描判定为准；
+    //   `--game` 只在没参照、或参照判定不出时才需要（显式给了但冲突 ⇒ 告警后按判定走）。
     std::string effective_game = request.game;
-    // ① 字符集：两条 writer 共用同一份实现。
+    // ① 字符集：**统一核心**（两条 writer 都用它）
     if (!request.text_root.empty()) {
         CharsetResult cs;
         if (extract_chars(request.text_root, /*full_cyrillic=*/true, cs)) {
             out.charset_count = cs.chars.size();
-            // 字符集扫描同时报告空/纯空白文本；生成时会补 U+00A0，避免被引擎裁空。
+            // ★ 2026-11-21（A.R.E.A 实测）：抓字形的顺带把**纯空白文本**报出来 ——
+            //   X-Ray 会把它裁空 ⇒ `VERIFY_FAILED ... does not has a text`（原版常用 NBSP 顶着）。
             for (const std::string& sample : cs.whitespace_only) {
                 out.warnings_extra.push_back(
                     "空/纯空白文本（生成时会补 U+00A0，避免引擎裁空）：" + sample);
@@ -999,8 +1021,8 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
         opt.force = request.force;
         opt.missing_warn = request.missing_warn;
 
-        // 字符集由 C++ extract_chars 统一提取，写成码位文件交给 ixrgen.py；
-        // 生成器不再自行扫描 XML。
+        // ★ 2026-11-25：字符集只有 C++ `extract_chars` 一份实现。这里把最终集合写成
+        //   码位文件交给 ixrgen.py；生成器不再自己扫 XML（避免“2935 vs 2974”再次分叉）。
         CharsetResult vector_cs;
         const auto add_chars = [&vector_cs](const std::string& dir) {
             if (dir.empty()) return;
@@ -1037,6 +1059,10 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
         out.vector_result = ixr_build(opt);
         out.ok = out.vector_result.ok;
         if (!out.ok) out.error = out.vector_result.error;
+        // 缺字账目：从 `IXRGEN {...}` 报告里取。
+        // ★ 报告里**每个字体**都有 `"missing"/"missing_cps"`（第一个常常是 0），
+        //   顶层汇总的 `"missing"` 在最后 ⇒ 取**最后一个** `"missing":`；缺字清单则是
+        //   所有 `missing_cps` 的并集（去重）。
         if (out.ok) {
             // 矢量字号不是改 TTF，而是决定运行时要多大的方形图集：
             // 字符数 × 最大字号 ⇒ 4096/8192（只升不降）。
@@ -1117,7 +1143,7 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
         }
         const GameTemplate* game_tpl = find_game(effective_game);
         if (!scan.dds_fmt.empty()) {
-            // DDS 格式以参照包为准；--game 只用于回落。
+            // 参照包自己是最硬的证据（A.R.E.A = CoP/A8）：格式按参照包，--game 只作回落
             opt.dds_fmt_override = scan.dds_fmt;
         } else if (game_tpl != nullptr) {
             opt.dds_fmt_override = game_tpl->dds_fmt;
@@ -1264,16 +1290,17 @@ FontSizePatchResult build_font_size_patch(const FontSizePatchRequest& request) {
 }
 
 
-// 将空文本和纯 ASCII 空白的单条文本改为 U+00A0（NBSP），避免 X-Ray 裁空后报错。
-// 已经是 NBSP 或其他非 ASCII 空白的内容保持不变。
-// 返回修改的条目数。
+// ★ 2026-11-21（用户口径）：**纯普通空白的文本 ⇒ 改成 U+00A0（NBSP）**。
+//   X-Ray 载入时会把可裁剪空白（U+0020/U+0009）裁掉 ⇒ 文本变空 ⇒
+//   `VERIFY_FAILED ... string table entry does not has a text`（A.R.E.A 的 gun_jammed 就是这样）。
+//   只处理"全是 ASCII 空白"的条目；已经是 NBSP/全角空格的保持原样。返回改动的条数。
 int fix_whitespace_only(std::string& text) {
     int fixed = 0;
     size_t pos = 0;
     while ((pos = text.find("<text", pos)) != std::string::npos) {
         const size_t gt = text.find('>', pos);
         if (gt == std::string::npos) break;
-        // <text/> 也是空文本：展开成 <text>U+00A0</text>。
+        // <text/> 也是空文本：展开成 <text>Â </text>。
         if (gt > pos && text[gt - 1] == '/') {
             text.replace(gt - 1, 2, ">\xC2\xA0</text>");
             ++fixed;
@@ -1305,7 +1332,8 @@ int fix_whitespace_only(std::string& text) {
 PackageResult build_package(const PackageOptions& opt) {
     namespace fs = std::filesystem;
     PackageResult res;
-    // 模板可以由参照包提供；没有外部模板时才使用内置游戏模板。
+    // ★ 2026-11-21：模板可以是**外部传入**（从参照包扫出来的 fonts.ltx），
+    //   不再只认内置 `kGameTemplates`（那样扫参照包就只剩矢量一条路）。
     const GameTemplate* builtin_game = find_game(opt.game);
     GameTemplate external_game{};
     const GameTemplate* game = builtin_game;
@@ -1333,12 +1361,13 @@ PackageResult build_package(const PackageOptions& opt) {
     }
     const std::string xml_root = core::path_to_utf8(layout.text_dir.string());
     CharsetResult cs;
-    // 字符集始终包含完整西里尔和必需字符。
+    // ★ full_cyrillic 内置：完整西里尔 + 必需字符一律纳入（不再读 opt.full_cyrillic）
     if (!extract_chars(xml_root, /*full_cyrillic=*/true, cs)) {
         res.error = cs.error.empty() ? ("xml 目录不存在：" + xml_root) : cs.error;
         return res;
     }
-    // 无法读取的 XML 必须计入失败，不能当作空文件继续出包。
+    // ★★ 2026-10-07（审计补充 A1-4）：**打不开的文件必须计入失败** —— 原来那种文件被当成
+    //   "空文件"，于是它的字符全被静默丢掉、包照样出成功。
     if (cs.files_unreadable > 0) {
         res.error = "有 " + std::to_string(cs.files_unreadable) +
                     " 个 XML 读不出来（被占用/权限不足/路径过长），字符集会缺它们的内容 ⇒ "
@@ -1358,6 +1387,7 @@ PackageResult build_package(const PackageOptions& opt) {
         if (!miss.empty() && !opt.missing_warn) {
             std::string list;
             for (size_t i = 0; i < miss.size() && i < 12; ++i) {
+                // ★ U+XXXX 必须是十六进制（修前打印十进制，读起来像另一个码位）
                 char buf[16] = {};
                 std::snprintf(buf, sizeof(buf), "U+%04X", static_cast<unsigned>(miss[i]));
                 list += std::string(buf) + " ";
@@ -1383,8 +1413,10 @@ PackageResult build_package(const PackageOptions& opt) {
         const std::vector<uint32_t> req = required_chars();
         const std::vector<uint32_t> req_miss = font_unrenderable(opt.font_path, req);
         if (!req_miss.empty()) {
-            // 必需字符集是基线全集；语料实际使用的字符缺失已由上面的 miss 检查处理。
-            // 只有启用 --require-full-cyrillic 时，基线缺失才导致不出包。
+            // ★ 2026-11-06：full_cyrillic 内置后，缺必需字形**升级为可见警告**（不回退成静默）：
+            //   · 语料里真实出现的字缺了 ⇒ 上面的 `miss` 检查已经硬失败（不出包）；
+            //   · 这里 `required_chars()` 是**基线全集**（ASCII/西里尔块/桥接/生僻补集）——
+            //     字体不含西里尔时它必然非空，若一律硬失败，会误伤"中文语料 + 无西里尔字体"的既有产物。
             std::string list;
             for (std::size_t i = 0; i < req_miss.size() && i < 32; ++i) {
                 if (i) list += ",";
@@ -1406,16 +1438,17 @@ PackageResult build_package(const PackageOptions& opt) {
         }
     }
 
-    // 如果产物目录带有 _xrkit_profile.json，则以其 lang 字段为准。
-    // 查找顺序：<out>/_xrkit_profile.json，然后 <out>/../_xrkit_profile.json。
-    // 文件缺失或损坏时保留页面传入的语言，并记录警告。
+    // ★★ 2026-10-30（交接区"扫描一次、后面全自动"）：产物里带了 `_xrkit_profile.json`
+    //   ⇒ 语言以它为准（`--ori-tree` 扫出来的证据），不许再按默认值自己猜。
+    //   查找顺序：<out>/_xrkit_profile.json → <out>/../_xrkit_profile.json（out 常是 ori/gamedata）。
+    //   这里只读 `"lang":"…"`；文件坏了就 warn 并保留页面给的语言（零静默）。
     std::string lang_from_profile;   // 非空 ⇒ 覆盖页面语言（证据优先）
     for (const char* candidate : {"", ".."}) {
         const std::string dir = (std::string(candidate).empty())
                                     ? opt.out_dir
                                     : join(opt.out_dir, candidate);
         const std::string prof = join(dir, "_xrkit_profile.json");
-        // profile 同样使用统一读取上限。
+        // 2026-11-20（H5）：profile 也走上限（512 MB）
         std::string body;
         std::string read_error;
         if (!core::read_file_capped(prof, body, read_error)) continue;
@@ -1457,10 +1490,13 @@ PackageResult build_package(const PackageOptions& opt) {
     }
 
     // ── 字库（任一处失败就把 gamedata 整个删掉，绝不留半成品）
-    // 有 fonts.ltx 时按其声明的字号生成；没有参照或参照缺少 fonts.ltx 时使用内置 10 档模板。
+    // ★ 2026-11-21（用户口径）：**有 fonts.ltx 就按它生成**（里面定义了几个字号就做几个）；
+    //   没有参照 / 参照缺 fonts.ltx ⇒ 内置模板，固定 10 档。
     std::vector<FontSize> slots;
-    // 模板统一改写：保留完整段表，非标准纹理名按段名中的数字映射到标准字号。
-    // `--suffix` 只作为 localization.ltx 的 font_prefix；不写入 fonts.ltx。
+    // ★ 2026-11-21：**模板统一走改写** —— 段表整段保留；非标准纹理名按段名数字生成。
+    //   ★ 2026-11-22（用户纠正）：`--suffix` 是 localization.ltx 的 `font_prefix`，
+    //   **不进 fonts.ltx** —— 文件叫 `ui_font_11_chs.dds`，ltx 仍写 `ui\ui_font_11`，
+    //   引擎载入时按 font_prefix 自己拼；写进 ltx 会变成 `_chs_chs`。
     const std::string template_text =
         opt.fonts_ltx_text.empty() ? std::string(game->fonts_ltx) : opt.fonts_ltx_text;
     const RefFontsLtx ref = rewrite_ref_fonts_ltx(template_text);
@@ -1492,6 +1528,7 @@ PackageResult build_package(const PackageOptions& opt) {
             remove_tree(out_gd);
             return res;
         }
+        // 1.x：`open(path, "w", encoding="ascii")` ⇒ 文本模式把 \n 翻成 \r\n
         if (!write_text(base + ".ini", to_windows_newlines(product.ini))) {
             res.error = "写不出 " + base + ".ini";
             remove_tree(out_gd);
@@ -1503,7 +1540,7 @@ PackageResult build_package(const PackageOptions& opt) {
     drop_legacy_manifest(opt.out_dir);
     const std::vector<std::string> staged_fonts = collect_staged_fonts(out_gd);
     if (opt.patch_only) {
-        // 字号补丁只包含字体纹理和 INI，不写文本、脚本或 fonts.ltx。
+        // ★ 2026-11-10：字号补丁 = **只有字体纹理/INI**，绝不写文本、脚本、fonts.ltx。
         std::string commit_error;
         if (!commit_staged_gamedata(out_gd, final_gd, &commit_error)) {
             res.error = commit_error;
@@ -1526,9 +1563,12 @@ PackageResult build_package(const PackageOptions& opt) {
         return res;
     }
 
+    // ── XML：只扫**顶层**（1.x `sorted(os.listdir(xml_dir))`，与 extract_chars 的递归不同），
+    //    一律转无 BOM UTF-8，并把第一条声明的 encoding 改成 utf-8。
     std::vector<std::string> xmls;
     for (std::filesystem::directory_iterator it(core::path_from_utf8(xml_root), ec), end;
          it != end; it.increment(ec)) {
+        // ★ A1-4 的附带面：枚举出错原来 `break`（**静默截断** XML 列表）⇒ 现在明确报错。
         if (ec) {
             res.error = "枚举 xml 目录失败：" + ec.message();
             remove_tree(out_gd);
@@ -1552,7 +1592,8 @@ PackageResult build_package(const PackageOptions& opt) {
         const std::string dst = join(text_dir, name);
         std::vector<uint8_t> raw;
         std::string read_error;
-        // 读取失败必须报错，不能当作空 XML 继续处理。
+        // ★★ 2026-10-07（审计补充 A1-4）：**打不开 ≠ 空文件** —— 原来打不开时 `decode_xml_bytes({})`
+        //   必然成功 ⇒ 写出一个**空 XML** 并记成功。现在明确报错并计入失败。
         if (!read_file_bytes(src, raw, read_error)) {
             res.error = "读不出 " + src + "：" + read_error;
             remove_tree(out_gd);
@@ -1562,8 +1603,10 @@ PackageResult build_package(const PackageOptions& opt) {
         std::string enc;
         bool trusted = false;
         if (!decode_xml_bytes(raw, text, enc, trusted)) {
-            // 解码失败时直接报错，不把原始字节写成看似 XML 的坏文件。
-            res.error = "XML 解码失败：" + name;
+            // 1.x 在这一步有 `raw.decode("windows-1251", errors="replace")` 兜底，但那条路
+            // 实际上不可达（decode_bytes 的 latin-1 保底永不失败）。这里**报错而不是静默
+            // 塞原始字节** —— 原样写出去只会得到一个看着像 XML 的坏文件。
+            res.error = "XML 解不出来（本实现认为 1.x 的兜底分支不可达）：" + name;
             remove_tree(out_gd);
             return res;
         }
@@ -1597,6 +1640,9 @@ PackageResult build_package(const PackageOptions& opt) {
         }
     }
 
+    // ── fonts.ltx + localization.ltx
+    // ★ 1.x 用 `open(..., "w", encoding="utf-8")`（**文本模式**）⇒ \n 翻成 \r\n；
+    //   而 XML 那批用的是 `newline=""`（不翻译）。两者不一样，别写反了。
     std::string loc = game->localization_ltx;
     replace_all(loc, "_#LANG#", opt.suffix);
     replace_all(loc, "#LANG#", lang);

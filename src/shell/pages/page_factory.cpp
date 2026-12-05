@@ -13,6 +13,17 @@
 namespace xrkit::shell {
 namespace {
 
+// 六个内置页（**顺序与名字照抄 1.x `BUILTIN_TOOLS`**；id 是我们自己的稳定标识）
+// ★ 副标题（`subtitle`）：用户 2026-09-27「先把我截图的文字全删了」⇒ 他截到的两句
+//   （文件系统 / 汉化包生成）**留空**（`set_subtitle("")` 会让它不占位）。
+// ★★ 2026-10-04：用户**又截了四张图**（编码转换 / 文本提取 / XML校对 / 视频转换）说
+//   「**我截图的文字全部删除。**」⇒ 剩下这四句也一并删掉 —— **六页副标题至此全部为空**。
+//   六条都进 `smoke.cpp` 的禁用字串锁（被点名删掉的文字不许回来，逐字串判红）。
+//   卡片里没有别的说明段（反向后仍成立：那组判据只看 QLabel / 占位符 / 下拉项）。
+//
+// ★ P1：`order` 就是**带内顺序**（内置带 kBuiltinPageBand）。插件页在另一个带里
+//   （kBuiltinPageBand/kPluginPageBand 的说明见 page_host.h）⇒ 内置六页固定在前，
+//   与 1.x `stalker_toolkit.py:215-221`「内置六工具固定在前」逐字一致。
 constexpr PageInfo kBuiltinPages[] = {
     {"fs", "文件系统", "", 0},
     {"convert", "编码转换", "", 1},
@@ -56,6 +67,9 @@ void register_builtin_pages(PageRegistry& pages) {
         spec.band = kBuiltinPageBand;  // 内置带（见 page_host.h）
         const QString id = QString::fromUtf8(info.id);
         const QString title = xrkit::shell::tr_zh(info.title);
+        // ★★ P17-88（§四·8② 运行期那一半）：内置页那条路**必须显式声明** `PageKind::Builtin`
+        //   —— 新口径是"kind 与 owner 必须自洽，不自洽当场拒"。这正是"把现在靠哨兵分叉的暗号
+        //   **提明白**"；便利重载默认 `Plugin`，所以内置页要是忘了声明，**它自己就会被挡在门外**（有牙）。
         pages.register_page(kBuiltinPageOwner, PageKind::Builtin, spec,
                             [id, title](QWidget* parent) { return build_builtin(id, title, parent); });
     }
