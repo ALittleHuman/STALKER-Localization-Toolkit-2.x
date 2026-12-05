@@ -325,8 +325,7 @@ void print_usage() {
            "  --extract-text <源目录> <输出目录> [--prefix p] [--id-prefix p] [--lang rus] [--clean]\n"
            "                                              文本提取（scripts/gameplay 本身，或游戏根/addons 根；根模式保留相对树，\n"
            "                                              文本表落在 gamedata/configs/text/<lang>/）\n"
-           "  --text-plan <源目录> <输出目录>              文本提取的请求守卫（7.1 文件夹名 / 7.5 覆盖源目录）\n"
-           "                                              目录里只放坏 init 夹具 DLL，按 owner 逐容器断言零残留）\n"
+           "  --text-plan <源目录> <输出目录>              文本提取的请求守卫（文件夹名与覆盖源目录检查）\n"
            "  --status-line [--module-subset <a,b,c>]    引擎状态行（模块计数**从模块表算出来**，不是常量自报）。\n"
            "                                              --module-subset 把「当前用到的模块集」收窄（诊断用；\n"
            "                                              给空串 ⇒ 一块都不生效，判据据此证明那一串会跟着变）\n"
@@ -361,8 +360,8 @@ void print_usage() {
            "                       --text-root <包根> --langs rus --jsgme --jsgme-name 汉化 --patch-offsets 7\n"
            "                     --text-root 会自动识别包根/gamedata/configs/text/<lang>/文本目录；\n"
            "                     包根模式会把 scripts/ 和 configs/gameplay/ 一并带进成品。\n"
-           "                     --jsgme + --patch-offsets 现在可同用：base 与“字号+N”各是一个 MOD。\n"
-           "                     JSGME 成品：<out>/MODS/<分类>/<名>/{gamedata,...} + <out>/JSGME.exe/.lng\n"
+           "                     --jsgme + --patch-offsets 可同用：基础 MOD 与“字号补丁 字号+N”各是一个 MOD。\n"
+           "                     JSGME 成品：<out>/MODS/<名>/{gamedata,...} + <out>/JSGME.exe/.lng\n"
            "  --font-size-patch <参照包> <offset> <输出目录>\n"
            "                                              只改 fonts.ltx 的 size（IX-Ray 矢量）\n"
            "  --extract-pack <源根> <输出根> [--no-language-pack] [--no-rewritten]\n"
@@ -381,8 +380,8 @@ void print_usage() {
            "                  HTTP 取文本（宿主自检与更新链用；走系统代理/证书）\n"
            "  --http-download <url> <out>\n"
            "                  HTTP 下载到文件（同上）\n"
-           "  --python-host   起一次 CPython 插件宿主并打印状态（插件改装 P2；\n"
-           "                  `--python-home <目录>` 可显式指定发行包自带的 python/）\n"
+           "  --python-host   启动一次 CPython 插件宿主并打印状态\n"
+           "                  `--python-home <目录>` 可显式指定发行包自带的 python/\n"
            "  --python-restart-probe\n"
            "                  宿主重启探针：启动、关闭、再次启动；第二次会明确拒绝\n"
            "  --loose-entries <根目录>\n"
@@ -421,14 +420,13 @@ void print_usage() {
            "  --patch-apply <输入exe> <补丁> <输出exe> [--force]\n"
            "                                              二进制补丁**写盘半**（产物逐字节 == 参照；\n"
            "                                              输出=输入/已存在未 --force 一律拒绝）\n"
-           "  --video-probe-text <stderr文件> [size]  解析 `ffmpeg -i` stderr（降级探测 L1/L2 判据）\n"
+           "  --video-probe-text <stderr文件> [size]  解析 `ffmpeg -i` 输出\n"
            "  --video-ffmpeg-probe [工具目录]    视频 ffmpeg 版本探测（打印 version_major / rejected）\n"
            "  --runtime-paths <工具目录>            依赖路由：[runtime] root / @APP@ 解析结果\n"
            "  --langpack-scan <语言包目录>      只读识别：profile/lang/槽位/资源（IX-Ray 生成器「指定」模式的底座）\n"
            "  --font-sample <字体> <文本> <字号> <out.ppm> [wght]   文本样张（预览用；可变字重可给 100..900）\n"
            "  --ori-tree <源目录> <ori 目录> [--lang L] [--clean]\n"
            "                                   整树复制 + 容器内提取 + ori/<容器>/...（文本提取最终规划）\n"
-           "  --version       打印版本\n"
            "  --help, -h      本帮助\n"
            "选项:\n"
            "  --plugins <目录> 插件目录（默认 exe 旁边的 plugins/，与 GUI 同一份口径）。\n"
@@ -2624,8 +2622,8 @@ void register_core_checks(xrkit::core::CheckRegistry& reg) {
         };
         const Accept accepts[] = {
             {"a/b.txt", "a/b.txt"},
-            {"a
-            {"a/./b.txt", "a/b.txt"},     // `.` 段同上
+            {"a//b.txt", "a/b.txt"},
+            {"a/./b.txt", "a/b.txt"},
             {"a\\b.txt", "a/b.txt"},      // 反斜杠先归一
             {"deep/deeper/x.dds", "deep/deeper/x.dds"},
             {"a. /b.txt", "a/b.txt"},
@@ -5552,7 +5550,7 @@ if (action == "--diff-snapshot") {
         return kExitOk;
     }
 
-    // 视频降级探测：解析录制好的 `ffmpeg -i` stderr（L1/L2 判据用；不依赖本机 ffprobe）
+    // 视频降级探测：解析录制好的 `ffmpeg -i` 输出，不依赖本机 ffprobe。
     if (action == "--video-probe-text") {
         if (operands.empty()) {
             std::cerr << "VIDEOPROBETEXT error reason=用法：--video-probe-text <stderr文件> [size_bytes]\n";

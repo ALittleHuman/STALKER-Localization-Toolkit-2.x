@@ -22,6 +22,9 @@ namespace {
 namespace stdfs = std::filesystem;
 
 std::string basename_lower(const std::string& path) {
+    // 使用 UTF-8 路径，并按 Unicode 规则折叠大小写。
+    std::string name =
+        xrkit::core::path_to_utf8(xrkit::core::path_from_utf8(path).filename());
     return xrkit::core::case_fold_lower(name);
 }
 
