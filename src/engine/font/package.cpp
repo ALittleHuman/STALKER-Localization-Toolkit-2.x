@@ -1092,7 +1092,7 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
                     if (one.rfind("U+", 0) == 0 &&
                         std::find(out.missing_cps.begin(), out.missing_cps.end(), one) ==
                             out.missing_cps.end() &&
-                        out.missing_cps.size() < 64) {
+                        out.missing_cps.size() < 4096) {
                         out.missing_cps.push_back(one);
                     }
                     i = q2 + 1;

@@ -887,18 +887,35 @@ void FontPackPage::apply_result(const BuildOutcome& outcome) {
         }
         // 缺字不阻止出包，但需要弹窗说明影响和处理方式；离屏自检不弹窗。
         if (outcome.ok && outcome.ixr_missing > 0 && !qEnvironmentVariableIsSet("XRKIT_SMOKE")) {
-            QStringList cps = outcome.ixr_missing_cps;
-            if (cps.size() > 12) {
-                cps = cps.mid(0, 12);
-                cps << QStringLiteral("…");
+            const QStringList& cps = outcome.ixr_missing_cps;
+            // 完整码位写日志（每行 40 个），弹窗只放前 24 个「字符(U+XXXX)」示例。
+            for (int i = 0; i < cps.size(); i += 40) {
+                const int end = std::min<int>(i + 40, cps.size());
+                log_to_host(xrkit::shell::tr_zh("缺字码位 %1-%2：%3")
+                                .arg(i + 1)
+                                .arg(end)
+                                .arg(cps.mid(i, end - i).join(QStringLiteral(" "))));
+            }
+            QStringList samples;
+            for (const QString& cp : cps) {
+                bool ok = false;
+                const uint code = cp.mid(2).toUInt(&ok, 16);
+                if (!ok || code == 0 || code > 0x10FFFF) continue;
+                const char32_t value = static_cast<char32_t>(code);
+                samples << QString::fromUcs4(&value, 1) + QStringLiteral("(") + cp +
+                               QStringLiteral(")");
+                if (samples.size() >= 24) break;
             }
             QMessageBox box(this);
             box.setIcon(QMessageBox::Warning);
             box.setWindowTitle(xrkit::shell::tr_zh("缺字提示"));
             box.setText(xrkit::shell::tr_zh("本次生成缺 %1 个字%2")
                             .arg(outcome.ixr_missing)
-                            .arg(cps.isEmpty() ? QString()
-                                               : QStringLiteral("：") + cps.join(QStringLiteral(","))));
+                            .arg(samples.isEmpty()
+                                     ? QString()
+                                     : xrkit::shell::tr_zh("（前 %1 个）：%2")
+                                           .arg(samples.size())
+                                           .arg(samples.join(QStringLiteral(" ")))));
             box.setInformativeText(
                 QStringLiteral("影响：这些字在游戏里会显示成空白/方块"
                                "（含动态俄文、歌名、车辆型号等硬编码 UI）。\n\n"
@@ -906,6 +923,7 @@ void FontPackPage::apply_result(const BuildOutcome& outcome) {
                                "1) 换字体：源字体换成含这些字的 TTF；\n"
                                "2) 合并字形：用 --merge-glyphs <源 TTF>（只增不改）；\n"
                                "3) 缩字符集：改文本，别用这些字。\n\n"
+                               "完整码位列表已写入本次日志（logs\\log_*.txt）。\n"
                                "本次包**已生成**（缺字不阻断）。"));
             box.setStandardButtons(QMessageBox::Ok);
             box.button(QMessageBox::Ok)->setText(xrkit::shell::tr_zh("知道了"));

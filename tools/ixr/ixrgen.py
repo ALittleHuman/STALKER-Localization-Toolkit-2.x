@@ -737,7 +737,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     # 面向用户的缺字数按**码位去重**统计；per-font 总和单独保留。
     report["missing"] = len(missing_union)
     report["missing_total"] = total_missing
-    report["missing_cps"] = ["U+%04X" % cp for cp in sorted(missing_union)[:64]]
+    report["missing_cps"] = ["U+%04X" % cp for cp in sorted(missing_union)]
     report["fonts_scanned"] = len(final_fonts)
     return report
 
