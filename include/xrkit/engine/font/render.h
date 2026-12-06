@@ -1,7 +1,7 @@
 #pragma once
 // xrkit::engine::font —— 字库**渲染管线**（M1-7 第④⑤步）：1.x `render_font` + `write_dds` 的等价实现。
 //
-// 判据：同输入产物**逐字节一致**（`ui_font_NN.dds` + `ui_font_NN.ini`）。所以这里逐句照抄
+// 判据：同输入产物**逐字节一致**（`ui_font_NN.dds` + `ui_font_NN.ini`）。所以这里逐句继承
 // `font_pack.render_font`，一步都不"优化"：
 //
 //   ① `fit_render_size`：候选字号 `size..size+13` 取最大的、对样本每字满足
@@ -14,7 +14,7 @@
 //      → `ink_draw_w`（见 metrics.h 的 `adjudicate_box`，与探针共用一处）；
 //   ⑥ 纵向：`top = bbox_y0//S + vshift`；装不下先整体上移，再装不下才裁进行带；
 //   ⑦ 横向：`x = col*cell + (cell−rw0)//2 + left0 − pl`，`paste(glyph, (x+pl, y+top))`；
-//   ⑧ ini 行 `f"{cp:05d}= {x}, {y}, {x+rw}, {y+cell}"`；`8888` 每字节 → `(v,v,v,v)`；DDS 头照抄。
+//   ⑧ ini 行 `f"{cp:05d}= {x}, {y}, {x+rw}, {y+cell}"`；`8888` 每字节 → `(v,v,v,v)`；DDS 头继承。
 //
 // ★ 两处已实测的 Pillow 口径（见 `docs/2.0.0-字库模块规格.md` §2.1）：
 //   · `mask` 画布：宽 = advance 像素、高 = `max(bitmap_rows, bitmap_top)`、墨迹在 `(bitmap_left, 0)`；

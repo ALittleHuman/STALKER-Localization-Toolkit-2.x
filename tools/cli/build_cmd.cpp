@@ -114,7 +114,8 @@ int run_write_version(const std::vector<std::string>& operands) {
         return kUsage;
     }
     // 第三个参数是通道内序号，只用于 dist 落点；身份由 version.json 的 build_counter 决定。
-    const std::string pre = operands[1];
+    // `-` 是空标记占位（PowerShell 会丢掉空字符串，正式版需要空通道）。
+    const std::string pre = operands[1] == "-" ? std::string() : operands[1];
     const int idx = operands.size() >= 3 ? std::atoi(operands[2].c_str()) : 0;
     std::string err;
     xrkit::core::VersionStore store;
@@ -166,7 +167,7 @@ int run_build_package(const std::vector<std::string>& operands) {
     }
     const std::string store_path = operands[0];
     const std::string want_version = operands[1];
-    const std::string want_prerelease = operands[2];
+    const std::string want_prerelease = operands[2] == "-" ? std::string() : operands[2];
     const int want_index = std::atoi(operands[3].c_str());
     // --prebuilt：版本与两档产物已由驱动脚本准备，本动作只做哈希、打包和收尾。
     bool prebuilt = false;

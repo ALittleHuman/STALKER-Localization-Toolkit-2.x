@@ -85,7 +85,7 @@ TranscodePlan plan_transcode(const TranscodeRequest& request);
 
 // ── ★ 2026-10-07（审计补充 F1-2 / F1-3）：输出目标的**起跑前守卫** ──────────────
 //
-// `plan_transcode` 照抄 1.x，argv 里**恒有 `-y`**（`transcode.cpp` 的 `cmd.push_back("-y")`）
+// `plan_transcode` 继承 1.x，argv 里**恒有 `-y`**（`transcode.cpp` 的 `cmd.push_back("-y")`）
 // ⇒ 覆盖是**静默的**：ffmpeg 不问、页面也不问。所以"输出已存在"与"输出就是输入"这两件
 // 必须在**起跑前**由引擎判定出来，调用方再据此**拒绝或明确询问**（零静默）。
 //
@@ -129,7 +129,7 @@ std::vector<std::string> parse_encoder_list(const std::string& output);
 //   ② 再用 `time=(\d+):(\d+):(\d+)\.(\d+)` 匹配，命中且 duration>0 才算进度：
 //      `cur = h*3600 + mi*60 + s + cs/100.0`（第 4 组按**厘秒**）、
 //      `percent = min(cur/duration*100, 99.5)` —— **上限 99.5、没有下限**（1.x 原文如此）。
-// **`convert()` 不清零 `_cancelled`**（只由 `reset_cancel()` 清）—— 这条要照抄，
+// **`convert()` 不清零 `_cancelled`**（只由 `reset_cancel()` 清）—— 这条要继承，
 // 否则"取消后重跑"的行为和 1.x 不一样。
 struct ProgressSample {
     bool matched = false;   // 这一行里有 `time=`（且 duration>0）

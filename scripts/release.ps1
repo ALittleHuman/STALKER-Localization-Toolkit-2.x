@@ -9,6 +9,7 @@
 #   4) 校验：包内 app / cli / version.txt 的版本号一致
 #
 # 用法：pwsh -File scripts/release.ps1 -Index 127 [-Version 2.0.0] [-Mark BETA]
+#       正式版：-Mark ''（空标记；落点 dist\<版本>\<序号>\，版本串 x.y.z）
 # 注意：本脚本只构建/打包/校验，不发布；BETA/RC 上传 GitHub 时必须设为 Prerelease，正式版才用 Release。
 param(
     [Parameter(Mandatory = $true)][int]$Index,
@@ -20,9 +21,11 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 $cli = Join-Path $root 'build\msvc-release\tools\cli\xrkit_cli.exe'
+# 正式版用空标记；PowerShell 会把空字符串从原生命令行里丢掉，所以用 `-` 作为空标记占位。
+$markArg = if ([string]::IsNullOrEmpty($Mark)) { '-' } else { $Mark }
 
 Write-Host "== 1/4 写版本号（version.h / .rc）=="
-& $cli --write-version $Version $Mark $Index
+& $cli --write-version $Version $markArg $Index
 if ($LASTEXITCODE -ne 0) { throw "write-version 失败" }
 
 Write-Host "== 2/4 编译两档（app + cli）=="
@@ -32,11 +35,15 @@ if ($LASTEXITCODE -ne 0) { throw "msvc-shell 编译失败" }
 if ($LASTEXITCODE -ne 0) { throw "msvc-release 编译失败" }
 
 Write-Host "== 3/4 打包（--prebuilt）=="
-& $cli --build-package version.json $Version $Mark $Index --prebuilt
+& $cli --build-package version.json $Version $markArg $Index --prebuilt
 if ($LASTEXITCODE -ne 0) { throw "build-package 失败" }
 
 Write-Host "== 4/4 校验包内身份 =="
-$pkg = Join-Path $root ("dist\{0}\{1}\{2}" -f $Version, $Mark, $Index)
+$pkg = if ([string]::IsNullOrEmpty($Mark)) {
+    Join-Path $root ("dist\{0}\{1}" -f $Version, $Index)
+} else {
+    Join-Path $root ("dist\{0}\{1}\{2}" -f $Version, $Mark, $Index)
+}
 $vt = Get-Content (Join-Path $pkg 'version.txt') -ErrorAction Stop
 $idxLine = ($vt | Where-Object { $_ -like 'index=*' })
 $wantIdx = ($idxLine -split '=')[1]

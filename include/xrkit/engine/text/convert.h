@@ -11,7 +11,7 @@
 //   · `.xml` 走 `_fix_xml_decl`：统一双引号 + **只替换已存在的 encoding 属性**；
 //   · 源编码 == 目标编码时走**对齐分支**（见 `needs_rewrite`），不是简单地不写。
 //
-// 判据纪律：这里的每个"照抄"都要能用 Python 同名行为对拍（见 `tests/golden_lossy_codec.py`），
+// 判据纪律：这里的每个"继承"都要能用 Python 同名行为对拍（见 `tests/golden_lossy_codec.py`），
 // 对不上的进差异台账，不许"看着差不多"。
 
 #include "xrkit/engine/text/sniff.h"

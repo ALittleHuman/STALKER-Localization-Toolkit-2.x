@@ -949,7 +949,7 @@ if ($VersionString -eq '') {
 # 模型 C（2026-11-20 起）CLI 传的是**数字版本串** `2.0.0.513`，不含标记；
 # 此时标记必须从 version.json.current.prerelease 取，不能默认 ALPHA。
 $verMajor = '2.0.0'
-$marker   = 'ALPHA'
+$marker   = ''
 $idx      = 0
 if ($VersionString -match '^\s*(\d+\.\d+\.\d+)(?:\.\d+)?\s*$') {
     $verMajor = $Matches[1]
@@ -957,7 +957,7 @@ if ($VersionString -match '^\s*(\d+\.\d+\.\d+)(?:\.\d+)?\s*$') {
     $vjMarker = Join-Path $root 'version.json'
     if (Test-Path $vjMarker) {
         $curMarker = (Get-Content -LiteralPath $vjMarker -Raw -Encoding UTF8 | ConvertFrom-Json).current
-        if ($curMarker -and $curMarker.prerelease) { $marker = ([string]$curMarker.prerelease).ToUpper() }
+        if ($curMarker) { $marker = ([string]$curMarker.prerelease).ToUpper() }
     }
 } elseif ($VersionString -match '^\s*(\S+)\s+([A-Za-z]+)\.?(\d*)') {
     $verMajor = $Matches[1]
@@ -974,7 +974,8 @@ if ($idx -le 0) {
 }
 if ($idx -le 0) { $idx = 1 }
 $verDir = Join-Path $dist $verMajor
-$preDir = Join-Path $verDir $marker
+# 正式版没有通道层：dist\<版本>\<序号>\；测试版才是 dist\<版本>\<标记>\<序号>\。
+$preDir = if ($marker -eq '') { $verDir } else { Join-Path $verDir $marker }
 New-Item -ItemType Directory -Force -Path $preDir | Out-Null
 
 # ★ 用户 2026-09-29 四问的两条口径：

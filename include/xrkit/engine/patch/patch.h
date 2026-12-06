@@ -22,7 +22,7 @@
 
 namespace xrkit::engine::patch {
 
-// 1.x 的常量（照抄；`kRvaDelta` 是"文件偏移 → RVA"的换算基准，本构建为 0xC00）
+// 1.x 的常量（继承；`kRvaDelta` 是"文件偏移 → RVA"的换算基准，本构建为 0xC00）
 inline constexpr uint64_t kRvaDelta = 0xC00;
 // 缺陷版（v1/v2/v3）把 helper 区整体前移的字节数 —— **只用于识别**，绝不是生成目标
 inline constexpr int kDefectShift = -2;

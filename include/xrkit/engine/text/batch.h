@@ -30,7 +30,7 @@ namespace xrkit::engine::text {
 
 // ── 排除模式（逐条照 1.x `ConvertApp.is_excluded`）───────────────────────
 //
-// 1.x 的三条判据，一条不少（顺序也照抄）：
+// 1.x 的三条判据，一条不少（顺序也继承）：
 //   ① `fnmatch.fnmatch(basename(path), pattern)`
 //   ② `fnmatch.fnmatch(rel_path, pattern)`
 //   ③ `pattern.replace('*', '') in rel_path`

@@ -1,7 +1,7 @@
 #pragma once
 // xrkit::engine::font —— 字符集提取（M1-7 第⑦步）：1.x `extract_chars` 的等价实现。
 //
-// 语义（逐句照抄 `font_pack.extract_chars`）：
+// 语义（逐句继承 1.x `font_pack.extract_chars`）：
 //   ① 起始集合 = `REQUIRED_CHARS` = `ASCII_CHARS` + 完整西里尔块 U+0410..U+04FF + `ANSI_BRIDGE`；
 //   ② **递归**扫 `xml_dir` 下所有 `.xml`（原版 CharAdder 也是 `for /r` 递归）；
 //   ③ 每个文件走**与出包同一条**编码判定链（`_decode_xml_bytes`：`sniff_encoding` → 严格解码

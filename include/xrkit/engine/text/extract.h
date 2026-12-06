@@ -5,7 +5,7 @@
 // 产物 = ① 改写后的源文件树（把原文换成 ID 引用，写进 目标目录/{gameplay|scripts}/）
 //        ② 汇总的文本 XML（目标目录/{prefix}_{gameplay|scripts}_texts.xml，固定 utf-8）。
 //
-// 口径（1.x 的血账，逐条照抄）：
+// 口径（1.x 的血账，逐条继承）：
 //   · 候选遍历**必须排序**（Python set 迭代随哈希随机化，不排序会让同一份源两次运行
 //     得到不同 ID）；我们这里直接产出"排序去重"后的候选表。
 //   · 正则用 PCRE2（`std::regex` 不支持 lookbehind）；`PCRE2_UTF|PCRE2_UCP` 对齐

@@ -7,7 +7,7 @@
 //   <out>/gamedata/{config|configs}/fonts.ltx
 //   <out>/gamedata/{config|configs}/localization.ltx           （`_#LANG#`→suffix、`#LANG#`→lang）
 //
-// 逐句照抄的几处关键语义（错了就不是逐字节一致）：
+// 逐句继承的几处关键语义（错了就不是逐字节一致）：
 //   · 字号表 `SIZES` = 11/13/15（S=1）+ 16/17/18/20/21/23/25（x2）；`render_size = size + offset`，
 //     但**文件名与 ltx 仍用槽位名**；
 //   · XML 只扫**顶层**（`sorted(os.listdir(xml_dir))`，不递归 —— 与 `extract_chars` 的递归不同！）；

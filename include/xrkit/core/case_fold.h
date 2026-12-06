@@ -13,7 +13,7 @@
 //     `component_equal`/`artifact_key`、`overlay` 的 basename、`db` 的名字归一化；
 //     `sniff` 的两处保持 ASCII（它比的是**原始字节**与 ASCII 字面量，不是名字同一性）。
 //
-// 表的边界（照抄原头，别让它漂）：
+// 表的边界（继承原头，别让它漂）：
 //   · 只做 Python `str.lower()` 的单码位/多码位映射，**不做** `casefold()` 的额外等价；
 //   · KNOWN_DIVERGENCE：上下文相关的唯一成员 `U+03A3 Σ`（末位 ς vs σ），见表里的台账段；
 //   · 表只覆盖到 `U+2FFFF`，更远的码位原样返回。

@@ -89,13 +89,13 @@ struct LooseInfo {
 std::vector<EntryInfo> loose_entries(const std::string& root, std::string& error,
                                      LooseInfo* info = nullptr);
 
-// ★ 1.x `_is_db` / `_is_sq` 的**照抄**（看 basename 的最后一个扩展名头两个字母）：
+// ★ 1.x `_is_db` / `_is_sq` 的**继承**（看 basename 的最后一个扩展名头两个字母）：
 //   `x.db` / `x.db0` / `x.db_base` ⇒ 真；`x.sq` / `x.sqfs` / `x.sq_textures` ⇒ 真。
 // 用途：扫描目录时认包、加入封包列表时**排除包文件**（1.x `_is_pack_file`）。
 bool is_package_file_name(const std::string& path);
 
 // ── 封包列表（1.x `files_data` 的"相对路径"那一半）──────────────────
-// 1.x `_add_to_pack` 的判据逐条照抄：
+// 1.x `_add_to_pack` 的判据逐条继承：
 //   · 递归收集（目录进去找、文件就它自己）；
 //   · **排除包文件**（`is_package_file_name` ⇔ 1.x `_is_pack_file`）——把 .db/.sq 打进新包
 //     等于把旧包套娃，1.x 明确不做；

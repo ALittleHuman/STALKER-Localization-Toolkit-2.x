@@ -1,7 +1,7 @@
 #pragma once
 // xrkit::engine::fs —— LZHUF（(c)1989 Okumura）。
 //
-// 逐值照抄 1.x 的 `file_system/stalker_fs.py`：位流方向、Huffman 更新顺序
+// 逐值继承 1.x 的 `file_system/stalker_fs.py`：位流方向、Huffman 更新顺序
 // （原版是 do-while，**不能**写成 while(c)）、以及四张常量表都必须一致 ——
 // 错一格整包就废。常量表由 `lzhuf_tables.inc` 从 1.x 直接生成。
 

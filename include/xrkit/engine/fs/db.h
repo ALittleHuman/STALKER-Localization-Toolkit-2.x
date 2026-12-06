@@ -1,7 +1,7 @@
 #pragma once
 // xrkit::engine::fs —— X-Ray DB 归档（六种格式）。
 //
-// 逐值照抄 1.x 的 file_system/stalker_fs.py：条目布局、终止判据（xdb 的 `nf < 16`）、
+// 逐值继承 1.x 的 file_system/stalker_fs.py：条目布局、终止判据（xdb 的 `nf < 16`）、
 // 名字长度（`nf - 16`）、"后者为准"的自洽判定（auto_detect **唯一自洽才返回**）都不能改。
 
 #include <cstdint>

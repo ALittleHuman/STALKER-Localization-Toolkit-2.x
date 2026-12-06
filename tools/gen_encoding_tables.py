@@ -39,7 +39,7 @@ HEADER = ("// 本文件由 tools/gen_encoding_tables.py 从 Python 的 {codec} c
           "// 0xFFFF = 该字节/该序列在本编码里未定义 —— **严格解码必须失败**，\n"
           "// 不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。\n\n")
 
-# fs 版的头（**逐字节照抄历史文件**：这份表的用途是 DB 归档文件名，走 replace 语义）
+# fs 版的头（**逐字节继承历史文件**：这份表的用途是 DB 归档文件名，走 replace 语义）
 FS_HEADER = ("// 本文件由 Python 的 cp1251 codec 生成，请勿手改。\n"
              "// 用途：DB 归档里的文件名字节是 cp1251，转成 UTF-8 必须逐码位准确。\n"
              "// 未定义字节（如 0x98）映射为 U+FFFD，对应 replace 语义。\n\n")
