@@ -324,6 +324,7 @@ bool read_pending_file(const QString& path, AppUpdatePending* out, int* generati
     if (out->info.packages.isEmpty() && !out->info.package.isEmpty()) {
         out->info.packages << out->info.package;
     }
+    out->cancelled = obj.value(QStringLiteral("cancelled")).toBool(false);
     if (generation != nullptr) *generation = obj.value(QStringLiteral("generation")).toInt(0);
     out->zip = QDir(update_root()).filePath(QStringLiteral("update.zip"));
     out->ready = obj.value(QStringLiteral("ready")).toBool() &&
@@ -371,7 +372,7 @@ bool sync_file(QFile& file) {
     return true;
 }
 
-bool write_pending_metadata(const AppUpdateInfo& info, bool ready) {
+bool write_pending_metadata(const AppUpdateInfo& info, bool ready, bool cancelled = false) {
     QDir().mkpath(update_root());
     AppUpdatePending old;
     int old_generation = 0;
@@ -394,6 +395,7 @@ bool write_pending_metadata(const AppUpdateInfo& info, bool ready) {
     for (const QString& url : info.packages) urls.append(url);
     obj.insert(QStringLiteral("packages"), urls);
     obj.insert(QStringLiteral("ready"), ready);
+    obj.insert(QStringLiteral("cancelled"), cancelled);
     const QString temp = pending_temp_path();
     QFile file(temp);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
@@ -553,6 +555,12 @@ bool HostUpdate::pendingAppUpdate(AppUpdatePending* out) {
     return read_pending_metadata(out);
 }
 
+bool HostUpdate::markPendingUpdateCancelled() {
+    AppUpdatePending pending;
+    if (!read_pending_metadata(&pending) || pending.ready) return false;
+    return write_pending_metadata(pending.info, false, true);
+}
+
 bool HostUpdate::downloadAppUpdate(const AppUpdateInfo& info,
                                    const AppUpdateProgress& progress, QString* error) {
     if (info.version.isEmpty() || (info.packages.isEmpty() && info.package.isEmpty())) {
@@ -621,7 +629,8 @@ bool HostUpdate::downloadAppUpdate(const AppUpdateInfo& info,
                                       : (status.error.empty() ? xrkit::shell::tr_zh("下载失败")
                                                               : QString::fromStdString(status.error));
         }
-        // 取消/失败都保留 .part.N/.segments 和 pending 元数据，下一次继续。
+        // 取消/失败都保留 .part.N/.segments 和 pending 元数据，下一次继续；
+        // 用户主动取消由 Hub 调 markPendingUpdateCancelled() 记账（应用退出不算取消）。
         return false;
     }
     if (!normalized.sha256.isEmpty()) {

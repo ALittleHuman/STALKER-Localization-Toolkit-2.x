@@ -20,6 +20,7 @@ struct AppUpdatePending {
     AppUpdateInfo info;
     QString zip;
     bool ready = false;   // zip 已下载且 sha 通过；false=有 .part.N/.segments 可续传
+    bool cancelled = false;  // 用户主动取消：下次启动不再自动续传（分片仍保留供手动重试）
 };
 
 using AppUpdateProgress = std::function<bool(std::size_t bytes, std::size_t total)>;
@@ -35,6 +36,8 @@ public:
 
     // 读取/下载/安装持久化的更新包。安装成功后调用方退出进程，由 xrkit_updater 替换文件。
     static bool pendingAppUpdate(AppUpdatePending* out);
+    // 用户主动取消后调用：记 cancelled，下次启动不再自动续传（分片保留）。
+    static bool markPendingUpdateCancelled();
     static bool downloadAppUpdate(const AppUpdateInfo& info, const AppUpdateProgress& progress,
                                   QString* error);
     static bool installPendingAppUpdate(bool* started, QString* error);

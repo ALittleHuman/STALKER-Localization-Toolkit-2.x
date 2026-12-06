@@ -1042,6 +1042,12 @@ void Hub::start_update_recovery() {
     }
     AppUpdatePending pending;
     if (HostUpdate::pendingAppUpdate(&pending)) {
+        if (pending.cancelled && !pending.ready) {
+            // 用户上次主动取消：尊重取消，不再自动续传；手动「检测更新」仍可重新开始。
+            log_line(xrkit::shell::tr_zh("上次更新下载已取消，本次不自动续传：%1")
+                         .arg(pending.info.version));
+            return;
+        }
         if (pending.ready) {
             log_line(xrkit::shell::tr_zh("发现上次已下载的更新：%1，准备安装").arg(pending.info.version));
             if (update_version_label_ != nullptr) {
@@ -1141,7 +1147,8 @@ void Hub::finish_update_download(bool ok, const QString& error) {
             update_version_label_->setText(xrkit::shell::tr_zh("更新下载已取消"));
             update_version_label_->setVisible(true);
         }
-        log_line(xrkit::shell::tr_zh("更新下载已取消；已下载部分保留"));
+        HostUpdate::markPendingUpdateCancelled();
+        log_line(xrkit::shell::tr_zh("更新下载已取消；已下载部分保留，下次启动不再自动续传"));
         return;
     }
     if (!ok) {
