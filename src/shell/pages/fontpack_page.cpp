@@ -859,10 +859,14 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
 void FontPackPage::apply_result(const BuildOutcome& outcome) {
     if (!ui_thread_guard("FontPackPage::apply_result")) return;
     if (outcome.refused) {
+        log_to_host(xrkit::shell::tr_zh("汉化包生成被拒绝：%1").arg(outcome.reason));
         if (result_label_ != nullptr) result_label_->setText(outcome.reason);
         return;
     }
     if (outcome.ixr) {
+        if (!outcome.ok) {
+            log_to_host(xrkit::shell::tr_zh("汉化包生成失败：%1").arg(outcome.reason));
+        }
         if (result_label_ != nullptr) {
             result_label_->setText(
                 outcome.ok
@@ -908,6 +912,9 @@ void FontPackPage::apply_result(const BuildOutcome& outcome) {
             box.exec();
         }
         return;
+    }
+    if (!outcome.result.ok) {
+        log_to_host(xrkit::shell::tr_zh("汉化包生成失败：%1").arg(utf8(outcome.result.error)));
     }
     if (result_label_ != nullptr) {
         QString text =
