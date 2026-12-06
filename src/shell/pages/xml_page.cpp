@@ -237,6 +237,8 @@ XmlPage::XmlPage(QWidget* parent)
     footer_layout()->addWidget(stats_label_, 0);
 
     task_ = new TaskShell(this);
+    // 比较/提取的进度与失败原因要进日志栏。
+    task_->set_message_handler([this](const QString& text) { log_to_host(text); });
     task_->set_idle_status(xrkit::shell::tr_zh("就绪"));
     footer_layout()->addWidget(task_->panel(), 0);
     task_->panel()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);

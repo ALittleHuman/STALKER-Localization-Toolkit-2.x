@@ -365,6 +365,8 @@ FontPackPage::FontPackPage(QWidget* parent)
     // 字库打包和原子写盘不可中途停止，因此本页不创建取消按钮。
     task_ = new TaskShell(this, TaskShell::CancelButton::No);
     task_->set_idle_status(xrkit::shell::tr_zh("就绪"));
+    // 任务消息（失败原因/产物落点）必须进日志栏，不能只停在状态行。
+    task_->set_message_handler([this](const QString& text) { log_to_host(text); });
     // 工作线程结果由主线程收尾回调应用到界面。
     task_->set_finish_handler([this] {
         if (std::shared_ptr<const BuildOutcome> outcome = take_pending_outcome()) {
@@ -415,6 +417,7 @@ FontPackPage::FontPackPage(QWidget* parent)
             return;
         }
         const engine::font::PackageOptions options = prepare(xml_dir, font, out);
+        log_to_host(xrkit::shell::tr_zh("开始生成汉化包：%1 → %2").arg(xml_dir, out));
         auto outcome = std::make_shared<BuildOutcome>();
         const bool started = task_->run(xrkit::shell::tr_zh("生成汉化包"),
                                         [this, options, outcome, out](const ProgressSink& progress,
