@@ -57,6 +57,12 @@ def resolve_current_package() -> tuple:
     else:
         reason_prefix = "version.json 没有可用的 current"
 
+    # ①-b 正式版：dist/<版本>/Release（无数字序号）
+    if not marker and version:
+        stable = DIST / version / "Release"
+        if stable.is_dir():
+            return (stable, "", index, "current（正式版 Release）")
+
     # ② 兜底 A：同标记下 tree 最大序号
     if marker:
         best = -1

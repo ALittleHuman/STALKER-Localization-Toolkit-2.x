@@ -40,7 +40,7 @@ if ($LASTEXITCODE -ne 0) { throw "build-package 失败" }
 
 Write-Host "== 4/4 校验包内身份 =="
 $pkg = if ([string]::IsNullOrEmpty($Mark)) {
-    Join-Path $root ("dist\{0}\{1}" -f $Version, $Index)
+    Join-Path $root ("dist\{0}\Release" -f $Version)
 } else {
     Join-Path $root ("dist\{0}\{1}\{2}" -f $Version, $Mark, $Index)
 }

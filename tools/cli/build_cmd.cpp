@@ -214,11 +214,13 @@ int run_build_package(const std::vector<std::string>& operands) {
     // 版本号派生写回：version.json 的 tree 是真来源，version.h 由它派生，
     // 必须在 build.ps1 之前写好；写入使用原子写并在失败时回滚。
     // 同号重打守卫：pending 与 INCOMPLETE 标记用于识别半成品，真实包则拒绝重打。
-    const std::string pkg_dir_rel = (std::filesystem::path("dist") / want_version / want_prerelease /
-                                     std::to_string(want_index)).generic_string();
+    // 正式版不用数字序号：落点固定为 dist/<版本>/Release。
+    const std::string pkg_dir_rel = want_prerelease.empty()
+        ? (std::filesystem::path("dist") / want_version / "Release").generic_string()
+        : (std::filesystem::path("dist") / want_version / want_prerelease /
+           std::to_string(want_index)).generic_string();
     const std::string marker_rel = pkg_dir_rel + "/INCOMPLETE";
-    const std::string pending_rel = (std::filesystem::path("dist") / want_version / want_prerelease /
-                                     (".pending-" + std::to_string(want_index))).generic_string();
+    const std::string pending_rel = pkg_dir_rel + ".pending";
     {
         namespace stdfs = std::filesystem;
         std::error_code ec;
@@ -527,14 +529,18 @@ fail_archive:;
     {
         // 主交付是可直接运行的目录，成功件名确定且不带时间戳；压缩包仅用于分发。
         // 与 package.ps1 的落盘规则一致：dist\<主版本>\<标记>\<标记>.<序号>\ （只要目录）
-        const std::string dir_hint = "dist\\" + want_version + "\\" + want_prerelease + "\\" +
-                                     std::to_string(want_index);   // 只留序号（上层已是 主版本/标记）
+        const std::string dir_hint = want_prerelease.empty()
+            ? "dist\\" + want_version + "\\Release"
+            : "dist\\" + want_version + "\\" + want_prerelease + "\\" +
+                  std::to_string(want_index);
         rec.artifacts.push_back(dir_hint);   // 可直接双击跑的目录（历史版本按序号共存）
     }
     // 包落到最终目录后核对 exe_sha256：包内 exe、version.txt 与本函数计算值必须一致。
     {
-        const std::filesystem::path final_dir = std::filesystem::path("dist") / want_version /
-                                                want_prerelease / std::to_string(want_index);
+        const std::filesystem::path final_dir = want_prerelease.empty()
+            ? std::filesystem::path("dist") / want_version / "Release"
+            : std::filesystem::path("dist") / want_version / want_prerelease /
+                  std::to_string(want_index);
         const std::filesystem::path final_exe = final_dir / "xrkit_app.exe";
         const std::filesystem::path final_txt = final_dir / "version.txt";
         std::string sha_error;

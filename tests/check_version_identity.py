@@ -249,13 +249,15 @@ def main() -> int:
         else:
             pkg_version = fields_txt.get("version", "")
             pkg_index = fields_txt.get("index", "")
+            # 正式版用 Release 作为落点；测试版仍用数字序号。
+            want_index_txt = "Release" if not marker else str(index)
             # 历史包使用 `x.y.z MARKER.N`，只要 index 一致即按历史产物认可
             _legacy = "%s %s.%s" % (version, marker, pkg_index) if marker else version
             check((pkg_version == want_version or pkg_version == _legacy)
-                  and pkg_index == str(index),
+                  and pkg_index == want_index_txt,
                   "③ 当前包 %s 的 version.txt == current 的期望值" % pkg.relative_to(ROOT).as_posix(),
-                  "version=「%s」(期望「%s」) index=「%s」(期望 %d)"
-                  % (pkg_version, want_version, pkg_index, index))
+                  "version=「%s」(期望「%s」) index=「%s」(期望 %s)"
+                  % (pkg_version, want_version, pkg_index, want_index_txt))
             exe = pkg / "xrkit_app.exe"
             fields = read_strings(exe) if exe.is_file() else None
             if fields is None:
@@ -297,9 +299,10 @@ def main() -> int:
             # 历史格式包按历史产物认可，index 仍须一致
             _legacy_ver = ("%s %s.%s" % (version, marker, fields_sha.get("index", ""))
                            if marker else version)
+            want_sha_index = "Release" if not marker else str(index)
             check((fields_sha.get("version", "") == want_version
                    or fields_sha.get("version", "") == _legacy_ver)
-                  and fields_sha.get("index", "") == str(index),
+                  and fields_sha.get("index", "") == want_sha_index,
                   "④ 同一份 version.txt 的 `version=` / `index=` 与 current 一致",
                   "version=「%s」index=「%s」" % (fields_sha.get("version", ""),
                                                  fields_sha.get("index", "")))
