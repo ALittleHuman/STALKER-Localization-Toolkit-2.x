@@ -718,6 +718,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         added_by_name[one.split("/")[-1]] = int(entry.get("added", 0))
     final_fonts = []
     total_missing = 0
+    missing_union: set[int] = set()
     for path in _all_fonts(out):
         try:
             cmap = TTFont(str(path), fontNumber=0, recalcBBoxes=False,
@@ -731,8 +732,12 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
                             "missing": len(miss),
                             "missing_list": ["U+%04X" % cp for cp in miss[:20]]})
         total_missing += len(miss)
+        missing_union.update(miss)
     report["fonts"] = final_fonts
-    report["missing"] = total_missing
+    # 面向用户的缺字数按**码位去重**统计；per-font 总和单独保留。
+    report["missing"] = len(missing_union)
+    report["missing_total"] = total_missing
+    report["missing_cps"] = ["U+%04X" % cp for cp in sorted(missing_union)[:64]]
     report["fonts_scanned"] = len(final_fonts)
     return report
 
