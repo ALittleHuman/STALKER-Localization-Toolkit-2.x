@@ -6947,6 +6947,10 @@ std::string wide_to_utf8(const wchar_t* w) {
 
 // 使用 wmain 接收宽字符参数，避免 char** argv 按 ANSI 代码页转换破坏路径
 int wmain(int argc, wchar_t** argv) {
+    // 输出统一是 UTF-8；cmd.exe 默认代码页（936）会把中文显示成乱码。
+    // 控制台存在时切到 UTF-8；重定向到文件时这步无副作用（文件本来就是 UTF-8）。
+    ::SetConsoleOutputCP(CP_UTF8);
+    ::SetConsoleCP(CP_UTF8);
     std::vector<std::string> args;
     args.reserve(static_cast<size_t>(argc > 0 ? argc - 1 : 0));
     for (int i = 1; i < argc; ++i) args.push_back(wide_to_utf8(argv[i]));
