@@ -39,6 +39,13 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root  = Split-Path -Parent $PSScriptRoot
+# Windows PowerShell 5.1 的 ConvertFrom-Json 不接受空属性名；正式版 tree 的键是 ""。
+# 读取前把空键换成占位名（本脚本只读 current / build_counter）。
+function Read-VersionJson([string]$Path) {
+    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    $raw = $raw -replace '"":', '"_stable":'
+    return $raw | ConvertFrom-Json
+}
 $stage = Join-Path $root 'build\package_stage'
 $shell = Join-Path $root 'build\msvc-shell'
 # ★★ P17-81（甲：**产品实现＝C++ 内置六页**；`plugins\*_page.py` 与 `hello.py` 一律降级为
@@ -337,7 +344,7 @@ $Prerelease = ''
 try {
     $vjDev = Join-Path $root 'version.json'
     if (Test-Path $vjDev) {
-        $curDev = (Get-Content -LiteralPath $vjDev -Raw -Encoding UTF8 | ConvertFrom-Json).current
+        $curDev = (Read-VersionJson $vjDev).current
         if ($curDev -and $curDev.prerelease) { $Prerelease = [string]$curDev.prerelease }
     }
 } catch {
@@ -624,7 +631,7 @@ if ($verLine -match '^\d+\.\d+\.\d+\.(\d+)$') { $buildNo = $Matches[1] }
 if ($buildNo -eq '') {
     $vjBuild = Join-Path $root 'version.json'
     if (Test-Path $vjBuild) {
-        $bc = (Get-Content -LiteralPath $vjBuild -Raw -Encoding UTF8 | ConvertFrom-Json).build_counter
+        $bc = (Read-VersionJson $vjBuild).build_counter
         if ($bc) { $buildNo = [string]$bc }
     }
 }
@@ -938,7 +945,7 @@ $dist = Join-Path $root $OutDir
 if ($VersionString -eq '') {
     $vj = Join-Path $root 'version.json'
     if (Test-Path $vj) {
-        $vs = Get-Content -LiteralPath $vj -Raw -Encoding UTF8 | ConvertFrom-Json
+        $vs = Read-VersionJson $vj
         $cur = $vs.current
         if ($cur -and $cur.version) {
             $VersionString = "{0} {1}.{2}" -f $cur.version, $cur.prerelease, $cur.index
@@ -956,7 +963,7 @@ if ($VersionString -match '^\s*(\d+\.\d+\.\d+)(?:\.\d+)?\s*$') {
     if ($BuildIndex -gt 0) { $idx = [int]$BuildIndex }
     $vjMarker = Join-Path $root 'version.json'
     if (Test-Path $vjMarker) {
-        $curMarker = (Get-Content -LiteralPath $vjMarker -Raw -Encoding UTF8 | ConvertFrom-Json).current
+        $curMarker = (Read-VersionJson $vjMarker).current
         if ($curMarker) { $marker = ([string]$curMarker.prerelease).ToUpper() }
     }
 } elseif ($VersionString -match '^\s*(\S+)\s+([A-Za-z]+)\.?(\d*)') {
@@ -968,7 +975,7 @@ if ($idx -le 0) {
     # 没拿到就退回 version.json 的 current.index（版本口径只有一处）
     $vj2 = Join-Path $root 'version.json'
     if (Test-Path $vj2) {
-        $cur2 = (Get-Content -LiteralPath $vj2 -Raw -Encoding UTF8 | ConvertFrom-Json).current
+        $cur2 = (Read-VersionJson $vj2).current
         if ($cur2 -and $cur2.index) { $idx = [int]$cur2.index }
     }
 }
