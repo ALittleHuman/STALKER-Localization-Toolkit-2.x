@@ -209,17 +209,19 @@ def main() -> int:
     # 模型 C：身份是 version.json 的全局 build_counter（不是通道内序号）
     build_counter = int(json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
                         .get("build_counter", 0))
-    if not marker or index <= 0:
-        check(False, "version.json 的 `current` 有可用的 标记+序号（期望值从它来）",
+    if not version or (marker and index <= 0):
+        check(False, "version.json 的 `current` 有可用的版本（测试版需标记+序号，正式版用 Release）",
               "current=%r" % ((version, marker, index),))
         say("VERSION-IDENTITY: FAIL")
         return 1
     want_version = ("%s.%d" % (version, build_counter)) if marker else version
-    say("  真来源：version.json 的 `current` = %s（序号 %d）" % (want_version, index))
-    tv, tm, ti = tree_last_release()
-    if tm and ti > 0 and (tm, ti) != (marker, index):
-        say("  注：tree 里最后一次成功发包是 %s.%d（与 current 不同 —— 那是**冻结参照包**）；"
-            "本轮只验 current" % (tm, ti))
+    say("  真来源：version.json 的 `current` = %s（%s）"
+        % (want_version, ("序号 %d" % index) if marker else "正式版 Release"))
+    if marker:
+        tv, tm, ti = tree_last_release()
+        if tm and ti > 0 and (tm, ti) != (marker, index):
+            say("  注：tree 里最后一次成功发包是 %s.%d（与 current 不同 —— 那是**冻结参照包**）；"
+                "本轮只验 current" % (tm, ti))
 
     # ① version.h
     header_text = VERSION_H.read_text(encoding="utf-8")
