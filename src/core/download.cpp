@@ -313,9 +313,13 @@ void run_job(const std::shared_ptr<Job>& job) {
             job->defer_failure = false;
             last_error = job->last_attempt_error;
         }
-        remove_parts(job->options.target, kMaxWorkers);
-        std::error_code ec;
-        std::filesystem::remove(job->options.target + ".part", ec);
+        // 有 sha 时，分片可跨源复用（源不同但字节相同）；保留给下一个候选/下次启动续传。
+        // 没有 sha 时无法证明两个源是同一份文件，仍按原行为清掉。
+        if (job->options.sha256.empty()) {
+            remove_parts(job->options.target, kMaxWorkers);
+            std::error_code ec;
+            std::filesystem::remove(job->options.target + ".part", ec);
+        }
     }
     finish_job(job, false, false,
                last_error.empty() ? "所有下载源都失败" : last_error);
