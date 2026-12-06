@@ -11,16 +11,16 @@ namespace xrkit::shell {
 
 LogBox::LogBox(QWidget* parent) : QPlainTextEdit(parent) {
     setObjectName(QStringLiteral("log_box"));
-    setReadOnly(true);              // 4.4：只读（程序可写，用户不可改）
+    setReadOnly(true);              // 程序可写，用户不可修改
     setLineWrapMode(QPlainTextEdit::NoWrap);
-    setMaximumBlockCount(0);        // 不用 Qt 的逐行上限，按 1.x 的**整块截断**自己管
-    setMinimumWidth(1);             // 4.4：`width=1` —— 宽度不参与布局撑开
+    setMaximumBlockCount(0);        // 由 enforce_limit 整块截断
+    setMinimumWidth(1);             // 宽度不参与布局撑开
     setMaximumWidth(QWIDGETSIZE_MAX);
 }
 
 void LogBox::append_batched(const QString& line) {
     pending_.append(line);
-    if (timer_id_ == 0) timer_id_ = startTimer(batch_ms_);  // 攒批：80 ms 一次
+    if (timer_id_ == 0) timer_id_ = startTimer(batch_ms_);  // 每 80 ms 批量刷新
 }
 
 void LogBox::flush() {
@@ -31,16 +31,14 @@ void LogBox::flush() {
     if (pending_.isEmpty()) return;
     const QString text = pending_.join(QLatin1Char('\n'));
     pending_.clear();
-    // 一次性插入（不是逐行 appendPlainText —— 那会把"批量"这个口径丢掉）
+    // 一次性插入整批文本。
     QTextCursor cursor(document());
     cursor.movePosition(QTextCursor::End);
     if (!document()->isEmpty()) cursor.insertText(QStringLiteral("\n"));
     cursor.insertText(text);
-    // ★★ C-13：**落盘镜像**必须在插入文档之后 —— 界面上看到的每一条都要在文件里。
-    //   （以前这里没有回调，所以 `logs/*.txt` 只有引擎行，UI 行一条都没有 ⇒ 5 份 0 字节）
+    // 先写入文档，再镜像到文件，保证界面内容与日志文件一致。
     if (persist_) persist_(text);
-    // ★ 2026-10-22（用户口径）：`flush_count_` 必须**在 persist 之后**递增 —— 它要当
-    //   "已落盘"的同步信号用；放在前面就变成"文本刷新了但文件还没写"。
+    // flush_count_ 在持久化之后递增，作为已落盘信号。
     ++flush_count_;
     enforce_limit();
 }

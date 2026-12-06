@@ -1,32 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""11xx **写侧目录条目**的三道锁（2026-10-05 修的真缺陷，官方 cv 判据查实）。
+r"""11xx 写侧目录条目的三道锁。
 
-## 缺陷
-`11xx` 的目录条目曾经写成 `name\` + `(1, 0, 0)`（第 1 字段＝`uncompressed`/标志位）。
-那是**非法**写法：官方 `converter.exe -unpack -11xx` 读到它就**栈溢出**
-（exit `3221225725` = `0xC00000FD`，产物 0 文件）。对照：同族 `2215` 写 `(0,0,0)`、
-`2945` 写 `(0,0,0,0)`，那两个格式的含目录树**已过 cv 对拍 6,268 文件零差异**。
+目录条目字段必须全零；文件条目首字段保持为 1。
+三道锁：cv 解包退出码为 0 且树与源一致；字节级检查目录字段全零并带反例自证；
+2215 与 2945 的目录条目仍为全零，三种格式往返通过。
+cv 缺失时记 note 并跳过对应判据。
 
-修法取"最小改动"：目录条目照写，字段改 `(0,0,0)` —— **保留目录条目 ⇒ 不丢空目录信息**
-（cv 解出来的树里那个空目录确实存在，见 `[①]` 的断言）。读侧不用改：`fmt_11xx` 用
-`is_dir = (offset == 0)`，`(1,0,0)` 与 `(0,0,0)` 都判为目录（`--dump` 两种写法都是 `entries=7`）。
-
-## 三道锁（都要能判红）
-1. ★ **cv 判据锁 `[①]`**：夹具＝≥2 层嵌套小树（含一个**空目录**、一个 cp1251 名），
-   `xrkit_cli --pack-db <out> 11xx <src>` → `converter.exe -unpack -11xx <pack> -dir <out>`
-   **退出码必须 == 0**，且解出来的文件树与源逐字节相同、空目录存在。
-   修前实测：`returncode = -1073741571`（`0xC00000FD`）、产物 0 文件。
-   **cv 不在本机时**（公开 CI）这一条**记 note 跳过、不判红**（`!!` 行），其余两条照跑。
-2. ★ **不依赖 cv 的字节级锁 `[②]`**：直接解**我们自己的打包产物**的 HEADER 明文
-   （LZHUF 解码，逐行对照 `src/engine/fs/lzhuf_ref.c`，本仓库内依赖、无需外部参照），
-   断言**每个目录条目的字段全零**、文件条目首字段仍为 `1`；并做**锁的自证**：
-   同一判据喂一份 `(1,0,0)` 的合成头**必须判红**（免得没 cv 就锁不住，或锁成了"永远为真"）。
-3. **反向锁 `[③]`**：`2215`（3 字段）/ `2945`（4 字段）的目录条目**仍是全零**（不许被"顺手统一"改坏），
-   且 `11xx`/`2215`/`2945` 三格式含目录树的**我们自己的往返**（条目表 + 逐文件内容）仍要过。
-
-输出（供门禁抓取）：`DB-11XX-DIRLOCK ok …` / `DB-11XX-DIRLOCK fail …` / `!! …`；
-退出码：0=全绿（cv 缺失时只记 note，仍算绿），1=有断言不成立，2=CLI 缺失（外部前提）。
+输出 DB-11XX-DIRLOCK ok 或 fail；退出码 0/1/2。
 """
 from __future__ import annotations
 
@@ -72,9 +53,8 @@ PROBLEMS: list[str] = []
 # LZHUF 解码（Python 移植，逐行对照 src/engine/fs/lzhuf_ref.c 的 decode 路径）
 #
 # 为什么要自带一份：`[②]` 要断言的是**打包产物的字节**，而 DB 的 HEADER 是 LZHUF 压缩的。
-# 1.x 的 Python 移植版**解码路径是坏的**（`lzhuf_ref.c` 顶部记着：`_LZ_DLEN` 只有 236 项、
-# 分段与 DLL 不同），所以不能借它。这份移植的正确性由**结构自证**兜底：解出来的头必须能
-# 被逐条走完、名字与字段数与夹具**逐项对上**、且不剩尾巴 —— 解码错了走不完，会判红而不是假绿。
+# 参照实现的 Python 移植解码路径不可用，故自带解码。
+# 正确性由结构自证保证：头部逐条走完、名称与字段数匹配、不剩尾部数据。
 # ══════════════════════════════════════════════════════════════════════
 _N, _F, _THRESHOLD = 4096, 60, 2
 _N_CHAR = 256 - _THRESHOLD + _F
@@ -390,13 +370,9 @@ def _len_calls(code: str):
 def selfcheck_no_tautology() -> list:
     r"""回归锁（T-H2）：本脚本**不许**出现"两侧其实同一个表达式"的永真断言。
 
-    根因是那条对目录条目数的断言：`len(dirs_here) == len([同一份列表推导式])` —— 右侧把
-    **紧邻赋值里的 RHS 原样内联**回来，所以恒为真、等于没有锁（而它旁边的 `len > 0` 是真的，
-    这种假绿特别难发现）。
-    ★ 为什么不能用"左右逐字相同"这种粗筛：这条断言的左右**文本并不相同**
-      （左边是别名 `dirs_here`、右边是内联出来的推导式）—— 粗筛会漏掉它（实测漏过）。
-      所以这里做**别名解析**：先把 `名字 = 表达式` 收成一张表（归一化后），再看
-      `len(A) == len(B)` 里 A 的别名表达式是否与 B 等价。宁可漏报也不误报。
+    禁止两侧为同一表达式的永真断言。
+    通过别名解析收集赋值表达式，再比较 len(A) 与 len(B) 是否等价；
+    仅做文本比较会漏掉别名形式。
     """
     src = Path(__file__).read_text(encoding="utf-8")
     live = list(_live_code_lines(src))
@@ -495,7 +471,7 @@ def check_cv(tmp: Path, src: Path, pack: Path) -> None:
     try:
         rc, text = run([CV, "-unpack", "-11xx", pack, "-dir", outdir], timeout=CV_TIMEOUT)
     except subprocess.TimeoutExpired:
-        want(False, "cv -unpack -11xx 退出码 == 0", "超时 %ds（修前是栈溢出 0xC00000FD，约 21 s 崩）" % CV_TIMEOUT)
+        want(False, "cv -unpack -11xx 退出码 == 0", "超时 %ds（曾因栈溢出崩溃）" % CV_TIMEOUT)
         return
     raw = "cv exit=%d（unsigned 0x%08X）" % (rc, rc & 0xFFFFFFFF)
     want(rc == 0, "cv -unpack -11xx 退出码 == 0", raw)
@@ -522,7 +498,7 @@ def check_cv(tmp: Path, src: Path, pack: Path) -> None:
     want(len(missing) == 0 and len(extra) == 0 and len(bad) == 0,
          "cv 解出的文件树与源逐字节相同（%d 个 ASCII 文件）" % len(ascii_want),
          "缺 %s / 多 %s / 内容不同 %s" % (missing[:3], extra[:3], bad[:3]))
-    # ★ 空目录：这正是"取 (0,0,0) 而不是干脆不写目录条目"的理由
+    # 空目录必须保留，因此目录条目字段取全零而非省略条目
     ascii_dirs = {d for d in want_dirs if d.isascii()}
     lost = sorted(d for d in ascii_dirs if d not in got_dirs and d not in EMPTY_DIRS)
     still_empty = sorted(d for d in EMPTY_DIRS if d in got_dirs)
@@ -545,12 +521,8 @@ def check_bytes(pack: Path, src: Path, label: str = "11xx") -> None:
          "HEADER 明文能被逐条走完且不剩尾巴（解码器自证：%d 条）" % len(entries))
     bad = nonzero_dir_entries(entries)
     want(not bad, "%s 目录条目字段全零" % label, "非零：%s" % bad[:4])
-    # ★★ 2026-10-06（T-H2 修假绿）：这条原来是
-    #   `want(len(dirs_here) == len([n for n, _ in entries if n.endswith("\\")]), ...)`
-    #   —— 左右**同一个列表推导式**，永真。标签写着"免得条目数为 0 被算成全零的假绿"，
-    #   结果自己成了最标准的假绿（那附近的 `len>0` 是真的，所以锁没全死）。
-    #   现在改成**真判据**：HEADER 里的目录条目集合必须与**源树独立枚举出来的目录集合**
-    #   逐条一致 —— 少写一条、多写一条、名字写错（含 cp1251 名）都会红；条数不再由自己
+    # HEADER 中的目录条目集合必须与源树独立枚举的目录集合逐条一致，
+    # 数量、名称或编码错误都会判红。
     #   推自己，而是由源树给出。
     _src_files, src_dirs = source_tree(src)
     want_dirs = {d.replace("/", "\\") + "\\" for d in src_dirs}

@@ -10,7 +10,7 @@
   · 序号必须**大于** `version.json` 里已出现过的最大序号（否则 `--build-package` 会拒）；
   · 打包脚本会在失败时自动回滚版本三件套（`version.json` / `version.h` / `.rc`）——
     失败后先看 `dist\\FAIL\\build_<序号>_*.log`（若已被归档，看 `build\\logs\\dist_fail_archive_*`）；
-  · ★ 打包前必须没有残留 `xrkit_app.exe`（`package.ps1` 会因此拒打，否则 `vcruntime140.dll` 会 PermissionDenied）。
+  · 打包前不能残留 xrkit_app.exe，否则 package.ps1 拒绝打包。
 """
 import os
 import subprocess
@@ -21,9 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _utf8_stdio() -> None:
-    """★ 2026-10-24：控制台可能是 GBK ⇒ 直接 print 带 `⇒`/`✓` 的 CLI 输出会
-    UnicodeEncodeError（BETA.2 打包时实测：包已经打好，却被"打印"这一步弄成 exit 1）。
-    与 `run_ci.py` 同一条纪律：脚本**自己**保证能打印。"""
+    """控制台可能是 GBK，直接输出特殊字符会触发 UnicodeEncodeError，
+    因此脚本自身将标准流切换为 UTF-8。"""
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -43,13 +42,11 @@ def main() -> int:
         print("找不到 CLI：%s（先跑 tests/run_ci.py --fast 的 [1] 构建步骤）" % cli)
         return 2
     env = dict(os.environ)
-    # ★ 2026-11-09：不再写死本机 Python 目录 —— 用**当前解释器所在目录**（换机器/换 venv 都对）。
+    # 使用当前解释器所在目录，不写死本机 Python 路径
     py_dir = os.path.dirname(sys.executable)
     if py_dir:
         env["PATH"] = py_dir + os.pathsep + env.get("PATH", "")
-    # ★★ 2026-10-23：把**本启动器自己的解释器**告诉打包链（`--build-package` 要跑
-    #   `tools/gen_winres.py`）。PATH 上的 `python` 在本机是 WindowsApps 的占位别名
-    #   （返回 9009）⇒ 光改 PATH 不可靠；显式给 `XRKIT_PYTHON` 才是单一真值。
+    # 向打包链显式传递当前解释器路径，PATH 上的 python 可能是不可用的占位别名
     env["XRKIT_PYTHON"] = sys.executable
     proc = subprocess.run([str(cli), "--build-package", str(ROOT / "version.json"),
                            "2.0.0", marker, idx],

@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 """黄金语料（golden corpus）清单：收集与校验。
 
-为什么要它：2.0 的引擎判据是**与 1.x 逐字节对齐**，前提是"我们到底拿哪几个字节
-当基准"必须可复现。所以把真机样本的大小 + sha256 + 用途钉进 manifest.json，
-之后任何人跑门禁都能验证"基准还是那一份"。
+引擎判据要求与参照实现逐字节对齐，因此基准必须可复现。
+将真机样本的大小、sha256 与用途记录进 manifest.json，供门禁校验基准未变化。
 
 用法：
     python tests/collect_golden.py            # 校验（默认）
@@ -27,11 +26,9 @@ import samples  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "tests" / "golden" / "manifest.json"
 
-# 真机样本根（2026-09-24 实测：已从 E:\Human 迁到 Games\ 下）
+# 真机样本根
 NLC = samples.find_alias("mod.nlc_root")
-# ★★ 2026-10-24：真机样本被整理到 `Transition\DB双向验证套件\samples\原件\` 下
-#   （旧的 `Games\关卡包` 已不在）⇒ 用**多根解析**，两个位置都认，
-#   并允许 `XRKIT_SAMPLES` 环境变量整体覆盖（一台机器一个根，不靠改代码）。
+# 样本采用多根解析，并允许 XRKIT_SAMPLES 环境变量整体覆盖
 SAMPLE_ROOTS = list(samples.ROOTS)   # 根只在工作区 samples.local.json / XRKIT_SAMPLES
 
 
@@ -73,7 +70,7 @@ CORPUS = [
     {"id": "gs-db-base", "path": GS / "gamedata.db_base",
      "why": "DB 六格式（Golden Sphere 家族）：xdb/2947/2945/2215/11xx 的现场来源"},
     {"id": "soc-db0", "path": SOC / "gamedata.db0",
-     "why": "SoC 原版 DB 家族（.db0 这种后缀正是 1.x '只判前缀' 口径的来源）"},
+     "why": "SoC 原版 DB 家族，.db0 后缀对应该只判前缀的口径"},
 ]
 
 
@@ -146,12 +143,7 @@ def main() -> int:
         print("CORPUS: FAIL 缺少清单 %s（先跑 --write）" % MANIFEST.relative_to(ROOT))
         return 1
 
-    # ★★ 2026-10-06（审计处理批·0-7）：修前这里**只遍历 manifest**、不与 `CORPUS` 对照 ⇒
-    #   `{"entries": []}`（空 manifest）时 `ok=missing=changed=0` → 打出 `CORPUS: PASS` 退 0。
-    #   而 `--write` 在样本全缺的机器上恰好会写出空 manifest（逐条"缺失，跳过写入"）⇒
-    #   一条"可触发但尚未发生"的**永久假绿通道**：空集合上的"0 差异"被读成"完全一致"。
-    #   现在先做**存在性/覆盖性前置断言**（空表、条目 id 对不上 CORPUS、只有样本缺失而没有
-    #   任何一条真的比对过 —— 三种都判红），再逐条比对。
+    # 先断言 manifest 非空、条目 id 属于 CORPUS，再进行逐条比对，避免空表产生假绿
     entries = load_manifest().get("entries", [])
     if not entries:
         print("CORPUS: FAIL manifest 是空表（%s）—— 空集合上的「0 差异」不是「完全一致」，"
@@ -164,11 +156,8 @@ def main() -> int:
               "基准表与语料定义已经不同源" % (len(unknown), "、".join(unknown)))
         return 1
 
-    # ★★ 2026-10-24：**样本位置以 `CORPUS` 为准**（manifest 只存哈希基线）。
-    #   修前这里直接用 manifest 里记的**绝对路径** ⇒ 样本一搬家（本机：真机样本被整理到
-    #   `Transition\DB双向验证套件\samples\原件\` 下）就报"样本缺失"，而 CORPUS 里
-    #   的多根解析已经能找到它 —— "位置"与"基线"两个信息混在一个字段里，是结构病。
-    #   现在：id → CORPUS 的 path（多根解析过）；CORPUS 没有这个 id 时才退回 manifest 的路径。
+    # 样本位置以 CORPUS 为准，manifest 只保存哈希基线；
+    # CORPUS 无该 id 时才退回 manifest 路径。
     corpus_path = {it["id"]: it["path"] for it in CORPUS}
     missing = changed = ok = 0
     for entry in entries:
@@ -194,7 +183,7 @@ def main() -> int:
     if missing:
         print("CORPUS: PARTIAL（样本缺失按外部前提处理，由门禁按档位判定）")
         return 2
-    # ★ 到这里的 `ok == len(entries) ≥ 1` 是**真的比对过**才成立（前置断言已挡住空表）
+    # 此处 ok 与条目数一致表示确实逐条比对过（前置断言已排除空表）
     if ok != len(entries):
         print("CORPUS: FAIL 计数不自洽（ok=%d，manifest=%d 条）" % (ok, len(entries)))
         return 1

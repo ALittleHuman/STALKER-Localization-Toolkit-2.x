@@ -1,25 +1,11 @@
 # -*- coding: utf-8 -*-
-"""**CLI 写盘落点**判据（H1b / H6b）：非 ASCII 输出路径必须可用、产物字节必须对。
+"""CLI 写盘落点判据：非 ASCII 输出路径必须可用且产物字节正确。
 
-为什么要有它（2026-10-24 全量审计）
-----------------------------------
-`tools/cli/main.cpp` 里 11 处写盘点中，`--extract` 是**唯一**把 `std::string` 直接喂
-`std::ofstream` 的（`:3434`）⇒ Windows 上按 **CP_ACP** 解释，**中文/西里尔落点整条动作打不开**
-（不是静默损坏：会打 `EXTRACT error reason=无法写输出文件` 并 `kExitFail`，但功能性不可用）。
-其余 10 处已走 `path_from_utf8`，却**都不是原子写**（与 `--pack-sqfs` 的 `.part`、GUI 的
-`write_file_atomic` 是两把尺）。
+按产物形态覆盖 lzhuf 编码、DB 包提取与 --force 覆盖，
+每种动作分别使用 ASCII、CJK 文件名、CJK 父目录与西里尔路径。
+断言检查产物字节而非仅退出码，文件名与父目录分开验证。
 
-判据形态（按**产物形态**取格，不按动作枚举 —— 第 30 个动作才不会漏）
-------------------------------------------------------------------
-每格 × {ASCII, CJK 文件名, CJK 父目录, 西里尔}：
-  1. 小/中单产物 blob：`--lzhuf encode`（输入是固定字节，输出必须**逐字节相等**）；
-  2. 单产物 + 包内提取：`--extract`（先从临时目录 `--pack-db` 造包，再提取，**哈希相等**）；
-另加一格 `--force` 覆盖：目标已存在 ⇒ 加 `--force` 后内容等于新产物。
-
-★ 断言看**产物字节**，不只看 rc —— 只看 rc 的判据在"写了个空文件"上也会绿。
-★ 文件名与父目录**分开测**：ANSI 转换发生在整条路径上，两种形态都会红，但红因不同。
-
-退出码：0=绿 / 1=红 / 2=缺 CLI 产物。
+退出码 0=通过，1=失败，2=缺 CLI 产物。
 """
 from __future__ import annotations
 
@@ -43,7 +29,7 @@ for _s in (sys.stdout, sys.stderr):
 
 PAYLOAD = bytes(range(256)) * 8   # 2048 字节，含不可打印字节：能抓"按文本写"的错
 problems: list[str] = []
-# ★ C0.5/C1 的"纯机械替换"证据：每格记五元组（rc / 落点是否存在 / 产物 sha256 / 输出首行）
+# 每格记录五元组：退出码、落点是否存在、产物 sha256 与输出首行
 #   ⇒ C1 之后与 C0 的记录 diff 必须为空（红格也算事实记进去）。
 RECORDS: dict[str, dict] = {}
 
@@ -87,7 +73,7 @@ def grid_for_lzhuf(tmp: Path) -> None:
             parent.mkdir(parents=True, exist_ok=True)
         rc_enc, text_enc = run(["--lzhuf", "encode", str(src), str(out), "--force"])
         rc, text = rc_enc, text_enc
-        # ★ encode 的产物**不该**等于原文 ⇒ 判"往返"：encode 出来的文件再 decode 回原文
+        # encode 产物不应等于原文，因此验证往返：再 decode 回原文
         back = tmp / (label.replace(" ", "_") + ".back.bin")
         roundtrip = False
         if out.is_file():

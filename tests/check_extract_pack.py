@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""判据：`--extract-pack` = CLI/GUI 共用的**提取编排**（2026-11-10）。
+"""--extract-pack 为 CLI 与 GUI 共用的提取编排。
 
 覆盖：
   · 根 `scripts/` + `configs/scripts/` + `configs/gameplay/` 三个分支一次跑完；

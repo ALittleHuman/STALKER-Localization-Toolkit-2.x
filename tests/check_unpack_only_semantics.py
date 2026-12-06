@@ -1,20 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""判红锁：`only`（"解包选中"）**语义只许一份** + 命中不了必须可见（审计 1-4 / S1-7）。
+r"""only（解包选中）语义只允许一份实现，未命中时必须可见。
 
-病根（审计原文 §1 第 4 条 / 判据 §7 的 1-4）：
-  · 页面（`fs_page.cpp:1493-1496`）把 `tree_.flatten()` 的 `node->path` 塞进 `only`，而那棵树是
-    `preview_entries_in_layout()` 的产物 ⇒ 那是**落点相对路径**（2026-11-09 起＝**条目原样**，壳不保留）；
-  · 引擎比的是 `listed.entries` 的**镜像内路径** ⇒ 修前两条不同源的路径在比大小（现在两者同源；
-  · 更糟的是 DB 分支命中不了时 `continue` 而**不计 failures、不计 written** ⇒
-    `files_written=0`、`failures` 空、`ok=true` —— 界面"解包：0 个文件"、CLI 退 0，一个字不说。
-
-判据（每条都断言，缺一条不算过）：
-  ① 真解一次：勾选 N 项的落点路径 ⇒ `files_written == N`（修前是 0）；
-  ② 镜像内路径写法仍然可用（1.x `--cat` 与既有 CLI 调用点的写法）；
-  ③ 对不上的路径 ⇒ **必须说出理由**（`failures` 非空 / CLI 打 `UNPACK-PKG fail`），
-     不许"静默 0 产物 + ok"；
-  ④ 落点内容与源逐字节一致（不是"写了 N 个空文件"）。
+判据：勾选 N 项的落点路径后 files_written 必须为 N；镜像内路径写法仍可用；
+未匹配路径必须给出理由；落点内容与源逐字节一致。
 
 输出：`✓`/`✗` 行 + 收尾行 `UNPACK-ONLY ok …` / `UNPACK-ONLY fail …`；退出码 0/1/2。
 夹具一律建在 `%TEMP%`；**不碰真机语料/游戏目录**。
@@ -76,7 +65,7 @@ def main() -> int:
         rc, out = run(["--dump", str(pack)])
         want(rc == 0 and "a.txt" in out, "--dump 能列出条目", out.strip()[:200])
 
-        # ★ 2026-11-08（用户口径：壳不保留）⇒ 落点路径 == 镜像内路径
+        # 落点路径与镜像内路径一致，外层壳不保留
         out_root = work / "out_shell"
         out_root.mkdir()
         only = work / "only_shell.txt"
@@ -85,7 +74,7 @@ def main() -> int:
         rc, out = run(["--unpack-package", str(pack), str(out_root), "--only", str(only)])
         written = field(out, "files")
         want(written == "2",
-             "\u2460 勾 2 项落点路径 ⇒ files_written == 2（修前 = 0：静默 0 产物）",
+             "\u2460 勾选 2 项落点路径后 files_written 必须为 2",
              "实测 files=%s；输出=%s" % (written, out.strip()[:300]))
         got_a = out_root / "a.txt"
         got_b = out_root / "sub" / "b.txt"
@@ -94,7 +83,7 @@ def main() -> int:
         want(got_b.exists() and got_b.read_bytes() == b"BBBBBB\n",
              "\u2462 落点产物 sub/b.txt 与源逐字节一致", str(got_b))
 
-        # ── ② 镜像内路径写法（1.x --cat / 既有 CLI 调用点）也要能用 ──────────────
+        # 镜像内路径写法（参照 --cat 与既有 CLI 调用点）同样可用
         out_root2 = work / "out_inner"
         out_root2.mkdir()
         only2 = work / "only_inner.txt"
@@ -104,16 +93,14 @@ def main() -> int:
              "\u2461 镜像内路径写法（a.txt）仍然命中 1 项",
              "实测 files=%s；输出=%s" % (field(out, "files"), out.strip()[:300]))
 
-        # ── ③ 对不上的路径必须**可见**（零静默）────────────────────────────────
-        #   ★ 引擎侧硬判据：清单里对不上的**逐条记 failures**（命令见下），
-        #     这里走 CLI 的生产路径验"不会看起来成功却一个字不说"。
+        # 未匹配路径必须可见：引擎逐条记录 failures，CLI 生产路径不得静默成功
         out_root3 = work / "out_bad"
         out_root3.mkdir()
         only3 = work / "only_bad.txt"
         only3.write_text("nope/zzz.txt\nno_such_entry.txt\n", encoding="utf-8")
         rc, out = run(["--unpack-package", str(pack), str(out_root3), "--only", str(only3)])
         want("一条都没命中" in out,
-             "\u2462 对不上的清单 ⇒ 打出台账原因（零静默；修前只有 files=0 一行）",
+             "\u2462 未匹配清单必须打出台账原因",
              "输出=%s" % out.strip()[:300])
         want(field(out, "files") == "0",
              "\u2462 对不上的清单 ⇒ 产物数如实为 0（不谎报）",

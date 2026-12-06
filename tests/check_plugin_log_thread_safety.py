@@ -1,31 +1,11 @@
 # -*- coding: utf-8 -*-
-"""P17-98 判据：插件日志缓冲的**线程安全接线** ＋ 注册表的**线程约定字据**（审计 `05 PLG-08`）。
+"""插件日志缓冲线程安全与注册表线程约定检查。
 
-背景（事实）
-------------
-审计原文：**注册表与日志缓冲缺并发保护**。实查结论（分两半，处置也不同）：
+日志缓冲：写入通过 append_plugin_log_line，读取清空通过 take_python_log_lines，
+两者使用同一把锁；不得存在裸访问器或直接操作 vector。
+注册表：需在 registry.h 写明主线程写、工作线程只读、将来并发写需加锁。
 
-* **日志缓冲（真缺陷）**：`api.log()`（`PyPluginApi::log`）是**插件可以在工作线程里调**的入口
-  （本仓的页面/任务回调就有跑在工作线程的），而缓冲的"读+清空"侧
-  `take_python_log_lines()` 在主线程（插件加载之后 / 任务收尾）。
-  修前它是一个**裸 `std::vector&`**：`push_back`（可能扩容、可能 `erase(begin())`）撞上 `swap`
-  ⇒ **数据竞争 + 可能读悬垂**。⇒ 现在写走 `append_plugin_log_line`（带锁 + 200 行上限），
-  读+清空走 `take_python_log_lines`（同一把锁里 swap 再返回）；**两个函数以外不许碰那个 vector**。
-* **注册表（不是缺陷，但缺字据）**：写只发生在主线程（`Hub::load_plugins()` → 加载全部插件），
-  读可以被工作线程问（`menu_items_for` / `panels_for` / `invoke`）——"**发布后只读**"那一档是安全的。
-  但它**一个字都没写**，后人只能读代码猜 ⇒ 本批把约定**写成字据**（含"将来要在工作线程写就得先加锁"）。
-
-判据（两组，都要有牙）
-----------------------
-① **日志缓冲**：`py_host.cpp` 里
-   · 必须存在 `append_plugin_log_line`（**带锁**：函数体里出现 `lock_guard`）与
-     `take_python_log_lines`（**同一把锁**里 swap）；
-   · **不许**再出现"裸访问器"形状 —— `std::vector<std::string>& plugin_log_buffer()` 必须已消失；
-   · `PyPluginApi::log` 里**不许**再直接 `push_back`/`erase` 那个 vector。
-② **注册表字据**：`registry.h` 的 `ContextValue`/`when` 那段之后，必须写明线程约定三件事：
-   「**写只发生在主线程**」「**读可以在工作线程**（发布后只读）」「**将来要在工作线程写就先加锁**」。
-
-输出：`PLG-THREADSAFE ok …` / `PLG-THREADSAFE fail …`；退出码 0=绿 / 1=有断言不成立。自带反例自证。
+输出 PLG-THREADSAFE ok 或 fail；退出码 0=通过，1=断言不成立。
 """
 
 from __future__ import annotations
@@ -49,14 +29,10 @@ DESIGN_DOC = ROOT / "docs" / "内部契约.md"
 
 
 def audit_sink_contract(compare_h: str, abi_host: str, design_doc: str) -> list:
-    """③ ★★ P17-99（审计 `05 PLG-04`）：ABI 明文列的 sink 键不许被静默丢；`ids_a`/`ids_b` 不许恒 0。
+    """ABI sink 键不得被静默丢弃，ID 计数必须来自插件实际上报。
 
-    * `ids_a`/`ids_b` 必须**从插件真报上来的 ID 数出来**（不能再取 `id_text_*` —— 那是文本模式的表，
-      C ABI 的 sink 没有任何键写它 ⇒ 恒 0）；
-    * 宿主不认识的键必须**记进 `unhandled_keys`**（零静默）；
-    * 结果结构里必须有 `unhandled_keys` 这个字段；
-    * **口径必须落在字据上**（`docs/内部契约.md` §1.1）：`row_kind` 不落位 / 但不许静默丢 /
-      ID 数按插件报的算 —— 三句都在。
+    ids_a 与 ids_b 不得再取 id_text 表；未知键记入 unhandled_keys；
+    口径需写入内部契约 §1.1。
     """
     problems = []
     abi = strip_comments(abi_host)
@@ -86,7 +62,7 @@ def audit_sink_contract(compare_h: str, abi_host: str, design_doc: str) -> list:
 
 
 def strip_comments(text: str) -> str:
-    """查**代码**时先剥注释（否则说明里引用旧代码会把自己判红 —— 本仓踩过三次）。"""
+    """检查代码前先剥离注释，避免说明文字中的代码片段造成误判。"""
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
@@ -174,11 +150,11 @@ def selfcheck() -> tuple:
          + audit_sink_contract("struct X { std::vector<std::string> unhandled_keys; };",
                                "target->unhandled_keys.push_back(k); ids_a_seen.insert(x); ids_b_seen.insert(y);",
                                "### 1.1 x\nrow_kind 不落位；不许静默丢；按真报上来的 ID 数\n")),
-        ("IDS 取回 id_text_*（修前形状）", 1,
+        ("IDS 仍取 id_text_*", 1,
          audit_sink_contract("struct X { std::vector<std::string> unhandled_keys; };",
                              "result.ids_a = result.id_text_a.size(); ids_a_seen.insert(x); ids_b_seen.insert(y);",
                              "### 1.1 x\nrow_kind 不落位；不许静默丢；按真报上来的 ID 数\n")),
-        ("不认识的键静默丢（修前形状）", 1,
+        ("不认识的键被静默丢弃", 1,
          audit_sink_contract("struct X { std::vector<std::string> unhandled_keys; };",
                              "ids_a_seen.insert(x); ids_b_seen.insert(y);",
                              "### 1.1 x\nrow_kind 不落位；不许静默丢；按真报上来的 ID 数\n")),
@@ -186,12 +162,11 @@ def selfcheck() -> tuple:
          audit_sink_contract("struct X { std::vector<std::string> unhandled_keys; };",
                              "target->unhandled_keys.push_back(k); ids_a_seen.insert(x); ids_b_seen.insert(y);",
                              "（没有 §1.1）\n")),
-        ("裸访问器又回来了（修前形状）", 1,
+        ("裸访问器再次出现", 1,
          audit_log_buffer(good_host.replace("void append_plugin_log_line",
                                             "std::vector<std::string>& plugin_log_buffer() { return b; }\n"
                                             "void append_plugin_log_line"))),
-        # ★ 反例要**只**破坏写侧那一处：用独立字符串拼（早先版本用 `replace` 去"没有 lock_guard 的版本"，
-        #   替不中 ⇒ 得到的是"好形状" ⇒ 假红证。这是本判据自己的算术，必须写清）。
+        # 反例只破坏写侧一处，使用独立字符串构造，避免替换失败导致假红证
         ("写侧没锁", 1, audit_log_buffer(
             "void append_plugin_log_line(const std::string& line) {\n"
             "  b.push_back(line); if (b.size() > 200) b.erase(b.begin());\n}\n"
@@ -231,8 +206,7 @@ def main() -> int:
     print("   ✓ 反例自证 %d/%d" % (len(results), len(results)))
     print()
 
-    # ★ 2026-11-09：**C ABI 已按 P17-184 退净**（`abi_host.cpp` 等随链删除）⇒ 这里不再要求该文件存在、
-    #   也不再对真实源码跑 sink 契约；`audit_sink_contract` 仅保留在反例自证里作历史锁（防有人把它当活代码恢复）。
+    # C ABI 已退役，abi_host.cpp 不再存在；sink 契约仅保留在反例自证中作历史锁
     for path in (PY_HOST, REGISTRY_H, COMPARE_H, DESIGN_DOC):
         if not path.is_file():
             print("PLG-THREADSAFE fail 仓库自带文件缺失：%s" % path)
@@ -252,7 +226,7 @@ def main() -> int:
     print("   · C ABI 链已按 P17-184 退净（`abi_host.cpp` 随链删除）⇒ sink 契约不再对真实源码断言，")
     print("     只在反例自证里保留历史锁（见上 8/8）")
     print()
-    print("PLG-THREADSAFE ok 日志缓冲有锁、注册表有字据（C ABI 已退净 ⇒ sink 契约随代码退场；审计 05 PLG-08）")
+    print("PLG-THREADSAFE ok 日志缓冲有锁、注册表线程约定已记录（C ABI 已退役）")
     return 0
 
 

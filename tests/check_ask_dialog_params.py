@@ -1,38 +1,14 @@
 # -*- coding: utf-8 -*-
-"""P17-83 静态判据：`ask_*` 的**参数缺口**补上了没有 —— pybind 收得下、宿主真的用起来。
+"""ask_* 对话框参数缺口静态判据：pybind 接收参数且宿主实际使用。
 
-为什么要它（这条缺口的事实）
-----------------------------
-1.x 的契约（`toolkit_plugin_ui.py`，AST 里的权威口径）：
+参照契约为 ask_open_file(parent, title, filetypes, initialdir) 与
+ask_save_file(parent, title, initialdir, initialfile, filetypes)。
+判据检查 widget_facade.h 签名、py_host.cpp 的 pybind 关键字、
+宿主对过滤串与起点目录的使用，以及 qt_name_filters 映射函数。
 
-```python
-def ask_open_file(self, parent, title, filetypes=None, initialdir=""):            # :327
-def ask_save_file(self, parent, title, initialdir="", initialfile="", filetypes=None):  # :336
-```
+该链路只使用静态判据：真实对话框在离屏环境中无法观察。
 
-2.x 原先只收 `title`（`py_host.cpp` 的 `.def("ask_open_file", …, py::arg("title"))`），
-`widget_facade.h` 的 `std::function` 也只有 `title` ⇒ **插件照 1.x 写的三个参数被静默丢掉**：
-对话框永远从默认目录开、也不带过滤类型（用户要的"对话框起点记忆"就是这条）。
-
-★ 为什么这条链**只能**用静态判据（本批实测的结论，不是偷懒）
-------------------------------------------------------------
-真实宿主实现会**发真对话框**（`QFileDialog` + `exec()`）。而 `--smoke` 是**离屏、无人值守**：
-真发会阻塞；就算发了，"过滤串/起点目录"在无人环境里也**观察不到**（要人眼看）。
-另一个看似可行的办法（插件侧猴补 `QFileDialog`）**行不通**：宿主是 C++ 直接链的 Qt，
-Python 侧**根本没有 `PySide6`**（本批实测：`sys.modules['PySide6.QtWidgets']` 不存在）。
-⇒ 口径：**能静态判的一律静态判**，把"这条判据到底在守什么"写在判据自己头上。
-
-判据（四组，都能判红、都自带反例自证）
---------------------------------------
-① `widget_facade.h`：`ask_open_file` / `ask_save_file` 两个字段的签名**参数个数与名字**
-   回到 1.x（`title` ＋ `filetypes` ＋ `initialdir`［＋ `initialfile`］）；
-② `py_host.cpp`：pybind 的 `.def(...)` 逐项声明了这些**关键字参数**（插件照 1.x 写关键字也能调）；
-③ `widget_facade_qt.cpp`：宿主实现把三个参数**真的用起来** —— 过滤串交给 `setNameFilters`、
-   起点交给 `setDirectory`（经 `qt_start_dir`）、`initialfile` 交给 `selectFile`，
-   并且**记住用户选过的目录**（`widget_facade_remember_dir`）供下一次当起点；
-④ 宿主那条 `filetypes → Qt 过滤串` 的映射函数（`qt_name_filters`）**在**且被 `ask_*` 调用。
-
-输出：`ASK-DIALOG ok …` / `ASK-DIALOG fail …`；退出码 0=绿 / 1=有断言不成立。
+输出 ASK-DIALOG ok 或 fail；退出码 0=通过，1=断言不成立。
 """
 
 from __future__ import annotations
@@ -54,7 +30,7 @@ QT_IMPL = ROOT / "src" / "shell" / "widget_facade_qt.cpp"
 
 
 def strip_comments(text: str) -> str:
-    """先剥注释再查（本仓踩过两次：判据自己的说明里引用了旧代码 ⇒ 在自己身上假绿）。"""
+    """检查前先剥离注释，避免说明文字引用代码造成误判。"""
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
@@ -89,7 +65,7 @@ def audit_header(text: str) -> list:
             # 参数名要出现在**签名**里（形如 `const std::string& initialdir`）
             if not re.search(r"\b%s\b" % re.escape(arg), decl):
                 problems.append("widget_facade.h：`%s` 的签名里没有参数 `%s` —— "
-                                "1.x 有这个参数，丢了就是静默丢弃（P17-83）" % (name, arg))
+                                "参照契约包含该参数，缺失即为静默丢弃" % (name, arg))
     return problems
 
 
@@ -107,7 +83,7 @@ def audit_pybind(text: str) -> list:
         for arg in want:
             if 'py::arg("%s")' % arg not in decl:
                 problems.append("py_host.cpp：`.def(\"%s\", …)` 没有声明关键字参数 `%s` —— "
-                                "插件照 1.x 写关键字会 TypeError（P17-83）" % (name, arg))
+                                "插件按参照契约写关键字会触发 TypeError" % (name, arg))
     return problems
 
 
@@ -125,11 +101,9 @@ def audit_qt_impl(text: str) -> list:
         if needle not in code:
             problems.append("widget_facade_qt.cpp：%s" % why)
     # `ask_*` 两处 lambda 必须**真的**用上那三件（不是只定义函数没人调）
-    #   ★ 用**原文**找 lambda：`/* ask_open_file */` 那种标签是注释，`strip_comments` 会把它删掉
-    #     （本批自己踩到一次：剥完注释就再也找不到标签了）⇒ 行为面查剥过的文本、标签面查原文。
+    #   lambda 标签位于注释中，需在原文中查找；行为面检查剥离注释后的文本。
     for name, arg_count in (("ask_open_file", 3), ("ask_save_file", 4)):
-        # ★ 标签注释可能**跨行**（本文件的实际写法就是多行 `/* ask_open_file：… */`）⇒
-        #   注释体按"非 `*/` 的任意字符"匹配，别用 `[^\n]*`（那会在跨行的标签上失效）。
+        # 标签注释可能跨行，注释体按非闭合序列匹配
         match = re.search(r"/\*\s*%s(?:[^*]|\*(?!/))*\*/\s*\[\]\(([^)]*)\)" % re.escape(name),
                           text, flags=re.S)
         if match is None:
@@ -143,7 +117,7 @@ def audit_qt_impl(text: str) -> list:
 
 
 def selfcheck() -> tuple:
-    """反例自证：喂"修前那种只收 title"的形状，必须报红。"""
+    """反例自证：只接收 title 的形状必须判红。"""
     good_header = (
         "std::function<std::string(const std::string& title, const std::string& filetypes,\n"
         "                          const std::string& initialdir)> ask_open_file;\n"
@@ -175,10 +149,10 @@ def selfcheck() -> tuple:
         "}\n")
     cases = [
         ("好形状", 0, audit_header(good_header) + audit_pybind(good_py) + audit_qt_impl(good_qt)),
-        ("门面只收 title（修前形状）", 1, audit_header(
+        ("门面只收 title", 1, audit_header(
             "std::function<std::string(const std::string& title)> ask_open_file;\n"
             "std::function<std::string(const std::string& title)> ask_save_file;\n")),
-        ("pybind 只声明 title（修前形状）", 1, audit_pybind(
+        ("pybind 只声明 title", 1, audit_pybind(
             '.def("ask_open_file", &PyUi::ask_open_file, py::arg("title"))\n'
             '.def("ask_save_file", &PyUi::ask_save_file, py::arg("title"))\n')),
         ("宿主收下参数却不用（静默丢弃）", 1, audit_qt_impl(
@@ -235,7 +209,7 @@ def main() -> int:
         print()
         print("ASK-DIALOG fail %d 项不成立" % len(problems))
         return 1
-    print("ASK-DIALOG ok `ask_*` 收下 1.x 的三个参数（pybind 关键字）＋ 宿主把过滤串/起点/"
+    print("ASK-DIALOG ok ask_* 接收参照契约的三个参数（pybind 关键字），宿主接上过滤串、起点、"
           "默认文件名/起点记忆四处都接上了")
     return 0
 

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""从 1.x 源码里**按 AST 读**出插件契约表 → `src/engine/plugin/contract_tables.inc`。
+"""按 AST 从参照源码读取插件契约表，生成 src/engine/plugin/contract_tables.inc。
 
-为什么必须生成而不是手抄（对照表 ⑫12.1/12.3/12.4）：
-  · 槽位表（HOSTS/LOCATIONS/AREA_*）是"唯一事实来源"，手抄一份就会与 1.x 漂移；
-  · `api.ui` 的 **16 方法**（9 造控件 + 7 改控件/取输入）**名字与参数名就是第三方契约**，
-    契约清单必须从源码读，**读不到就报错、不许静默降级**（否则"少了一个方法"会变成
-    "插件调用时才发现"）。
+槽位表是唯一事实来源，手抄会与参照实现漂移。
+api.ui 的 16 个方法名与参数名属于第三方契约，必须从源码读取；
+读取失败时直接报错，不得静默降级。
 
     python tools/gen_plugin_contract.py            # 生成
     python tools/gen_plugin_contract.py --check    # 只校验磁盘上的 .inc（门禁用）
@@ -22,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-# ★★ 2026-11-09：不写死本机路径 —— `XRKIT_TOOLKIT_1X` 优先，否则按仓库位置推导（1.x 与工程同层）。
+# 不写死本机路径：XRKIT_TOOLKIT_1X 优先，否则按仓库相对位置推导
 TOOLKIT_1X = Path(os.environ.get("XRKIT_TOOLKIT_1X")
                   or (ROOT.parent / "STALKER_Toolkit"))
 PLUGINS_PY = TOOLKIT_1X / "toolkit_plugins.py"
@@ -121,7 +119,7 @@ def cstr(text: str) -> str:
 
 def build() -> tuple[bytes, dict]:
     if not PLUGINS_PY.is_file() or not PLUGIN_UI_PY.is_file():
-        fail("1.x 源码不在（%s / %s）" % (PLUGINS_PY, PLUGIN_UI_PY))
+        fail("参照源码不在（%s / %s）" % (PLUGINS_PY, PLUGIN_UI_PY))
     plugins = ast.parse(PLUGINS_PY.read_text(encoding="utf-8"))
     ui = ast.parse(PLUGIN_UI_PY.read_text(encoding="utf-8"))
 
@@ -132,13 +130,13 @@ def build() -> tuple[bytes, dict]:
     signatures = read_ui_signatures(ui, methods)
 
     lines: list[str] = []
-    lines.append("// 生成物：xrkit::plugin 的契约表 —— **不许手改**。")
-    lines.append("// 由 tools/gen_plugin_contract.py 从 1.x 源码按 AST 读出；")
-    lines.append("// `--check` 在门禁里逐字节比对（不一致＝FAIL，不是 SKIP）。")
+    lines.append("// 生成物：xrkit::plugin 的契约表，请勿手改。")
+    lines.append("// 由 tools/gen_plugin_contract.py 按 AST 从参照源码读出；")
+    lines.append("// --check 在门禁中逐字节比对。")
     lines.append("// 生成源：toolkit_plugins.py（HOSTS/LOCATIONS/AREA_*）与")
     lines.append("//         toolkit_plugin_ui.py（UI_METHODS + 后端类的方法签名）。")
     lines.append("//")
-    lines.append("// ★ 本文件**不带 namespace 包裹**：由 includer 决定放进哪个命名空间")
+    lines.append("// 本文件不带 namespace 包裹，由包含方决定命名空间")
     lines.append("//   （与 font/adv_tables.inc 等生成物的惯例一致）。")
     lines.append("")
     lines.append("inline constexpr SlotSpec kHosts[] = {")
@@ -183,11 +181,11 @@ def main() -> int:
         if got != want:
             fail("磁盘上的 %s 与源码不一致（%d 字节 vs %d 字节）—— 重新生成"
                  % (OUT.relative_to(ROOT), len(got), len(want)))
-        print("插件契约表与 1.x 源码一致（hosts=%d locations=%d areas=%d ui_methods=%d）"
+        print("插件契约表与参照源码一致（hosts=%d locations=%d areas=%d ui_methods=%d）"
               % (counts["hosts"], counts["locations"], counts["areas"], counts["ui_methods"]))
         return 0
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_bytes(want)  # ★ bytes + LF：文本模式会把 \n 翻成 \r\n
+    OUT.write_bytes(want)  # 使用 bytes 写入并保持 LF
     print("已写 %s（%d 字节）" % (OUT.relative_to(ROOT), len(want)))
     return 0
 

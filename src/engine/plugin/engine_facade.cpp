@@ -25,46 +25,46 @@ const char* const kMethodNames[] = {
     "font_pack",
     "font_state_marks",
     "font_size_slots",
-    // ★★ P9a：convert 页那一组（两张编码表 + 批量转换 + 备份两件 + 统计 CSV + 时长格式化）
+    // 编码页：编码表、批量转换、备份与统计。
     "text_encodings", "text_convert_batch", "text_restore_backups", "text_clear_backups",
     "text_write_stats_csv", "text_format_duration",
-    // ★★ P10a：text 页那一组（第三页迁移）
+    // 文本页：提取与校验。
     "text_default_id_prefix", "text_validate_extract", "text_extract_kind",
     "text_extract_dir",
-    // ★★ P11a：xml 页那一组（第四页迁移）
+    // XML 页：比较、详情与导出。
     "xml_modes", "xml_find_mode", "text_read_bytes", "xml_compare_stats",
     "xml_compare_text", "xml_only_one_side", "xml_inline_detail", "xml_full_detail",
     "xml_full_text_detail", "xml_render_csv", "xml_write_csv",
-    // ★★ P11b：目录对比 + 筛选
+    // 目录比较与行筛选。
     "xml_compare_dirs", "xml_row_matches",
-    // ★★ P12a：video 页那一组（第五页迁移）
+    // 视频页：ffmpeg 探测、转码计划与能力。
     "video_find_ffmpeg", "video_major_version", "video_version_rejected",
     "video_plan_transcode", "video_check_output_conflict", "video_parse_ffprobe",
     "video_parse_ffmpeg_i",
     "video_parse_encoders", "video_progress_from_line",
     "video_capabilities_containers", "video_capabilities_video_codecs",
     "video_capabilities_audio_codecs",
-    // ★★ P14-0a：fs 面第一批（第六页迁移）
+    // 文件系统页：格式、路径与解包规划。
     "fs_formats", "fs_format_to_db", "fs_format_is_sqfs", "fs_format_is_auto",
     "fs_is_package_name", "fs_pack_ext_for", "fs_package_folder_name",
     "fs_resolve_output_root", "fs_unpack_target_dir", "fs_resolve_pack_target",
     "fs_safe_out_path", "fs_plan_unpack_targets", "fs_preview_layout",
-    // ★★ P14-0b：fs 面第二批（合并树走句柄）
+    // 文件系统页：合并树与勾选状态。
     "fs_loose_entries", "fs_sort_sources_by_basename",
     "fs_tree_build", "fs_tree_free", "fs_tree_sources", "fs_tree_flatten",
     "fs_tree_toggle_all", "fs_tree_toggle_dir", "fs_tree_toggle_source",
     "fs_tree_source_state", "fs_tree_checked_paths", "fs_tree_apply_checked_paths",
     "fs_tree_conflict_count", "fs_tree_checked_file_count", "fs_tree_find",
-    // ★★ P14-0c：fs 面第三批（读条目/闸门/收集/解包）
+    // 文件系统页：条目读取、解密闸门与解包。
     "fs_gate_path", "fs_decrypt_output_dir", "fs_package_entries",
     "fs_collect_pack_files", "fs_extract_package",
-    // ★★ P14-0d：fs 面第四批（封包）
+    // 文件系统页：封包。
     "fs_pack_squashfs", "fs_pack_db",
-    // ★★ P16-1a：统一产物模型（清单/安装/还原）
+    // 统一产物模型：清单、安装与还原。
     "pkg_write_manifest", "pkg_install", "pkg_restore",
-    // ★★ P16-1c：二进制补丁（判定半 / 写盘半；站点表由调用方传入）
+    // 二进制补丁：判定与写盘。
     "patch_identify", "patch_apply",
-    // ★★ 2026-10-26：语言包识别（IX-Ray「指定」模式的底座）
+    // 语言包识别与字体样张。
     "langpack_scan",
     "font_sample",
 };
@@ -157,10 +157,8 @@ bool has_impl(const EngineFacade& facade, const std::string& name) {
     return false;
 }
 
-// ★★ P7a：**没注入就用引擎自带的默认表** —— 字体那几件只依赖引擎、不依赖外壳，而 CLI
-//   （`--py-plugins`）也是插件宿主 ⇒ 默认表让两个宿主都能用（实测：实现在外壳里时，CLI 里的
-//   插件调 `font_size_slots()` 拿到的是 None）。外壳仍可 `set_engine_facade()` 覆盖/扩展
-//   —— 表是宿主的东西，只是**有默认值**。
+// 未注入门面时使用引擎默认表，使 CLI 和 GUI 宿主都能调用基础引擎方法；
+// 外壳仍可通过 set_engine_facade 覆盖或扩展。
 const EngineFacade* facade_or_default() {
     return facade_storage() != nullptr ? facade_storage() : builtin_engine_facade();
 }
@@ -177,11 +175,8 @@ const EngineFacade* engine_facade() {
     return facade_or_default();
 }
 
-// ★★ 2026-10-10（P17-39，审计 05 PLG-09 ④）：**两个 available* 不是一回事** ——
-//   · `engine_facade_available(reason)`（本函数）＝**整体**可用性：门面在不在、能不能用；
-//   · `EngineFacade::available(method)` ＝**单个方法**在不在（per-method，内部用 `has(...)`）。
-//   同名不同义：判「门面整体可用」用前者，判「这个方法能不能调」用后者。
-//   插件 UI 能力表（`tests/check_ui_capability_table.py` 的 EXPECT_*）走的是 per-method 那一侧。
+// engine_facade_available 判断整个门面是否可用；
+// EngineFacade::available 判断单个方法是否存在，两者含义不同。
 bool engine_facade_available(std::string* reason) {
     std::lock_guard<std::mutex> lock(facade_mutex());
     const EngineFacade* facade = facade_or_default();

@@ -1,16 +1,6 @@
-// xrkit::engine::process —— 跑外部进程的唯一实现（语义见 `run.h`）。
-//
-// ★★ 2026-10-08（P12b）：第一版用"stdout 主循环 + stderr 读线程"，判据当场跑挂（>10 分钟）——
-//   真因是**终止 `cmd` 不终止它的孙进程**：孙进程还攥着管道写端 ⇒ 读端永不 EOF ⇒
-//   读线程 `join()` 永远等下去。修法三条（每条都对应一个"产品语义"）：
-//     ① **作业对象**（Job Object + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）：取消时
-//        `TerminateJobObject` ⇒ **整棵树**停；收尾 `CloseHandle(job)` ⇒ 残留孙进程一起收；
-//     ② **不再起读线程**：两条管道都用 `PeekNamedPipe` 轮询（同一循环里读），
-//        ⇒ 没有"等线程"这一步，也就不可能被卡住；
-//     ③ 进程已退出且两条管道都空了 ⇒ 立刻收尾；另有**兜底**（退出后最多再等 2 秒排空）。
-//
-// Windows：`CreateProcessW` + `CREATE_NO_WINDOW`（门禁 `check_no_console.py` 认这一条）。
-// 其他平台：**如实说没实现**（不糊一个没测过的路径过去）。
+// 外部进程执行的唯一实现。
+// 使用作业对象管理进程树，管道采用轮询读取，进程退出后排空输出。
+// Windows 使用 CreateProcessW 且不创建控制台窗口；其它平台返回未实现。
 
 #include "xrkit/engine/process/run.h"
 
@@ -30,7 +20,7 @@ namespace {
 void append_tail(std::string& tail, const std::string& text, std::size_t limit) {
     tail += text;
     if (limit > 0 && tail.size() > limit) {
-        tail.erase(0, tail.size() - limit);   // ★ 只留尾巴（界面显示的就是它）
+        tail.erase(0, tail.size() - limit);   // 只保留尾部
     }
 }
 
@@ -49,17 +39,7 @@ std::wstring widen(const std::string& text) {
     return out;
 }
 
-// 命令行引号规则照 Windows 的规矩（`CommandLineToArgvW` 的反函数）。
-// ★★ 2026-10-10（P17-11，审计 01 F-04 Medium）：**修前漏了"反斜杠翻倍"** ——
-//   旧实现只把 `"` 转义成 `\"`，反斜杠原样输出 ⇒ 参数**以反斜杠结尾**时（`C:\dir with space\`）
-//   得到 `"C:\dir with space\"`：那个收尾反斜杠把**收尾引号**吃掉了 ⇒ `CommandLineToArgvW`
-//   把后面的参数全并进这一个参数（实测口径见下），命令直接跑歪或跑不起来。
-//   Windows 的真规则（也是 Python `subprocess.list2cmdline` 的规则 —— 1.x 就是用它拼命令行的）：
-//     · 需要外层引号 ⇔ 参数**为空**或含**空格/制表符**（只含 `"` 的不需要）；
-//     · 连续 N 个反斜杠后面跟一个 `"` ⇒ 那 N 个要写成 2N 个，再写 `\"`；
-//     · 参数**以 N 个反斜杠结尾且要加外层引号** ⇒ 那 N 个要写成 2N 个，否则收尾引号被吃掉。
-//   判据：`xrkit_smoke.exe` 里的引号表（期望值由 `subprocess.list2cmdline` 逐条生成；
-//   另在 4000 条随机串上做过逐字节对拍，见批报告）。
+// 命令行引号规则遵循 Windows CommandLineToArgvW 约定，并与 list2cmdline 一致。
 std::string quote_arg(const std::string& arg) {
     const bool need_quotes = arg.empty() || arg.find_first_of(" \t") != std::string::npos;
     std::string out;
@@ -132,8 +112,7 @@ void drain_pipe(HANDLE pipe, std::string& pending, std::size_t tail_limit,
 
 }  // namespace
 
-// ★★ P17-11（01 F-04）：命令行拼装的**唯一一份实现**（`run()` 与自检都走它）。
-//   与 Python `subprocess.list2cmdline` 逐字节同规则 ⇒ 1.x 拼出来的命令行与我们一致。
+// 命令行拼装的唯一实现，规则与 list2cmdline 一致。
 std::string build_command_line(const std::string& program, const std::vector<std::string>& args) {
     std::string command = quote_arg(program);
     for (const std::string& arg : args) {
@@ -172,7 +151,7 @@ RunResult run(const RunOptions& options) {
     SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
 
-    // ★ 作业对象：`KILL_ON_JOB_CLOSE` ⇒ 取消/收尾时**整棵树**一起收（孙进程也跑不掉）
+    // 作业对象在关闭时终止整个进程树
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job != nullptr) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -190,7 +169,7 @@ RunResult run(const RunOptions& options) {
 
     std::wstring command_line = widen(command);
     std::wstring working = widen(options.working_dir);
-    // ★★ `CREATE_NO_WINDOW`：门禁 `check_no_console.py` 按文件判这一条（缺了就弹 cmd 窗口）
+    // 使用 CREATE_NO_WINDOW 避免弹出控制台窗口
     const DWORD flags = CREATE_NO_WINDOW;
     const BOOL created = CreateProcessW(
         nullptr, command_line.empty() ? nullptr : command_line.data(), nullptr, nullptr, TRUE,
@@ -218,14 +197,14 @@ RunResult run(const RunOptions& options) {
         if (!stop_requested && options.should_stop && options.should_stop()) {
             stop_requested = true;
             if (job != nullptr) {
-                TerminateJobObject(job, 1);   // ★ 整棵树
+                TerminateJobObject(job, 1);   // 终止整个进程树
             } else {
                 TerminateProcess(info.hProcess, 1);
             }
             if (WaitForSingleObject(info.hProcess, static_cast<DWORD>(
                                                         std::max(0, options.cancel_wait_ms))) ==
                 WAIT_TIMEOUT) {
-                result.cancel_timeout = true;   // ★ 没死透就如实说，不假装停了
+                result.cancel_timeout = true;   // 进程未退出时如实标记超时
             }
         }
         drain_pipe(out_read, out_pending, 0, nullptr, &result.stdout_lines, options.on_stdout);
@@ -271,7 +250,7 @@ RunResult run(const RunOptions& options) {
     CloseHandle(info.hProcess);
     CloseHandle(out_read);
     CloseHandle(err_read);
-    // ★ 收尾关作业对象 ⇒ 残留的孙进程一起收（也就不会再攥着管道）
+    // 收尾关闭作业对象，清理残留的孙进程
     if (job != nullptr) CloseHandle(job);
     return result;
 }

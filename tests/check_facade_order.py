@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-# ★ Windows 控制台默认 GBK：判据里的 ✗/✓ 打不出来就会**自己崩**（那不是"有错位"，是脚本错）
+# Windows 控制台默认 GBK，输出需改为 UTF-8 以避免脚本自身崩溃
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8", errors="replace")
@@ -37,14 +37,10 @@ def check(header: Path, impl: Path, struct_name: str, marker: str) -> bool:
     code = impl.read_text(encoding="utf-8")
     seg = code[code.find(marker):]
     seg = seg[:seg.find("\n};")]
-    # ★ 只认"字段名式"注释：`/* name */` 或 `/* name：说明 */`，name 必须是 ASCII 标识符。
-    #   2026-11-02（DSH）：原来用 `\w+`，中文散文注释（如"能力清单：…"）也会被当成字段名
-    #   ⇒ 78 项错位。判据要适配代码，不是让代码迁就判据（P-366）。
+    # 只识别字段名式注释，name 必须是 ASCII 标识符，避免散文注释被误判
     inits = re.findall(r"/\*\s*([A-Za-z_]\w*)", seg)
 
-    # ★ 2026-11-02（DSH 复核）：只靠"ASCII 开头"挡不住英文散文注释
-    #   （`/* note: xxx */ value` 里的 note 照样会被当字段名）。
-    #   根治：init 里的名字必须是 **header 的字段名**，散文名直接报"未知名字"。
+    # 仅允许 header 中存在的字段名，散文名直接报告未知名字
     unknown = [n for n in inits if n not in set(fields)]
     if unknown:
         print("  ✗ 初始化里出现 header 没有的名字：%s" % ", ".join(unknown[:6]))

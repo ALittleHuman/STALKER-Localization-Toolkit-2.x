@@ -19,9 +19,7 @@ bool is_bom_utf8(const std::vector<uint8_t>& raw) {
 
 namespace {
 
-// 2026-09-27（第三方第二次审计 §四-2）：1.x 用的是 `re.I`（**大小写不敏感**），我们原先用
-// 大小写敏感的 `find` ⇒ "头文件注释说不敏感 / 实现敏感 / 与 1.x 不一致"三处不符。
-// 合法 XML 恒小写，触发面窄，但既然写着"不敏感"就必须真的不敏感 —— 统一走这个匹配。
+// XML 关键字按大小写不敏感方式查找。
 size_t find_ci(const std::string& hay, const std::string& needle, size_t from) {
     if (needle.empty() || hay.size() < needle.size()) return std::string::npos;
     for (size_t i = from; i + needle.size() <= hay.size(); ++i) {
@@ -38,7 +36,7 @@ size_t find_ci(const std::string& hay, const std::string& needle, size_t from) {
 
 }  // namespace
 
-// 1.x `_declared_encoding`：XML 声明里的 encoding（小写）；只看前 500 字节。
+// 读取 XML 声明中的 encoding 并转为小写，只检查前 500 字节。
 std::string declared_encoding(const std::vector<uint8_t>& raw) {
     const size_t n = std::min<size_t>(raw.size(), 500);
     const std::string head(reinterpret_cast<const char*>(raw.data()), n);
@@ -81,7 +79,7 @@ std::string declared_encoding(const std::vector<uint8_t>& raw) {
     }
 }
 
-// 1.x `_encoding_trusted`：windows-1251 只有 XML 声明**明确写了**才算可信。
+// windows-1251 只有在 XML 声明中明确写出时才视为可信。
 bool encoding_trusted(const std::string& enc, const std::string& declared) {
     if (enc == "windows-1251" || enc == "cp1251") {
         return declared == "windows-1251" || declared == "cp1251";
@@ -94,13 +92,8 @@ bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; 
 }  // namespace
 
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out, std::string& error) {
-    // ★★ 2026-10-07（审计补充 A1-4，**同类只维护一套**）：修前 charset.cpp 与 package.cpp
-    //   各写了一份"打不开就 return {}"的读文件助手，于是"开不了"与"空文件"不可区分，
-    //   而 `decode_xml_bytes({})` 必然成功 ⇒ 静默写空 XML / 静默丢整份语料。
-    //   这里把两种情况分开：**打不开 = 失败**（带第一手理由），空文件才是合法的空。
-    out.clear();
-    error.clear();
-    // ★ 2026-11-20（H5）：走统一上限（512 MB）；超限/读坏都点名报，不静默截断。
+    // 读取失败必须返回错误；空文件是合法的空内容。
+    // 整文件读取使用统一上限，超限或读取失败都会返回原因。
     std::string text;
     if (!core::read_file_capped(path, text, error)) return false;
     out.assign(text.begin(), text.end());
@@ -113,10 +106,7 @@ bool decode_xml_bytes(const std::vector<uint8_t>& raw, std::string& text, std::s
     const size_t skip = is_bom_utf8(raw) ? 3 : 0;
     std::string out;
     std::string err;
-    // ★★ 2026-11-06（实测 bug）：UTF-8 是**自校验**的 —— 一段字节若能严格解成 UTF-8，
-    //   就不该被 sniff 猜到 GBK（纯西里尔 UTF-8 文件曾被判成 GBK，字符集里冒出 U+5C51 之类的
-    //   汉字，随后"缺字形"报错，真实原因却是解码错）。
-    //   规则：没有声明、或声明就是 utf-8/utf8 时，**UTF-8 优先**；声明了别的编码才尊重声明。
+    // 没有声明或声明为 UTF-8 时优先按 UTF-8 解码；声明为其它编码时才尊重声明。
     const bool decl_utf8 = declared.empty() || declared == "utf-8" || declared == "utf8";
     if (decl_utf8 && text::decode_strict("utf-8", raw.data() + skip, raw.size() - skip, out, err)) {
         text = out;
@@ -139,8 +129,7 @@ bool decode_xml_bytes(const std::vector<uint8_t>& raw, std::string& text, std::s
 }
 
 std::string rewrite_xml_declaration_encoding(const std::string& text) {
-    // 1.x：`re.sub(r'<\?xml[^>]*\?>', lambda m: re.sub(r'(encoding\s*=\s*["\'])[^"\']*(["\'])',
-    //        r'\1utf-8\2', m.group(0), flags=re.I), text, count=1, flags=re.I)`
+    // 只改写第一条 XML 声明中的第一个 encoding 值。
     const size_t start = find_ci(text, "<?xml", 0);
     if (start == std::string::npos) return text;
     const size_t gt = text.find('>', start);

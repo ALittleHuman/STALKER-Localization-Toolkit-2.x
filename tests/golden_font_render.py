@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""字库**渲染产物**锁（M1-7 第④⑤步）：2.x 的 `ui_font_NN.dds` + `.ini` vs 1.x `render_font`。
+"""字库渲染产物锁：ui_font_NN.dds 与 .ini 必须与参照实现逐字节一致。
 
-判据（用户 C3 口径）：**实现方式可以改变，生成产物要保持原样** ⇒ 同字符集 + 同字体 +
-同字号 + 同格式，两份产物**逐字节一致**。
-
-对拍方式：本脚本**直接调用 1.x 的 `font_pack.render_font` + `write_dds`** 生成基准，
-再跑我们的 `xrkit_cli --font-render`，逐字节比 `.dds` 与 `.ini`。两端拿的是**同一个字符集
-文件**（每行一个十六进制码位，顺序即槽位顺序）。
-
-本步覆盖 **S=1 档（11/13/15）** 与 **x2 档（16/17/18，走 Pillow 的 LANCZOS）** ——
-LANCZOS 那一步另有**孤立**对拍（门禁 [20]，`tests/golden_font_resample.py`）。
+使用相同字符集、字体、字号与格式；基准由参照实现直接生成，
+再运行 --font-render 比较 DDS 与 ini。S=1 与 x2 档均覆盖。
 
     python tests/golden_font_render.py [--size 11] [--font <路径>]
 """
@@ -43,21 +36,9 @@ S1_SIZES = (11, 13, 15)
 X2_SIZES = (16, 17, 18)
 REF_LINE = re.compile(r"^(\d{5})=")
 
-# ── ★★ 2026-10-10（P17-3，审计 02 F-01 High）：**带内嵌位图 strike 的字体**必须单独对拍 ────
-#   为什么：命中内嵌位图 strike 的条件是"渲染 ppem 落在 strike 窗口内"（本机 simsun 实测
-#   **12..17**），而 x2 档的 ppem = fitted×2 ≥ 22 ⇒ **恰好躲开它**。所以这一组必须走
-#   **x2=0**，且**必须包含 11**。
-#
-#   修前事实（实测，见交接区批报告）：`render.cpp::raster_glyph` 的拷贝分支只认
-#   `FT_PIXEL_MODE_GRAY`，而 FreeType 的 `FT_LOAD_DEFAULT` 对带 strike 的字体会先试
-#   `FT_LOAD_SBITS_ONLY`（ftobjs.c「try to load embedded bitmaps if available」）⇒ simsun
-#   在 12..17 加载出来是 1bpp **MONO** ⇒ 画布全 0 ⇒ 整字被判"缺墨迹"：
-#   **ini 里槽位框照写、DDS 上空白**（实测 S=1 的 13/15 档 97.2% 槽位全空）。
-#   同一个致盲还让 `fit_render_size` 把 MONO 候选当成缺字形**提前 break** ⇒ 定标也错
-#   （simsun@11：1.x fitted=17 / 我们=11）⇒ 11 必须在内（只锁"空白"锁不住"定标"）。
-#
-#   "存在才跑"（与门禁 [17] `golden_font_raster.py` 的 SYSTEM_FONTS 同款）：缺件逐条打
-#   `!!` note；**一个都不在 ⇒ 退 2**（前提缺失，release 档零容忍），不许静默变成 0 条判据。
+# 带内嵌位图 strike 的字体必须单独对拍，且使用 x2=0 并包含 11 号。
+# 这些字体在特定 ppem 下会加载为 MONO 位图，需覆盖定标与墨迹两条判据。
+# 字体缺失时输出 note；全部缺失时返回 2。
 SYSTEM_FONT_CASES = (
     (Path(r"C:\Windows\Fonts\simsun.ttc"), (11, 12, 13, 15, 16, 17)),
     (Path(r"C:\Windows\Fonts\simhei.ttf"), (16,)),
@@ -65,7 +46,7 @@ SYSTEM_FONT_CASES = (
 
 
 def load_reference():
-    """按文件路径装载 1.x 的 `font_pack`（同名命名空间包会挡住 `import font_pack`）。"""
+    """按文件路径装载参照实现的 font_pack。"""
     spec = importlib.util.spec_from_file_location("font_pack_1x", FONT_PACK_PY)
     if spec is None or spec.loader is None:
         raise RuntimeError("装载失败：%s" % FONT_PACK_PY)
@@ -132,7 +113,7 @@ def main() -> int:
         print("GOLDEN-FONT-RENDER: SKIP (cli-missing)")
         return 2
     if not FONT_PACK_PY.is_file():
-        print("!! 找不到 1.x 的 %s" % FONT_PACK_PY)
+        print("!! 找不到参照实现 %s" % FONT_PACK_PY)
         print("GOLDEN-FONT-RENDER: SKIP (toolkit-1x-missing)")
         return 2
     font_path = Path(args.font)
@@ -155,7 +136,7 @@ def main() -> int:
         cases.append(("原版成品字符集", big, 11, False, "8888", font_path))
         cases.append(("原版成品字符集", big, 16, True, "A8", font_path))
 
-    # ★★ P17-3：带内嵌位图 strike 的系统字体（**x2=0**，见文件头那一节）
+    # 带内嵌位图 strike 的系统字体，使用 x2=0
     strike_ran = 0
     missing_fonts = []
     for strike_font, strike_sizes in SYSTEM_FONT_CASES:
@@ -179,14 +160,14 @@ def main() -> int:
         exp_ini = WORK / ("exp_%s_%d_%s.ini" % (case_font.stem, size, fmt))
 
         chars_str = "".join(chr(cp) for cp in cps)
-        # ── 1.x 基准（调它的真函数，不是重写一遍逻辑）
+        # 参照基准：直接调用参照实现的函数
         data, ini, w, h, max_y = fp.render_font(chars_str, str(case_font), size, x2, fmt)
         fp.write_dds(str(exp_dds), w, h, fmt, data)
         with open(exp_ini, "w", encoding="ascii") as f:
             f.write(ini)
 
         # ── 我们
-        # ★ P17-30（04 F-06）：两个产物都已存在即拒 ⇒ 本步显式 `--force`（语义就是"要写产物"）
+        # 两个产物已存在时会被拒绝，因此显式加 --force
         proc = subprocess.run([str(CLI), "--font-render", str(case_font), str(size),
                                "1" if x2 else "0", fmt, str(chars_file), str(ours_prefix),
                                "--force"],
@@ -202,10 +183,7 @@ def main() -> int:
         want_dds = exp_dds.read_bytes()
         want_ini = exp_ini.read_bytes()
 
-        # ★ P17-3：**定标字号**也要直接对拍（比"DDS 第几个字节不同"精确得多）。
-        #   1.x `fit_render_size(font, size, x2)` 是它的定标真值；我们的 CLI 在 `FONTRENDER ok`
-        #   那行里自报 `fitted=`。这条能单独抓住"MONO 候选被当成缺字形 ⇒ 提前 break"那个症状
-        #   （simsun@11 修前 11 vs 1.x 的 17，而 DDS 只是"不空但对不上"）。
+        # 定标字号也要对拍：参照 fit_render_size 给出真值，CLI 在 FONTRENDER 行自报 fitted
         want_fitted = fp.fit_render_size(str(case_font), size, x2)
         m_fitted = re.search(r"\bfitted=(\d+)", out)
         if m_fitted is None:
@@ -216,27 +194,27 @@ def main() -> int:
         got_fitted = int(m_fitted.group(1))
         if got_fitted != want_fitted:
             failures += 1
-            print("  ✗ %s：定标字号不一致（1.x fit_render_size=%d / 我们 fitted=%d）"
+            print("  ✗ %s：定标字号不一致（参照 fit_render_size=%d / 我们 fitted=%d）"
                   % (tag, want_fitted, got_fitted))
             continue
 
         if got_dds == want_dds and got_ini == want_ini:
-            print("  ✓ %s：DDS %d B / ini %d B 与 1.x 逐字节一致（tex %dx%d, max_y %d, sha %s）"
+            print("  ✓ %s：DDS %d B / ini %d B 与参照逐字节一致（tex %dx%d, max_y %d, sha %s）"
                   % (tag, len(want_dds), len(want_ini), w, h, max_y, sha8(want_dds)))
             continue
         failures += 1
         print("  ✗ %s：不一致（tex %dx%d, max_y %d）" % (tag, w, h, max_y))
         if got_dds != want_dds:
             off = first_diff(got_dds, want_dds)
-            print("      DDS：我们 %d B / 1.x %d B，首个不同 @%s"
+            print("      DDS：我们 %d B / 参照 %d B，首个不同 @%s"
                   % (len(got_dds), len(want_dds), off if off >= 0 else "长度不同"))
         if got_ini != want_ini:
             off = first_diff(got_ini, want_ini)
             ctx = ""
             if off >= 0:
-                ctx = " 我们 %r / 1.x %r" % (got_ini[max(0, off - 20):off + 20],
+                ctx = " 我们 %r / 参照 %r" % (got_ini[max(0, off - 20):off + 20],
                                              want_ini[max(0, off - 20):off + 20])
-            print("      ini：我们 %d B / 1.x %d B，首个不同 @%s%s"
+            print("      ini：我们 %d B / 参照 %d B，首个不同 @%s%s"
                   % (len(got_ini), len(want_ini), off if off >= 0 else "长度不同", ctx))
         print("      CLI: %s" % out[:200])
 
@@ -246,7 +224,7 @@ def main() -> int:
     if missing_fonts:
         print("  !! 未覆盖的内嵌位图 strike 夹具（缺件）：%s" % "、".join(missing_fonts))
     if strike_ran == 0:
-        # ★ P17-3：一个 strike 夹具都没有 ⇒ **不许当通过**（否则这条锁会静默变成 0 条判据）
+        # 没有任何 strike 夹具时不得视为通过，避免判据静默变为零条
         print("  !! 带内嵌位图 strike 的系统字体一个都没找到 ⇒ 本组判据未覆盖")
         return 2
     return 1 if failures else 0

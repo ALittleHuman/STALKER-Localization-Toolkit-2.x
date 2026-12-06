@@ -1,13 +1,9 @@
 # -*- coding: utf-8 -*-
-"""2.x Python 插件夹具（**引擎调用门面**，方案 3 的第一批能力）。
+"""引擎调用门面夹具。
 
-它验的是"插件真的能通过门面调引擎、拿到的是 Python 友好的值"：
-  · `api.engine.font_size_slots()` —— 字号槽位表（引擎的 `slot_count/slot_size`）；
-  · `api.engine.font_state_marks()` —— 四态文案（**从引擎拿**，插件不抄中文）；
-  · `api.engine.font_check(path)` —— 真字体的四态检查（字体路径由 `XRKIT_ENGINE_FONT` 给；
-    没给就记 `check_skipped`，由门禁按"外部前提"记账，**不假装通过**）；
-  · ★**线程纪律的另一半**：`api.engine.*` **允许在工作线程上调用**（与 `api.ui.*` 相反）——
-    这里真起一个线程调一次，证明重活可以放进任务壳的 worker 里。
+验证插件可通过门面调用引擎并获得 Python 友好值：字号槽位表、四态文案、
+字体检查。字体路径由 XRKIT_ENGINE_FONT 提供，缺失时记 check_skipped。
+api.engine.* 允许在工作线程调用，与 api.ui.* 相反；夹具会真实启动线程验证。
 
 标记落点：`<plugin_dir>/engine_marker.txt`（门禁按行断言）。
 """
@@ -34,7 +30,7 @@ def register(api):
     mark("marks_japanese:%s" % marks["japanese"])
     mark("marks_missing:%s" % marks["missing"])
 
-    # ★★ 2026-10-26：语言包识别（IX-Ray「指定」模式的底座）—— 与 CLI --langpack-scan 同一份引擎实现
+    # 语言包识别：与 CLI --langpack-scan 使用同一份引擎实现
     langpack_root = os.environ.get("XRKIT_ENGINE_LANGPACK", "")
     if langpack_root:
         model = engine.langpack_scan(langpack_root)
@@ -56,7 +52,7 @@ def register(api):
     else:
         mark("check_skipped:no-font")
 
-    # ★ 引擎调用**允许**在工作线程上（`api.ui.*` 不允许）—— 真起一个线程验一次
+    # 引擎调用允许在工作线程执行，此处实际启动线程验证
     def worker():
         inner = engine.font_size_slots()
         mark("thread_slots:%d" % len(inner))
@@ -65,7 +61,7 @@ def register(api):
     thread.start()
     thread.join()
 
-    # ── ★★ P9a：convert 页那一组（第二页迁移用的引擎面）──────────────────────
+    # convert 页使用的引擎面
     encodings = engine.text_encodings()
     mark("enc_manual_count:%d" % len(encodings["manual"]))
     mark("enc_manual_head:%s" % ",".join(encodings["manual"][:3]))
@@ -135,7 +131,7 @@ def register(api):
             head = handle.read(3)
     mark("stats_bom:%d" % (1 if head == b"\xef\xbb\xbf" else 0))
 
-    # ── ★★ P10a：text 页那一组（第三页迁移用的引擎面）────────────────────────
+    # text 页使用的引擎面
     mark("id_prefix_default:%s" % engine.text_default_id_prefix())
     bad_source = os.path.join(work, "not_gameplay")
     os.makedirs(bad_source, exist_ok=True)
@@ -160,7 +156,7 @@ def register(api):
 
     text_out = os.path.join(work, "text_out")
     sub = "scripts" if kind["kind"] == "scripts" else "gameplay"
-    # ★ 第二个参数是「该类型的目标子目录的**完整路径**」（引擎口径；传相对名会按
+    # 第二个参数是该类型目标子目录的完整路径，传相对名会按
     #   当前工作目录解析 —— 本批实踩：写成 "scripts" 就把仓库自己的 scripts\ 清了）
     stats = engine.text_extract_dir(
         scripts_dir, os.path.join(text_out, sub), text_out,
@@ -183,7 +179,7 @@ def register(api):
     if os.path.isfile(ltx_out):
         with open(ltx_out, "rb") as handle:
             ltx_text = handle.read().decode("utf-8", "replace")
-    # ★ 保护性替换那条纪律：注释行里的命中**不许**被改写
+    # 保护性替换：注释行中的命中不得被改写
     mark("extract_comment_kept:%d" % (1 if "Не должно попасть" in ltx_text else 0))
 
     # 取消谓词：**第一次问就说停** ⇒ cancelled=True 且 ok=True（取消不是失败）
@@ -201,7 +197,7 @@ def register(api):
             tree.append(rel)
     mark("extract_out_tree:%s" % ",".join(sorted(tree)))
 
-    # ── ★★ P11a：xml 页那一组（第四页迁移用的引擎面）────────────────────────
+    # xml 页使用的引擎面
     modes = engine.xml_modes()
     mark("xml_mode_count:%d" % len(modes))
     keys = [mode["key"] for mode in modes]
@@ -214,7 +210,7 @@ def register(api):
 
     xml_src = os.path.join(work, "xml_in")
     os.makedirs(xml_src, exist_ok=True)
-    cp1251_path = os.path.join(xml_src, "side1251.xml")
+    cp1251_path = os.path.join(xml_src, "side_legacy.xml")
     with open(cp1251_path, "wb") as handle:
         handle.write(('<?xml version="1.0" encoding="windows-1251"?>\n<string_table>\n'
                       '\t<string id="a"><text>Привет мир</text></string>\n'
@@ -268,7 +264,7 @@ def register(api):
             written = handle.read()
     mark("csv_roundtrip:%d" % (1 if written == csv_text.encode("utf-8") else 0))
 
-    # ── ★★ P11b：xml 目录对比（第四页真正跑起来要的那一块）────────────────────
+    # xml 目录对比使用的引擎面
     dir_a = os.path.join(work, "cmp_a")
     dir_b = os.path.join(work, "cmp_b")
     os.makedirs(os.path.join(dir_a, "sub"), exist_ok=True)
@@ -317,13 +313,13 @@ def register(api):
          % (1 if engine.xml_row_matches({"label": "只看不一致", "row_kinds": ["diff"]},
                                         same_row.get("kind", ""), same_row) else 0))
 
-    # ★ 取消谓词必须是**可调用对象**（传 True 会被静默忽略：那不是回调）
+    # 取消谓词必须可调用，传入 True 会被静默忽略
     cancelled = engine.xml_compare_dirs({"dir_a": dir_a, "dir_b": dir_b, "mode_key": "stats",
                                          "cancel": (lambda: True)})
     mark("dirs_cancel_flag:%d" % (1 if cancelled["cancelled"] else 0))
     mark("dirs_cancel_rows:%d" % len(cancelled["rows"]))
 
-    # ── ★★ P12a：video 页那一组（第五页迁移用的引擎面）────────────────────────
+    # video 页使用的引擎面
     probe_json = ('{"streams":[{"codec_type":"video","codec_name":"h264","width":1280,'
                   '"height":720,"avg_frame_rate":"25/1","bit_rate":"1500000"},'
                   '{"codec_type":"audio","codec_name":"vorbis","sample_rate":"44100",'
@@ -339,7 +335,7 @@ def register(api):
     mark("video_codec:%s" % media["video"]["codec"])
     mark("video_size_mb_positive:%d" % (1 if media["size_mb"] > 0 else 0))
 
-    # ★ P-782：夹具里必须有 libtheora —— 没有它现在就是**硬失败**（不是回退 mpeg4）
+    # 夹具必须包含 libtheora，缺少时判为硬失败而非回退 mpeg4
     encoders_text = ("Encoders:\n"
                      " V..... libx264              H.264 / AVC (codec h264)\n"
                      " V..... libtheora            Theora\n"
@@ -369,7 +365,7 @@ def register(api):
     mark("video_argv_has_input:%d" % (1 if "-i" in plan["argv"] else 0))
     mark("video_argv_has_output:%d" % (1 if plan["argv"][-1] == "out.ogm" else 0))
     mark("video_encoder:%s" % plan["video_encoder"])
-    # ★ P-782/P-787：硬失败与"与参考不一致"的软告警都要能被判据看见
+    # 硬失败与参考不一致的软告警都必须可被判据观察
     mark("video_error:%d" % (1 if plan.get("error") else 0))
     mark("video_encwarn:%d" % (1 if plan["encoder_warning"] else 0))
     mark("video_scale_applied:%d" % (1 if plan["scale_applied"] else 0))
@@ -405,7 +401,7 @@ def register(api):
     mark("video_version_ok_6:%d"
          % (1 if not engine.video_version_rejected("ffmpeg version 6.1.1") else 0))
 
-    # ── ★★ P12b：宿主服务「跑进程」（第五页视频转码要用；语义唯一一份在引擎）────
+    # 宿主跑进程服务，语义唯一实现位于引擎
     import time as _time
 
     echo_lines = []
@@ -449,7 +445,7 @@ def register(api):
     mark("proc_missing_started:%d" % (1 if missing["started"] else 0))
     mark("proc_missing_error:%d" % (1 if missing["error"] else 0))
 
-    # ── ★★ P14-0a：fs 面第一批（纯函数那组）───────────────────────────────────
+    # fs 面纯函数组
     formats = engine.fs_formats()
     mark("fs_formats_count:%d" % len(formats))
     keys = [row["key"] for row in formats]
@@ -497,7 +493,7 @@ def register(api):
     pack = engine.fs_resolve_pack_target("", "base", "sqfs")
     mark("fs_pack_target_ext:%d" % (1 if pack["path"].lower().endswith(".sqfs") else 0))
 
-    # ── ★★ P14-0b：fs 面第二批（条目与合并树）───────────────────────────────
+    # fs 面条目与合并树
     loose_dir = os.path.join(work, "loose")
     os.makedirs(os.path.join(loose_dir, "sub"), exist_ok=True)
     with open(os.path.join(loose_dir, "one.txt"), "w", encoding="utf-8") as handle:
@@ -559,7 +555,7 @@ def register(api):
     engine.fs_tree_free(handle_id)
     mark("tree_freed:%d" % (1 if engine.fs_tree_flatten(handle_id) == [] else 0))
 
-    # ── ★★ P14-0c：fs 面第三批（读条目/闸门/收集/解包）──────────────────────
+    # fs 面读条目、闸门、收集与解包
     crypto_dir = engine.fs_decrypt_output_dir()
     mark("gate_dir_nonempty:%d" % (1 if crypto_dir else 0))
 
@@ -572,9 +568,8 @@ def register(api):
     listed = engine.fs_package_entries(golden_db, "xdb")
     mark("pkg_entries_positive:%d" % (1 if len(listed["entries"]) > 0 else 0))
     mark("pkg_error_empty:%d" % (1 if not listed["error"] else 0))
-    # ★★ P17-85（01 F-09 收尾）：字典里**多了三件事**（这次是怎么读的）——
-    #   修前只有 entries/error ⇒ 插件页看不到"整包读 N 字节 + 理由"那种**既非成功也非报错**的中间状态。
-    #   目录：`used_seek` / `header_bytes` / `whole_file_reason`（口径：seek 成功 ⇒ 理由必须空）。
+    # 返回值包含 used_seek、header_bytes 与 whole_file_reason；
+    # seek 成功时 whole_file_reason 必须为空。
     mark("pkg_readinfo_keys:%d"
          % (1 if all(k in listed for k in ("used_seek", "header_bytes", "whole_file_reason")) else 0))
     mark("pkg_readinfo_quiet:%d"
@@ -600,7 +595,7 @@ def register(api):
     second = engine.fs_extract_package(golden_db, unpack_root, "all", None, "xdb")
     mark("extract_overwrite_visible:%d" % (1 if second["overwritten_count"] > 0 else 0))
 
-    # ── ★★ P14-0d：fs 面第四批（封包：真打包 + 往返 + 改名台账）────────────────
+    # fs 面封包：实际打包、往返与改名台账
     pack_src = os.path.join(work, "pack_src")
     os.makedirs(pack_src, exist_ok=True)
     with open(os.path.join(pack_src, "a.txt"), "w", encoding="utf-8") as handle:
@@ -637,7 +632,7 @@ def register(api):
     mark("pack_db_bad_format_rejected:%d" % (1 if not bad["ok"] else 0))
     mark("pack_db_bad_format_reason:%d" % (1 if bad["error"] else 0))
 
-    # ── ★★ P16-1a：统一产物模型（清单 / 安装 / 还原）────────────────────────
+    # 统一产物模型：清单、安装与还原
     import hashlib as _hashlib
     pkg_root = os.path.join(work, "pkg_target")
     os.makedirs(pkg_root, exist_ok=True)
@@ -679,5 +674,5 @@ def register(api):
          % (1 if not os.path.exists(os.path.join(pkg_root, "sub", "b.txt")) else 0))
 
     mark("done")
-    # ★ 夹具自清：`convert_work` 不留痕（插件目录里只该留 marker —— 门禁按行断言它）
+    # 夹具自行清理 convert_work，插件目录只保留 marker
     shutil.rmtree(work, ignore_errors=True)

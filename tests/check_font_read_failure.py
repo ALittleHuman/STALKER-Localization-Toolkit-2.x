@@ -1,24 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""读文件失败被当成"空文件"（审计 2026-10-06 补充 A1-4 / 补充 A3 的静默丢语料）。
+"""读取文件失败不得被当作空文件。
 
-审计原文：
-  · `src/engine/font/package.cpp:33-38` 的 `read_bytes` **打不开就 `return {}`**，而
-    `decode_xml_bytes({})` **必然成功**（`decode_strict` 对 0 字节必返回 true）
-    ⇒ 出包侧**写出空 XML 并记成功**；`charset.cpp:147-152/219-224` 同形 ⇒
-    **整份语料的字符被静默丢弃**（`files_scanned++` 而 `files_undecodable` 不变）；
-  · 触发：文件被独占锁 / 权限不足 / 超长路径。
+判据：正常 XML 的字符必须被 --extract-chars 收进；
+独占锁住文件时命令必须明确失败并指出文件；
+package.cpp 与 charset.cpp 必须使用共用 read_file_bytes，
+不得保留失败即返回空串的本地助手。
 
-判据（都能判红）：
-  ① **夹具有效性**：两份 XML 都能读时，`--extract-chars` 必须**真的收进**它们的字符
-     （否则下面的"锁住之后"证明不了任何丢失）；
-  ② **独占锁住一份** ⇒ `--extract-chars` 必须**明确失败**（退出码非 0 + 报出是哪个文件），
-     绝不许"当成空文件"出一个少字符的"成功"结果；
-  ③ 静态面：`package.cpp` / `charset.cpp` 都不许再有"打不开就 return {}"的本地读文件助手，
-     必须走共用的 `read_file_bytes()`（同类只维护一套）+ 分析器自证。
-
-夹具一律建在 %TEMP%（**不碰真实语料/游戏目录**）。
-退出码：0 = 全绿；1 = 有判据不成立；2 = 外部前提缺失（没构建 CLI）。
+夹具位于 %TEMP%。退出码 0=通过，1=失败，2=缺 CLI。
 """
 
 from __future__ import annotations
@@ -121,7 +110,7 @@ def run_behavior() -> None:
                   "本进程仍能读到 locked.xml ⇒ 夹具没生效，下面那条判据会变成假绿")
             rc, out = run_charset(tmp)
             check(rc != 0,
-                  "锁住一份 XML ⇒ `--extract-chars` 必须**明确失败**（修前：rc=0、当成空文件、"
+                  "锁住一份 XML 时 --extract-chars 必须明确失败，不得当作空文件处理，"
                   "字符静默少一个）",
                   "rc=%d\n      %s" % (rc, brief(out)))
             check("locked.xml" in out or "读不" in out,
@@ -136,7 +125,7 @@ def run_behavior() -> None:
 # ── ③ 静态面（自证）─────────────────────────────────────────────────────────
 
 def read_helper_problem(source: str) -> str:
-    """读文件助手分析器：空串 = 没问题。★ 同一个分析器在下面会被喂反例自证。"""
+    """检查读文件助手，返回空串表示无问题；下方以反例自证。"""
     if "return {};" in source and "read_bytes(" in source:
         return "还留着「打不开就 return {}」的本地读文件助手（应统一走 read_file_bytes()）"
     return ""
@@ -152,7 +141,7 @@ def run_static() -> None:
               "%s：没有「打不开就 return {}」的本地读文件助手" % path.name)
         check(required in source,
               "%s：走共用的 %s" % (path.name, required))
-    # ★ 自证
+    # 自证
     bad = ("std::vector<uint8_t> read_bytes(const std::string& p) {\n"
            "  std::ifstream in(path_from_utf8(p)); if (!in) return {};\n"
            "  return {};\n}\n")

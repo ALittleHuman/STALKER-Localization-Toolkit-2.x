@@ -1,34 +1,12 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""判红锁：SquashFS **LREG（FILE_X / type=9）inode 的字段偏移**必须与权威布局逐字段相等，
-   且**读侧与写侧是同一张表**（读回逐字节一致）。
+r"""SquashFS LREG inode 字段偏移锁。
 
-为什么要有这个脚本 —— 2026-10-06 有一份审计把 `src/engine/fs/squashfs.cpp:365-366`
-报成"LREG 偏移**全错**"。**复核结论：误报。** 真相是那一族报告"把权威布局字段偏移列
-**对**了之后又**错标一位**"（把 fragment/offset 说成 40/44），而**读侧实现写的就是
-权威布局**：本工程 `read_inode()` 读 `fragment@44 / offset@48`，`Packer::write_file_inode()`
-写的也是 44/48，**与 SquashFS 4.0 的 `squashfs_ldir_inode`/`squashfs_lreg_inode` 逐字段一致**。
+写侧：用引擎 writer 生成含 LREG 的镜像，读回记录并逐字段核对权威偏移。
+读侧：--extract 抽出的文件必须与源逐字节一致。
+夹具在 %TEMP% 现场生成，不接触真机语料。
 
-这个脚本把"判据"钉死，免得以后再有人靠"目测偏移列"复报一遍：
-
-判据分两半，**任一字段错位立刻红**：
-  ① **写侧**：用引擎自己的 writer 造一枚含 LREG 的镜像（稀疏文件 ⇒ `sparse>0` ⇒ 升 LREG），
-     解出 inode 表元数据块，读回那条 LREG 记录，断言**每一个字段都落在权威偏移上**；
-     · 类型 @0 u16 = 9 · mode @2 · uid @4 · gid @6 · mtime @8 u32 · inode_number @12 u32
-     · start_block @16 **u64** · file_size @24 **u64** · sparse @32 **u64**
-     · nlink @40 u32 · fragment @44 u32 · offset @48 u32 · xattr @52 u32
-     · block_sizes 紧接在 @56 之后（每项 u32）
-     另外断言**没有**任何字段落在"错误的那一族偏移"上（@40=0 / @44=0 / @48=0 那种
-     "把字段整体挪一位"的形态会在这里被抓住）。
-  ② **读侧**：`--extract` 把刚打的镜像里那个文件抽回来，**逐字节等于源文件**。
-     LREG 的 `file_size`（@24 u64）与被挪到别处的读法会算出不同长度 ⇒ 一改就红。
-     再加一条**互补**判据：真机/夹具镜像里 LREG 的 `fragment`/`offset` 若是被读错位置，
-     读回的字节就不可能是原文件（这条用"多数据块 + fragment 尾"的形状压住）。
-
-输出：`✓` / `✗` 行 + 收尾行 `SQFS-LREG ok …` / `SQFS-LREG fail …`；
-退出码 0=全绿、1=有断言不成立、2=构建产物缺失（外部前提，按档位判定）。
-
-★ 夹具一律现造在 `%TEMP%`，**不碰真机语料、不碰游戏目录**。
+输出 SQFS-LREG ok 或 fail；退出码 0/1/2。
 """
 import argparse
 import lzma
@@ -173,9 +151,7 @@ def check_synthetic_reader(tmp):
     # 数据放在偏移 96 起（超块之后）
     data_off = 96
     inode_table_start = data_off + len(payload_data)
-    # ★ DIR inode 的 `size@24` 是**目录表的数据字节数**（不是"本 inode 记录长度"，
-    #   也不是"目录表含元数据块头的长度"）：reader 拿它当 `meta_read` 的 len ⇒ 多 2 字节
-    #   就会再去读下一块的头报"读取越界"，少一点就报"目录名越界"（实测三档都试过）。
+    # DIR inode 的 size@24 是目录表数据字节数，reader 将其作为 meta_read 的长度
     dir_table_data_len = 40
     # inode 表（未压缩元数据块）：DIR(32) + LREG(56 + 1 项 block_sizes)
     dir_inode = bytearray(32)
@@ -189,7 +165,7 @@ def check_synthetic_reader(tmp):
     struct.pack_into("<H", lreg, LREG_UID_OFF, 0)
     struct.pack_into("<H", lreg, LREG_GID_OFF, 0)
     struct.pack_into("<I", lreg, LREG_MTIME_OFF, 0)
-    struct.pack_into("<I", lreg, LREG_INODE_NUM_OFF, 1)   # ★ 必须非 0（0 = "无 inode 号"）
+    struct.pack_into("<I", lreg, LREG_INODE_NUM_OFF, 1)   # 必须非 0，0 表示无 inode 号
     struct.pack_into("<Q", lreg, LREG_START_BLOCK_OFF, data_off)
     struct.pack_into("<Q", lreg, LREG_FILE_SIZE_OFF, len(payload_data))
     struct.pack_into("<Q", lreg, LREG_SPARSE_OFF, 0)
@@ -202,8 +178,7 @@ def check_synthetic_reader(tmp):
     inode_block = struct.pack("<H", 0x8000 | len(inode_payload)) + inode_payload
 
     # 目录表：一组（12 字节头 + 1 条目 + 哨兵）。
-    # ★ 组头的 count 是"条目数 - 1"：reader 的循环是 `k <= count` ⇒ **实际写 count+1 条**
-    #   （含哨兵）。写成 1 的话 reader 会去找第 3 条 ⇒ "目录名越界"（实测踩到）。
+    # 组头 count 为条目数减一，reader 使用 k <= count，实际写入 count+1 条
     fname = b"LITERAL.pri"
     group = struct.pack("<III", 0, 0, 1)
     group += struct.pack("<HHHH", 32, 0, K_TYPE_FILE_X, len(fname) - 1) + fname
@@ -310,12 +285,9 @@ def check_writer_lreg(tmp, source_name, source_bytes, expect_sparse, source_file
              % (LREG_SPARSE_OFF, sparse_here))
     want(struct.unpack_from("<I", rec, LREG_NLINK_OFF)[0] == 1,
          "LREG nlink @%d u32 == 1" % LREG_NLINK_OFF)
-    # ★ 反向判据：字段**不许**落在"错标一位"的那一族偏移上。
-    #   审计报告把 fragment/offset 标成 40/44；判据分两种夹具：
-    #     · 有 fragment（块大小 131072 的整数倍除外，本夹具是）：@44/@48 必须是**真的**
-    #       fragment 索引与**落在 fragment 载荷内**的偏移 —— 若字段整体前挪一位
-    #       （读 @44 当 offset），那个值必然 >= fragment 载荷长度 ⇒ 这条红；
-    #     · 无 fragment：三处都必须是 -1 哨兵。
+    # 反向判据：字段不得落在错标一位的偏移族上。
+    # 有 fragment 时 fragment 与 offset 必须为真值且 offset 位于碎尾内；
+    # 无 fragment 时两者均为 -1 哨兵。
     frag = struct.unpack_from("<I", rec, LREG_FRAGMENT_OFF)[0]
     offs = struct.unpack_from("<I", rec, LREG_OFFSET_OFF)[0]
     xattr = struct.unpack_from("<I", rec, LREG_XATTR_OFF)[0]
@@ -333,15 +305,13 @@ def check_writer_lreg(tmp, source_name, source_bytes, expect_sparse, source_file
              "LREG fragment@%d / offset@%d 都是 0xFFFFFFFF（本夹具无 fragment）"
              % (LREG_FRAGMENT_OFF, LREG_OFFSET_OFF),
              "实得 frag=0x%x off=0x%x" % (frag, offs))
-    # 反向判据：若把 offset 误读成 @44 之外的位置（"字段整体前挪/后挪一位"那一族），
-    # 读到的就不会是"落在碎尾内"的值 ⇒ 上面那条已经覆盖；这里再单独钉一次形状。
+    # offset 必须位于自身偏移，字段整体移位会使该断言失败
     want(struct.unpack_from("<I", rec, LREG_OFFSET_OFF)[0] == offs,
          "反向判据：@48 就是 offset 字段本身（把字段挪到 40/44/48 那一族会让这条红）")
     # block_sizes 紧跟在 @56 之后：每一项的 size 字段必须 <= block_size，
     # 且**有一项是 0**（全零块 ⇒ 不写盘）。数组起点被挪 ⇒ 会把更长的字段
     # （如 file_size 的高 4 字节 = 0、"sparse" 的前 4 字节）当成 size 项 ⇒ 必红。
-    # ★ 数据块项数 = 完整块数（有碎尾时不含碎尾那一块，碎尾进 fragment 表）：
-    #   n = floor(len / block_size)（能整除时就是 len / block_size）。
+    # 数据块项数为完整块数，碎尾进入 fragment 表
     nblocks = want_size // 131072
     if nblocks:
         sizes = [struct.unpack_from("<I", rec, LREG_BLOCK_SIZES_OFF + 4 * k)[0]

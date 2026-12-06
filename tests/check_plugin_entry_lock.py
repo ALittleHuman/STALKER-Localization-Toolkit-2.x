@@ -8,7 +8,7 @@
   ② `load_python_plugins_from_dir`（真正的加载实现）**只许**由统一入口自己
      （`src/engine/plugin/loader.cpp`）与宿主探针（`src/engine/plugin/py_host.cpp`）调用 ——
      别处再调一次就是"第二条加载路径"；
-  ③ ★★ 决策 1（用户 2026-10-18/19）**新增**：C ABI 那套符号必须真的不在默认构建里 ——
+  ③ C ABI 符号必须不在默认构建中：
      全仓代码（去注释后）不许再出现 `load_plugins_from_dir` / `is_plugin_dll_name` /
      `unload_all` / `loaded_count` / `PluginApiAdapter` / `stk_api` / `STK_PLUGIN_ENTRY`。
      （`abi.h`、`abi_host.*`、`contract.*`、`plugin_ui.*` 之外的东西都已删；

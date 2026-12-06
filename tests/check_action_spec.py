@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""帮助的结构化判据（DSH 2026-11-05）：spec 表是单一真源，recipes 任务视图，--actions 机器可读。
+"""帮助结构判据：spec 表为单一真源，recipes 提供任务视图，--actions 输出机器可读信息。
 
 判据（当前覆盖先做追更链路；未列出的动作只记 TODO，不红）：
   ① `--actions` 输出可解析 JSON，每个 spec 的 args/reads/writes/exit/tech/caps/example 都非空；

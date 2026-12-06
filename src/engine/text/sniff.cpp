@@ -14,27 +14,18 @@
 namespace xrkit::engine::text {
 namespace {
 
-// 单字节家族统计剖面（由 tools/gen_sniff_profiles.py 从**已发表字频**生成）。
-// kSniffByteWeight[b] = log10( Q_ru(b) / Q_we(b) )，仅 b >= 0x80 非零。
+// 单字节家族统计剖面。
+// kSniffByteWeight[b] = log10(Q_ru(b) / Q_we(b))，仅 b >= 0x80 非零。
 #include "sniff_profiles.inc"
 
-constexpr size_t kDeclScan = 500;  // 1.x 只看 raw[:500]
+constexpr size_t kDeclScan = 500;  // XML 声明只扫描前 500 字节
 
-// ── "鲁棒"步（第 5 步）的两个门槛 ───────────────────────────────────────
-// 实测标定（真语料：西语 109 个 cp1252 + 俄语 262 个 cp1251，见
-// docs\2.0.0-行为口径对照表.md ⑨9.9 与门禁 [16]）：
-//   · 证据量：至少 2 个高位字节（单字节的"证据"不值得推翻一条声明）；
-//   · 余量：|每个高位字节的平均对数似然比| >= 0.15
-//     （实测决定性区间：俄语 [+0.15, +0.91]，西语 [-1.15, -0.21] —— 两段**不重叠**，
-//      安全窗口是 (0.111, 0.154]：0.111 是西语侧唯一的正分样本，0.154 是真俄语侧的下界）。
-// ★ 0.15 **同时**就是"声明"的权重：统计只有在余量**超过**声明权重时才是否决声明。
-//   这就是用户口径④「声明的优先级，仍然是比鲁棒稍微高一点的」的落地形态 ——
-//   没有独立的一套阈值，"声明略高"＝"门槛就是声明权重"。
+// 统计判定门槛：至少 2 个高位字节，平均对数似然比绝对值不低于 0.15。
 constexpr size_t kStatMinEvidence = 2;
 constexpr double kStatMargin = 0.15;
-// 置信度打分里"统计强度"饱和点：|得分| 到 0.90 即认为证据满格（实测俄语上界 0.91）。
+// 统计强度达到该值即视为满格。
 constexpr double kStatFull = 0.90;
-// 只有声明时的置信度（用户口径②：「大多数声明是正确的」—— 给一半，不敢满）。
+// 只有 XML 声明时使用的置信度。
 constexpr double kDeclOnlyConfidence = 0.5;
 
 bool starts_with(const std::vector<uint8_t>& raw, const uint8_t* sig, size_t n) {
@@ -56,12 +47,12 @@ bool iequal_at(const std::vector<uint8_t>& raw, size_t pos, const char* word) {
     return true;
 }
 
-// 1.x：`re.compile(rb'<\?xml[^>]*encoding\s*=\s*["\']([^"\']+)["\']', re.I|re.S)` 搜 raw[:500]
+// 在前 500 字节中查找 XML 声明的 encoding 属性。
 bool xml_declaration_encoding(const std::vector<uint8_t>& raw, std::string& out) {
     const size_t limit = raw.size() < kDeclScan ? raw.size() : kDeclScan;
     for (size_t i = 0; i + 5 <= limit; ++i) {
         if (!iequal_at(raw, i, "<?xml")) continue;
-        // 从 <?xml 之后找第一个能解析出 encoding="..." 的位置（正则的回溯语义）
+        // 从 <?xml 之后查找第一个 encoding 属性。
         for (size_t j = i + 5; j < limit; ++j) {
             if (raw[j] == '>') break;  // [^>]* 到此为止
             if (!iequal_at(raw, j, "encoding")) continue;
@@ -83,7 +74,7 @@ bool xml_declaration_encoding(const std::vector<uint8_t>& raw, std::string& out)
     return false;
 }
 
-// 编码名归一（1.x ENCODING_ALIASES）
+// 编码名归一化。
 std::string normalize_name(const std::string& in) {
     std::string s = in;
     // strip + lower（Python 的 .strip().lower()）
@@ -103,7 +94,7 @@ std::string normalize_name(const std::string& in) {
     return s;
 }
 
-// 1.x `is_multibyte_utf8`：能按 UTF-8 严格解码**且确实含多字节**（存在 ≥0x80）
+// 能按 UTF-8 严格解码且确实含多字节。
 bool is_multibyte_utf8(const std::vector<uint8_t>& raw) {
     if (raw.empty()) return false;
     bool has_high = false;
@@ -119,7 +110,7 @@ bool is_multibyte_utf8(const std::vector<uint8_t>& raw) {
     return decode_strict(kUtf8, raw.data(), raw.size(), text, err);
 }
 
-// 1.x `bytes_fit_encoding`：严格解码通过才算"字节能证实这条声明"
+// 严格解码通过才算字节能证实该编码。
 bool bytes_fit_encoding(const std::vector<uint8_t>& raw, const std::string& enc) {
     if (enc.empty()) return false;
     std::string text;
@@ -127,19 +118,8 @@ bool bytes_fit_encoding(const std::vector<uint8_t>& raw, const std::string& enc)
     return decode_strict(enc, raw.data(), raw.size(), text, err);
 }
 
-// ── 第 5 步"鲁棒"：单字节家族统计 ───────────────────────────────────────
-//
-// 1.x 这一步是 chardet；实测它对用户那份西语**没有分辨力**
-// （`windows-1252 conf=0.054`，低于 1.x 自己的 0.30 门槛 ⇒ 1.x 也落 windows-1251）。
-// 2.0 按用户口径②④补一条**可解释**的统计：两条单字节假设的**字节级对数似然比** ——
-//   H_ru = 俄语文本 / windows-1251，H_we = 西欧文本 / windows-1252
-//   score = ( Σ_{b >= 0x80} log10(Q_ru(b)/Q_we(b)) ) / 高位字节数
-// Q 表由**已发表字频**经编码表映射而成（`tools/gen_sniff_profiles.py`），
-// 与被测语料独立；正 ⇒ 像俄语，负 ⇒ 像西欧。
-//
-// ★ 为什么不是"高位字节占比"那种更省事的规则：实测俄语 .xml/.ltx 有大量 ASCII 标记，
-//   高位占比中位才 5.7%（最低 0.06%，`dialogs_jupiter.xml`），与西语的 0.8% 严重重叠
-//   ⇒ 占比**不可用**；能分开的是"这些高位字节解出来像哪种语言"（见规格文档 §5）。
+// 单字节家族统计：比较俄语 cp1251 与西欧 cp1252 的字节级似然比。
+// 正值偏向俄语，负值偏向西欧；使用高位字节的平均对数似然比作为分数。
 struct SingleByteStat {
     bool decisive = false;
     std::string encoding;    // 决定性时的落点
@@ -172,12 +152,7 @@ SingleByteStat single_byte_stat(const std::vector<uint8_t>& raw) {
     return st;
 }
 
-// 1.x `bytes_fit_encoding` 之外，纯 ASCII 的确定性分支（1.x 的 chardet 给 `ascii(1.000)`）。
-// 实测（_2x_ref/sniff_probe3.py）边界：
-//   "hello" / "a\tb" / "a\r\nb" → ascii(1.000) 被采信；
-//   NUL / 0x01 / ESC / 0x0B / 0x0C / 0x7F / 空文件 → chardet 给 None 或低置信度的单字节猜测
-//   ⇒ 第 5 步不采信、落第 6 步。
-// 所以规则是：非空 + 全 <0x80 + 无 0x7F + 所有控制字节 ∈ {09,0A,0D}。
+// 纯 ASCII 判定：非空、全部小于 0x80、不含 0x7F，且控制字节只能是 09、0A 或 0D。
 bool ascii_like(const std::vector<uint8_t>& raw) {
     if (raw.empty()) return false;
     for (uint8_t b : raw) {
@@ -188,10 +163,7 @@ bool ascii_like(const std::vector<uint8_t>& raw) {
     return true;
 }
 
-// 统计步能裁决的**家族**：它只建模"俄语/cp1251"对"西欧/cp1252"这一对单字节假设。
-// ★ 因此它**无权**推翻别的家族的声明 —— 实测踩到过：`encoding="gb2312"` 且字节真是
-//   gb2312 的样本（1.x 与 2.x 都走第 4 步采信 gb2312、正文正确），被统计推成了 cp1252。
-//   声明写多字节家族（gbk/big5/shift_jis/utf-16…）时，统计必须**让路**。
+// 统计只适用于单字节家族；声明属于多字节家族时统计必须让路。
 bool in_single_byte_family(const std::string& enc) {
     return enc == kWindows1251 || enc == kWindows1252 || enc == kLatin1;
 }
@@ -246,10 +218,7 @@ std::string sniff_flags_label(const SniffResult& result) {
     return out;
 }
 
-// ★★ P17-87（待办总表 §四·9）：**问句原文**（唯一一份；GUI 弹窗与 CLI 报出都用它）。
-//   口径（用户 2026-10-10 拍板）：每一次编码判定都要由用户**显式确认**；
-//   用户要看得到"在问哪一份、判定是什么、依据是什么、有多确定" —— 四件缺一不可。
-//   ★ 文案只此一份：`sniff.cpp` 之外（页面 / CLI / 插件）**不许自己拼**（⑨9.7 同一条纪律）。
+// 生成编码判定确认文案；GUI、CLI 和插件统一使用这一份。
 std::string sniff_confirm_question(const SniffResult& result, const std::string& path) {
     std::string out = "按判定结果转换这一份吗？";
     if (!path.empty()) out += "\n文件：" + path;
@@ -309,8 +278,8 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
         return res;
     }
 
-    // ── 4/5. 声明与"鲁棒"**一起**进置信度系统（用户口径①②④）───────────────
-    // 声明的候选：XML 声明 + **必须能被字节证实**（1.x 的既有判据，不动）。
+    // 声明与统计共同参与判定。
+    // XML 声明中的编码必须能被字节严格解码证实。
     std::string decl;
     const bool has_decl =
         xml_declaration_encoding(raw, decl) && !normalize_name(decl).empty() &&
@@ -321,8 +290,7 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
     const SingleByteStat st = single_byte_stat(raw);
     res.stat_evidence = st.evidence;
     res.stat_score = st.score;
-    // ★ 2026-11-10（用户）：短文本统计不可靠，声明与统计冲突时先挂起，交给批处理
-    //   按整批多数编码回填；这里只标记事实，不改变 encoding（单文件仍按原链走）。
+    // 短文本统计不可靠，声明与统计冲突时标记为待定，由批处理按多数编码回填。
     res.short_ambiguous =
         has_decl && in_single_byte_family(decl_enc) && st.evidence > 0 &&
         st.evidence < 8 &&
@@ -331,17 +299,17 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
 
     if (st.decisive) {
         res.confidence = stat_confidence(st);
-        // 统计**只在单字节家族里有裁决权**：声明写 gb2312/gbk/big5/… 时让路（见上）。
+        // 统计只对单字节家族有裁决权；其它家族由声明决定。
         const bool may_judge_decl = has_decl && in_single_byte_family(decl_enc);
         if (may_judge_decl && decl_enc == st.encoding) {
-            // 声明与统计**互相印证** ⇒ 仍走第 4 步（诚实声明照旧直接采用，不是抽奖）
+            // 声明与统计一致时采用声明。
             res.step = SniffStep::XmlDeclaration;
             res.encoding = decl_enc;
             res.reason = "XML 声明（字节已证实；统计一致 " + fmt_score(st.score) + "）";
             return res;
         }
         if (may_judge_decl) {
-            // ★ 统计**否决声明** —— 有意与 1.x 不同；必须可见（override_decl）
+            // 统计否决声明时必须标记 override_decl。
             res.step = SniffStep::Statistic;
             res.encoding = st.encoding;
             res.override_decl = true;
@@ -350,7 +318,7 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
             return res;
         }
         if (has_decl) {
-            // 声明属于别的家族 ⇒ 统计让路，声明照旧生效（第 4 步）
+            // 声明属于其它家族时统计让路，声明生效。
             res.step = SniffStep::XmlDeclaration;
             res.encoding = decl_enc;
             res.confidence = kDeclOnlyConfidence;
@@ -364,7 +332,7 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
         return res;
     }
 
-    // 统计**无决定性** ⇒ 声明照旧生效（"大多数声明是正确的"）
+    // 统计无决定性时采用声明。
     if (has_decl) {
         res.step = SniffStep::XmlDeclaration;
         res.encoding = decl_enc;
@@ -376,7 +344,7 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
         return res;
     }
 
-    // 5b. 纯 ASCII（1.x 的 chardet 在这条上给 ascii(1.000)，用字节规则复刻）
+    // 纯 ASCII 的确定性分支。
     if (ascii_like(raw)) {
         res.step = SniffStep::Statistic;
         res.encoding = kAscii;
@@ -384,8 +352,7 @@ SniffResult sniff_encoding(const std::vector<uint8_t>& raw, const std::string& o
         return res;
     }
 
-    // 6. 默认 —— ★ 2026-11-10（用户口径）：**无法确认就无脑 UTF-8**（不是 cp1251）。
-    //    这是纯猜必须可见；但落点统一 UTF-8（低置信仍弹确认）。
+    // 无法确认时默认 UTF-8，并标记为低置信，仍会要求确认。
     res.step = SniffStep::Default;
     res.encoding = kUtf8;
     res.confidence = 0.0;
@@ -427,15 +394,11 @@ DecodedBytes decode_bytes(const std::vector<uint8_t>& raw, const std::string& ov
         }
     }
 
-    // ★ 判定只算一次：`first` 与 `used_mismatch` 必须来自**同一次**判定，
-    //   否则"判定结论 ≠ 实际使用编码"这件事又会被复算掩盖掉。
+    // 判定只计算一次；实际使用编码与判定结论必须来自同一次结果。
     const SniffResult decided = had_utf8_bom ? SniffResult{} : sniff_encoding(body, override_enc);
-    // ★★ C-10（第三方只读审计 2026-10-18）：**同一个表达式只许算一次**。
-    //   修前 `first` 与 `declared` 是**两份拷贝**（字面相同的表达式写了两遍）⇒ 改一处漏一处，
-    //   "判定结论 ≠ 实际使用的编码"这件事又会被复算掩盖掉（这条正是那段注释要防的）。
     const std::string declared = had_utf8_bom ? std::string(kUtf8) : decided.encoding;
-    const std::string& first = declared;   // 别名，不是第二份
-    // 1.x BYTE_DECODE_CANDIDATES = [windows-1251, windows-1252, gbk]，末位 latin-1 保底
+    const std::string& first = declared;
+    // 依次尝试既定编码，最后用 latin-1 保底。
     const char* kCandidates[] = {kWindows1251, kWindows1252, kGbk};
     std::vector<std::string> tried;
     tried.push_back(first);
@@ -454,8 +417,7 @@ DecodedBytes decode_bytes(const std::vector<uint8_t>& raw, const std::string& ov
             return out;
         }
     }
-    // 保底：latin-1（永不失败）—— 1.x 用 errors=errors（默认 strict），这里同样严格，
-    // 只是 latin-1 本来就不会失败
+    // latin-1 保底；任何字节序列都能解码。
     std::string text;
     std::string err;
     decode_strict(kLatin1, body.data(), body.size(), text, err);
@@ -469,7 +431,7 @@ DecodedBytes decode_bytes(const std::vector<uint8_t>& raw, const std::string& ov
 }
 
 DecodedBytes read_text_bytes(const std::string& path, const std::string& override_enc) {
-    // ★ 2026-11-20（H5）：整文件读走上限（512 MB）
+    // 整文件读取使用统一上限。
     std::string text;
     std::string read_error;
     if (!core::read_file_capped(path, text, read_error)) {

@@ -1,33 +1,11 @@
 # -*- coding: utf-8 -*-
-"""P17-97 判据：`when` 的**值**不许让类型互相冒充（审计 `05 PLG-06`）。
+"""when 条件的值不得发生类型冒充。
 
-背景（事实）
-------------
-`when` 是「注册时给的条件」：`when={"键": 值, ...}` 或 `when=callable`。
-宿主侧的比较键类型是 `ContextValue = std::optional<std::string>`（`registry.h`），
-即**值按字符串比**；而宿主喂进 context 的值本来就全是字符串（例：`fs_page.cpp` 的
-`context["loaded"] = "1"/"0"`）。
+非 None 的值必须使用 py::repr 转换，使类型信息保留在字符串中；
+不得继续使用 py::str 转换值。
+registry.h 的 ContextValue 附近需写明字符串比较、宿主提供字符串与 None 语义。
 
-修前的洞：Python 侧用 `py::str(item.second)` 把值转字 ⇒
-
-| 插件写 | `str()` 之后 | 后果 |
-| --- | --- | --- |
-| `when={"n": 1}` | `"1"` | 与下面那行**不可区分** |
-| `when={"n": "1"}` | `"1"` | 同上 |
-| `when={"n": True}` | `"True"` | 被误当成字符串 `"True"` |
-
-⇒ `when={"n": 1}` 会被宿主喂的**字符串** `"1"` 命中 —— 那不是插件写的意图（类型冒充）。
-改法：`py::repr(item.second)` ⇒ `1`→`"1"`、`"1"`→`"'1'"`、`True`→`"True"`，**类型写进那串字**。
-
-判据（两组，都要有牙）
-----------------------
-① `py_host.cpp` 的 `when_from_python` 里，**非 None 的值必须走 `py::repr`**，
-   且**不许**再出现 `py::str(item.second)`（`item.first` 是键，用 `str` 没问题）。
-② **口径必须落在字据上**：`registry.h` 里 `ContextValue` 附近要写明
-   "值按字符串比较 + 宿主喂的是字符串 + None 表示键不存在"这三件事
-   （否则下一个人只能靠猜 —— 本仓"字段/口径先运到、判据跟着落"的同一条纪律）。
-
-输出：`WHEN-VALUE ok …` / `WHEN-VALUE fail …`；退出码 0=绿 / 1=有断言不成立。自带反例自证。
+输出 WHEN-VALUE ok 或 fail；退出码 0/1，并带反例自证。
 """
 
 from __future__ import annotations
@@ -92,7 +70,7 @@ def selfcheck() -> tuple:
               '// 值按"字符串"比较；宿主喂进 context 的值本来就是字符串；None 表示键不存在。\n')
     cases = [
         ("好形状", 0, audit_when_repr(good_host) + audit_contract_written(good_h)),
-        ("值又用回 str（修前形状）", 1, audit_when_repr(bad_host)),
+        ("值再次使用 str 转换", 1, audit_when_repr(bad_host)),
         ("口径没落字据", 1, audit_contract_written("using ContextValue = std::optional<std::string>;\n")),
         ("键被误改成 repr", 1, audit_when_repr(good_host.replace("py::str(item.first)", "py::repr(item.first)"))),
     ]
@@ -105,7 +83,7 @@ def selfcheck() -> tuple:
 
 
 def main() -> int:
-    print("== P17-97：`when` 的值不许让类型互相冒充（审计 `05 PLG-06`）==")
+    print("== when 的值不得发生类型冒充 ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()
@@ -138,7 +116,7 @@ def main() -> int:
     print("   ✓ `when` 的值走 `repr`（类型不互相冒充）")
     print("   ✓ 口径已落在 `registry.h` 的 `ContextValue` 旁边（按字符串比 / 宿主喂字符串 / None 语义）")
     print()
-    print("WHEN-VALUE ok `when` 的值类型不再冒充；比较口径有字据（审计 05 PLG-06）")
+    print("WHEN-VALUE ok when 的值类型不再冒充，比较口径已记录")
     return 0
 
 

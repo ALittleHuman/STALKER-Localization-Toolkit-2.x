@@ -10,15 +10,13 @@
 注册方式：**新 id `fontpack_py` + 显式 `replaces="fontpack"`**（规格 §五：覆盖必须显式；
 被替换的内置页只隐藏、可一键还原），标签仍显示原名的"汉化包生成"。
 
-口径（逐条照 C++ 页，别自己加戏）：
-  · 字号档位 `offset`：原尺寸 0 / +1 / +2（引擎里 `render_size = 槽位 + offset`）；
-  · 语言可选自定义；后缀"无/_chs/自定义"；
-  · **本页没有取消按钮**（用户 2026-10-06：「封包和字库的取消……本质是完全没有的，
-    故直接删除即可」）⇒ `task_panel(with_cancel=False)`；
-  · 字体四态用引擎的 `font_state_marks()` / `font_check()`（不抄中文）。
+界面与 C++ 页一致：
+  · 字号偏移支持 0、+1、+2，渲染字号为槽位加偏移；
+  · 语言可选自定义，后缀支持无、_chs 与自定义；
+  · 本页不提供取消按钮，任务壳使用 with_cancel=False；
+  · 字体四态使用引擎的 font_state_marks 与 font_check。
 
-本版**没做**（如实登记）：无（P8a 起字库选择器走宿主的 `api.ui.pick_font` —— 与内置页**同一个**
-界面：系统字体列表 + 四态标记 + 预览 + 缩放 + 「浏览其他目录…」）。
+字库选择器使用宿主的 api.ui.pick_font，与内置页共享同一界面。
 """
 
 import os
@@ -37,8 +35,7 @@ def generate(api, options):
     """出包（**唯一一份**）—— 界面按钮与无界面入口都走它。
 
     返回引擎给的那个 dict（`ok/error/out_gamedata/fonts_written/xml_written/warnings`）。
-    ★ 界面那条路在 worker 线程里调它（引擎调用允许工作线程），
-      无界面那条路（`headless`）在主线程里调它 —— 两条路**同一段代码**。
+    界面路径在 worker 线程调用，无界面路径在主线程调用，共用同一段代码。
     """
     return api.engine.font_pack(options)
 
@@ -48,7 +45,7 @@ def headless(api, args):
 
     契约：`args` 是 JSON 解析出来的 dict（键同 `api.engine.font_pack` 的 options）；
     返回 `generate()` 的结果（会被 `json.dumps` 成一行交回）。
-    ★ 这条路上 `api.ui.*` 不可用（没有界面）—— 所以这里**不碰任何控件**。
+    此路径没有界面，因此不访问任何 api.ui 控件。
     """
     options = {
         "game": str(args.get("game", "SoC")),
@@ -94,8 +91,7 @@ def register(api):
             ui.set_text(state_label, engine.font_check(path)["mark"])
 
         def pick_font():
-            # ★★ P8a：用**宿主的字库选择器**（系统字体 + 四态标记 + 预览 + 缩放；与内置页**同一个**
-            #   界面）—— 这就是用户那条下限「观感也不许比现状差」；回调是**异步**的（非模态）。
+            # 使用宿主的字库选择器，与内置页同一界面，回调异步执行
             def chosen(path):
                 if not path:
                     return
@@ -131,7 +127,7 @@ def register(api):
         suffix_entry = ui.entry(None, "", 16)
         cyrillic = ui.checkbox(None, "包含全西里尔字母", None)
 
-        panel = ui.task_panel(None, False)   # ★ 用户拍板：本页**没有**取消
+        panel = ui.task_panel(None, False)   # 本页不提供取消
         result_label = ui.label(None, "就绪")
         log = ui.log_view(None, 6)
 
@@ -146,8 +142,7 @@ def register(api):
 
         def suffix_value():
             index = combo_at(suffix_combo, ["无", "_chs", "自定义"])
-            # ★★ 2026-10-31（注入审计 P-745）：`len(SIZES)+1`（=4）永假 ⇒ 选"自定义"时
-            #   `SUFFIXES[2]` IndexError。判断应当对着 **SUFFIXES**（自定义项在最后，下标 = len）。
+            # 自定义项下标等于 SUFFIXES 长度，判断需基于 SUFFIXES 而非 SIZES
             custom = len(SUFFIXES)
             return ui.get_text(suffix_entry).strip() if index >= custom else SUFFIXES[index]
 
@@ -172,10 +167,7 @@ def register(api):
                 "full_cyrillic": ui.checkbox_state(cyrillic),
             }
 
-            # ★★ P17-1（线程与取消契约，审计 03 F-01 / 05 PLG-01）：**worker 不许碰控件**。
-            #   日志视图只在**回主线程的回调**里追加；worker 只调两个 sink（`progress`/`message`）。
-            #   修前 worker 直接 `ui.log_view_append(log, …)` —— 被线程闸门静默拒掉 ⇒
-            #   worker 阶段日志栏永远空白（只有 `message` 那一行到得了状态栏）。
+            # worker 不得直接访问控件，日志通过主线程消息回调追加
             ui.task_on_message(panel, lambda text: ui.log_view_append(log, text))
 
             def worker(progress, message):

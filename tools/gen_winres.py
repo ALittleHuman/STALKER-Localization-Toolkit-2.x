@@ -5,16 +5,14 @@
 为什么必须生成，不许手写（用户硬口径）：
   · **版本只有一个事实来源**：`version.h` 里那五个常量（kVersionMajor/kVersionMinor/
     kVersionPatch/kChannel/kBuildNumber）就是 `core::version_string()` 的来源 ——
-    在 `.rc` 里再抄一遍版本号，迟早有人只改一处（改了 version.h 忘了 .rc ⇒
-    资源里写着旧版本号，正是"手写旧版本串"那种事故）；
+    在 .rc 里重复写版本号，容易出现只改一处、资源与代码版本不一致的问题；
   · 所以 `.rc` 里**一个版本数字都不许手写**：本脚本读 version.h、算出版本串、
     填进 .rc；`.rc` 生成物入库，门禁跑 `--check` 逐字节比对（漂移＝FAIL，不是 SKIP）。
 
     python tools/gen_winres.py            # 生成
     python tools/gen_winres.py --check    # 只校验磁盘上的 .rc（门禁用）
 
-★ 编码（2026-10-04 实测三轮，**别改成"看起来更规范"的写法**）：
-  本文件按 **UTF-8 带 BOM + LF** 生成。为什么必须是**带 BOM**：
+编码要求：本文件按 UTF-8 带 BOM 与 LF 生成，BOM 是构建正确性的必要条件：
     · CMake 的 RC 规则不是直接调 rc.exe：生成出来的是
       `cmcldeps.exe RC <src> <dep> <out> "<前缀>" cl.exe rc.exe …`（见 build/msvc-shell 的
       rules.ninja），而**这条链不认 `#pragma code_page(65001)`** —— UTF-8 无 BOM 的中文注释
@@ -137,9 +135,8 @@ BOM = b"\xef\xbb\xbf"   # UTF-8 BOM：**必须有**（cl.exe 靠它才按 UTF-8 
 def _assert_bom(blob: bytes) -> None:
     """硬约束自证：生成物必须**以 UTF-8 BOM 开头**。
 
-    为什么值得写成断言而不是注释：丢了 BOM 之后中文注释会被按 ANSI(936) 解码，
-    rc.exe/cl.exe 报的是 `C2001 常量中有换行符`/`C1018 意外的 #elif`，而且报在**别的行**上
-    （2026-10-04 第一次接门禁就是被这个误导了半天）。让生成器自己盯着，别靠人记得。
+    缺少 BOM 时中文注释会被按 ANSI 解码，产生误导性的编译错误，
+    因此由生成器直接断言。
     """
     if not blob.startswith(BOM):
         fail("生成物必须以 UTF-8 BOM 开头（实测：无 BOM 时 CMake 的 RC 链路里 cl.exe 按 "
@@ -156,13 +153,13 @@ def build() -> bytes:
     v = load_version()
     lines: list[str] = []
     a = lines.append
-    a("// ★ 生成物，不许手改：由 tools/gen_winres.py 从 include/xrkit/core/version.h 生成。")
+    a("// 生成物，请勿手改：由 tools/gen_winres.py 从 include/xrkit/core/version.h 生成。")
     a("//   门禁 tests/run_ci.py 跑 `gen_winres.py --check` 逐字节比对（不一致＝FAIL，不是 SKIP）。")
     a("//   版本唯一事实来源＝version.h（也就是 core::version_string() 那一份）——")
     a("//   本文件里**没有一个手写的版本数字**：FileVersion/ProductVersion/FILEVERSION")
     a("//   以及描述里的 \"%s\" 全是生成时从 version.h 算出来的。" % v.short)
     a("//")
-    a("//   ★★ 本文件是 **UTF-8 带 BOM + LF**，那个 BOM **不能删**（2026-10-04 实测）：")
+    a("//   本文件为 UTF-8 带 BOM 与 LF，BOM 不能删除：")
     a("//   CMake 的 RC 规则中间夹着 cmcldeps/cl.exe，而 cl.exe 不认 #pragma code_page(65001) ——")
     a("//   无 BOM 时中文注释按系统 ANSI(936/GBK) 解码，双字节把行尾换行/引号吃掉，报")
     a("//   C2001「常量中有换行符」/ C1018「意外的 #elif」（报在别的注释行上，极具误导）。")
@@ -172,8 +169,7 @@ def build() -> bytes:
     a("// 目标由 CMake 传进来（每个 exe 一份 FileDescription / OriginalFilename / InternalName）：")
     for macro, exe, what in TARGETS:
         a("//   %-22s ⇒ /d %s" % (exe, macro))
-    a("// ★ 一个都没定义 ⇒ 直接 #error（CMake 的 target_compile_definitions 没传到 rc.exe 时，")
-    a("//   必须**编不过**，不许静默挂上一份别的目标的资源）。")
+    a("// 未定义任何目标宏时直接 #error，避免静默使用其他目标的资源")
     for i, (macro, exe, what) in enumerate(TARGETS):
         head = "#if defined(%s)" % macro if i == 0 else "#elif defined(%s)" % macro
         a(head)
@@ -216,7 +212,7 @@ def build() -> bytes:
     a("END")
     a("")
     blob = BOM + "\n".join(lines).encode("utf-8")
-    _assert_bom(blob)   # ★ 硬约束自证（见文件头）：BOM 必须在
+    _assert_bom(blob)   # 断言 BOM 存在
     return blob
 
 
@@ -237,7 +233,7 @@ def main() -> int:
               % (v.semver, v.full, len(TARGETS)))
         return 0
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_bytes(want)  # ★ bytes + LF：文本模式会把 \n 翻成 \r\n
+    OUT.write_bytes(want)  # 使用 bytes 写入并保持 LF
     print("GEN-WINRES ok 已写 %s（%d 字节；FileVersion=%s / ProductVersion=%s）"
           % (OUT.relative_to(ROOT), len(want), v.semver, v.full))
     return 0

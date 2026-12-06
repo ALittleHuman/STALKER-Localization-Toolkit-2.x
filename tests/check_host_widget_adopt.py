@@ -1,32 +1,11 @@
 # -*- coding: utf-8 -*-
-"""**宿主容器必须登记句柄**：`container = new QWidget` 在 `hub.cpp` 里一律禁止（改用 `make_host_widget()`）。
+"""宿主容器必须登记门面句柄，禁止在 hub.cpp 中直接 new QWidget。
 
-为什么要这条锁（2026-10-23 的实证）
------------------------------------
-`Hub::sync_pages()` / `render_plugin_slots()` 会给插件 builder 一个**根容器**，门面的
-`parent=None` 就落到它上面（`resolve_parent()` → `current_panel_root()`）。修前那个容器是
-`new QWidget`、**从不登记**进门面句柄表；而 `unwrap()` 对"已登记但已死"的地址返回 nullptr
-⇒ 地址一旦复用某个已销毁门面控件的地址，**活容器被判死** ⇒ 该页所有控件无父（`place_null`）
-⇒ 页看起来"根本没建出来"。
+容器须由 make_host_widget() 创建，工厂必须实际调用 adopt_host_widget，
+避免地址复用导致活容器被误判为已销毁。
+判据覆盖页容器与面板容器，并用反例自证。
 
-实测（`tools/p5_probe.py`，10 次）：`root_stale=1` 出现 6 次，其中 1 次直接红 8 条
-（P17-82×4 / P16-3b-2 / P16-3c / P4×2）。修法＝容器登记成句柄（`adopt_host_widget`）。
-现在统一走工厂 `make_host_widget()`（= `new QWidget` + `adopt_host_widget`），
-**这个脚本防的就是"下次换个页又直接 new"**。
-
-判据（窄而硬）
---------------
-A1 `hub.cpp` 里**不许**出现 `container = new QWidget`（页容器与面板容器都算）。
-A2 两处根容器都必须来自 `make_host_widget()`（恰好 2 处，少一处＝有人绕回裸 new）。
-A3 工厂本体在 `widget_facade_qt.cpp` 里**真的**调了 `adopt_host_widget`（不是空壳）。
-
-自检（反例必红）
-  · 把 A1 的样本换回 `auto* container = new QWidget;` ⇒ A1 红
-  · 把 A2 的样本换成 `new QWidget()` ⇒ A2 红
-  · 把 A3 的样本换成"只 new 不 adopt" ⇒ A3 红
-  · 干净样本 ⇒ 三条都绿
-
-退出码：0=绿 / 1=红 / 2=缺输入。
+退出码 0=通过，1=失败，2=缺输入。
 """
 from __future__ import annotations
 
@@ -60,7 +39,7 @@ def want(ok: bool, label: str, detail: str = "") -> bool:
 
 
 def strip_comments(text: str) -> str:
-    """注释里的示例代码不算（本仓注释密度极高，且注释里就写着"修前是裸 new"）。"""
+    """注释中的示例代码不参与检查。"""
     out, i, n = [], 0, len(text)
     in_line = in_block = False
     while i < n:
@@ -111,7 +90,7 @@ def audit(hub_src: str, facade_src: str) -> list:
     if m is None:
         problems.append("widget_facade_qt.cpp 里找不到 make_host_widget() 的定义")
     elif "adopt_host_widget(" not in m.group(1):
-        problems.append("make_host_widget() 没有调 adopt_host_widget（空壳工厂 ⇒ 地址复用照旧）")
+        problems.append("make_host_widget() 没有调用 adopt_host_widget，工厂为空壳")
     return problems
 
 
@@ -126,7 +105,7 @@ auto* container2 = make_host_widget();          // 名字不同也算一处 -> �
 auto* container = make_host_widget();
 ...
 auto* container = make_host_widget();
-// 注释：修前是 container = new QWidget;
+// 注释：直接 new 容器的写法
 """
     bad_hub = """
 auto* container = new QWidget;
@@ -155,7 +134,7 @@ QWidget* make_host_widget() {
 
 
 def main() -> int:
-    print("== 宿主容器必须登记句柄（2026-10-23 P5 地址复用实证的回归锁）==")
+    print("== 宿主容器必须登记句柄 ==")
     if not HUB.is_file() or not FACADE.is_file():
         print("HOST-WIDGET-ADOPT skip 缺输入：%s / %s" % (HUB, FACADE))
         return 2

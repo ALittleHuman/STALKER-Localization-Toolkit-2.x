@@ -27,14 +27,12 @@ SplitPane::SplitPane(Orient orient, QWidget* parent) : QWidget(parent), orient_(
 
 int SplitPane::sash_thickness() const { return px(kSashThickness); }
 
-int SplitPane::sash_hit() const { return std::max(kSashHitDesign, px(5)); }  // 2.3
+int SplitPane::sash_hit() const { return std::max(kSashHitDesign, px(5)); }  // 命中区取设计值和高 DPI 值的较大者
 
 int SplitPane::add_pane(QWidget* pane, int minsize) {
     if (pane == nullptr) return -1;
     pane->setParent(this);
-    // ★ 新格子加入时，先把**已有格子收敛到各自的最小值**：剩下的空间由新格子吃
-    //   （它是弹性项）。否则先加的那格会独吞整幅空间，后加的只剩 min ⇒ 边界拖不动
-    //   （实测：2 格分栏里 sash 拖不动，只有"后面的先挨饿"在起作用）。
+    // 加入新格子前先把已有格子收缩到最小尺寸，剩余空间交给新格子。
     for (int i = 0; i < static_cast<int>(sizes_.size()); ++i) {
         if (!collapsed_[i]) sizes_[i] = mins_[i];
     }
@@ -98,12 +96,9 @@ int SplitPane::sash_at(int pos) const {
     return -1;
 }
 
-// 2.4：总空间不足时**让后面的 pane 先挨饿** —— 先给每个 pane 保底（floor），
-//      再从后往前从"有余量的 pane"身上收回差额（收回顺序也是后面的先挨饿）；
-//      空间有余则给**最大的那个 pane**（天然的弹性项）。
-// ★ 弹性项不能简单取"最后一个没收起的"：展开一个刚收起的 pane 时，最后那个正是它自己，
-//   会把差额从它身上扣回去（实测：展开后又变 0）。收回/发放必须看"余量"。
-// 4.3：收起的 pane 不参与（floor=0、size=0），所以本函数必须在**记完用户意图之后**调用。
+// 重新分配格子尺寸：空间不足时从后往前收缩，直到最小尺寸。
+// 空间有余时优先给最后一个未收起的格子，并按各自上限分配。
+// 收起的格子不参与分配，因此本函数必须在更新收起状态之后调用。
 void SplitPane::clamp_now() {
     const int total = axis_total();
     const int n = static_cast<int>(sizes_.size());
@@ -112,9 +107,7 @@ void SplitPane::clamp_now() {
         floor_i[i] = collapsed_[i] ? 0 : mins_[i];
         if (collapsed_[i]) sizes_[i] = 0;
         if (sizes_[i] < floor_i[i]) sizes_[i] = floor_i[i];
-        // ★ 2026-09-27（用户实测"排版有很大问题"）：**每格上限要在每次 clamp 时先压一遍**。
-        //   `sizes_` 是跨次保留的：只在"富余分配"里按上限发不够 —— 上一次给多了之后，
-        //   下一次会走**收窄分支**，而收窄分支不会把超限的格子压回去（实测日志格 636 一直不收敛）。
+        // 每次 clamp 都先应用每格上限，避免历史尺寸超过上限。
         if (i < static_cast<int>(maxs_.size()) && maxs_[i] > 0 && sizes_[i] > maxs_[i]) {
             sizes_[i] = maxs_[i];
         }
@@ -124,7 +117,7 @@ void SplitPane::clamp_now() {
 
     if (sum > total) {
         int excess = sum - total;
-        // 从后往前，从有余量的 pane 身上收（后面的先挨饿）
+        // 从后往前收缩有余量的格子
         for (int i = n - 1; i >= 0 && excess > 0; --i) {
             const int surplus = sizes_[i] - floor_i[i];
             if (surplus <= 0) continue;
@@ -132,16 +125,14 @@ void SplitPane::clamp_now() {
             sizes_[i] -= take;
             excess -= take;
         }
-        // 还不够（连 floor 都超）：从后往前压到 0 —— 后面的先挨饿
+        // 最小尺寸总和仍超限时，从后往前压到 0
         for (int i = n - 1; i >= 0 && excess > 0; --i) {
             const int take = std::min(sizes_[i], excess);
             sizes_[i] -= take;
             excess -= take;
         }
     } else if (sum < total) {
-        // 空间有余 ⇒ 给**最后一个没收起的 pane**（1.x/Tk 里那个 `expand=True` 的弹性项）。
-        // ★ 不能取"最大的那个"：add_pane 是逐个来的，第一格会先独吞整幅高度，
-        //   之后再来一格就变成"第一格有余量、第二格只有 min" ⇒ 拖不动边界（实测踩到）。
+        // 空间有余时选择最后一个未收起的格子作为弹性项。
         int give = total - sum;
         int elastic = -1;
         for (int i = n - 1; i >= 0; --i) {
@@ -158,8 +149,7 @@ void SplitPane::clamp_now() {
                 }
             }
         }
-        // ★ 2026-09-27：富余分配**按每格上限发放**（0 = 不限），而不是"一股脑给最后一格"。
-        //   顺序仍是"后面的先吃饱"（与原语义一致），只是吃到上限就换下一格（继续往前）。
+        // 富余空间按每格上限发放，0 表示不限制；从后往前分配。
         for (int i = n - 1; i >= 0 && give > 0; --i) {
             if (collapsed_[i]) continue;
             const int cap = (i < static_cast<int>(maxs_.size()) && maxs_[i] > 0) ? maxs_[i]
@@ -170,7 +160,7 @@ void SplitPane::clamp_now() {
             sizes_[i] += take;
             give -= take;
         }
-        // 所有格子都到顶了还有剩 ⇒ 还是给最后一格，保证高度用满（保持旧行为兜底）
+        // 所有格子都达到上限后仍有剩余时，交给最后一个弹性格子。
         if (give > 0 && elastic >= 0) sizes_[elastic] += give;
     }
     ++clamp_count_;

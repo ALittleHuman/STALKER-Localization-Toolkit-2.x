@@ -1,30 +1,13 @@
 # -*- coding: utf-8 -*-
-"""判据 T-07（收口条件①）：**我们的 gzip 产物与参照 `tar2sqfs -c gzip` 逐字节一致**。
+"""gzip 产物与参照 tar2sqfs 逐字节一致的判据。
 
-背景（用户 2026-10-19 裁决）
----------------------------
-「只有往返一致不够，往返只能证明能读回，证明不了产物与**参照同族**」。
-⇒ 本判据做的正是"参照工具造镜像 vs 我们的 writer，逐字节比"。
+A：参照 gzip 镜像与 --pack-sqfs --compressor gzip 逐字节一致；
+B：xz 参照与默认或 xz 产物一致，作为正向对照；
+C：超块 compression 编号分别为 1 与 4。
+参照 tar 必须使用 TarInfo、mtime=0、目录 0755 与文件 0644。
 
-★ 关键细节（第一版踩过）：参照 tar **必须按 1.x `stalker_fs.sqfs_pack` 同款构造** ——
-  `TarInfo` ＋ **mtime=0** ＋ 目录 `0755` / 文件 `0644`。用 Python 的 `tar.add()`（会把磁盘上的
-  真实 mtime/uid 带进去）会造出**不同的元数据**，然后在超块 `@40 bytes_used` 处假红 ——
-  我第一次就是这么误判"和参照对不上"的。
-
-本判据
-------
-A `tar2sqfs -c gzip -q` 参照镜像 vs 我们 `--pack-sqfs --compressor gzip`：**逐字节一致**（含元数据）；
-B 对照：`-c xz` 参照 vs 我们默认（或 `--compressor xz`）：也**逐字节一致**
-  —— 证明"默认路径没被 gzip 改动碰到"，也是本判据自身的**正向对照**；
-C 两次的 `compression` 编号分别是 1 / 4。
-
-前提与 SKIP 口径（用户要求：改动区的专项判据**不能静默 SKIP**）
-------------------------------------------------------------
-缺 `tar2sqfs` 或 CLI 时返回 **2**，并**明确打印缺哪一件** —— 门禁侧按"未覆盖"记账，
-不接受"悄悄跳过"。
-
-退出码：0=绿 / 1=红 / 2=缺前提。
-`--ours-compressor` 只为取证（把它指成 `xz` ⇒ A 必须红，用来证判据有牙）。
+缺少 tar2sqfs 或 CLI 时返回 2 并明确打印缺失项，不静默跳过。
+退出码 0=通过，1=失败，2=缺前提。
 """
 
 from __future__ import annotations
@@ -81,7 +64,7 @@ def build_tree(root: Path) -> None:
 
 
 def build_tar(root: Path, tar_path: Path) -> None:
-    """**1.x `sqfs_pack` 同款**：TarInfo ＋ mtime=0（默认）＋ 目录 0755 / 文件 0644。"""
+    """按参照 sqfs_pack 构造：TarInfo、mtime=0、目录 0755、文件 0644。"""
     with tarfile.open(tar_path, "w") as tar:
         for rel in ["."] + sorted(FILES):
             if rel == ".":

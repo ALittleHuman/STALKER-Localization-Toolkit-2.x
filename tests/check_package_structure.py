@@ -1,24 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据（决策 4 的 **A 半**）：发行包"分类计划"必须落成约定形态。
+"""发行包分类计划判据。
 
-用户 2026-10-19/20 口径
-----------------------
-「不要让夹具去『模拟整个 package.ps1』，那会变成第二套打包逻辑。给 `package.ps1` 加一个
-`-PlanOnly`：只读源清单，输出『每个文件落到哪』的 JSON，不复制、不写盘。然后用临时目录造一个
-假舞台跑它，断言：根目录散文件 ≤ 12；`logs\\`、`user.ltx` 不在计划里；`python314.dll` 留在根；
-`.pyd` 进 `python\\`；ffmpeg 进 `bin\\`；`version.txt` 有 `layout=bin+python`。
-这条 step 叫 `package-structure`，与将来的 `package-real` 分开。
-★ `package-structure` 绿**不代表包能发**；`package-real` 没跑，release 档记阻塞。」
+通过 package.ps1 的 -PlanOnly 输出判定：计划可解析、layout 为 bin+python、
+根目录散文件不超过 12；logs 与 user.ltx 被排除；
+运行库留在根，pyd 进 python，ffmpeg 进 bin；
+并检查 layout 写入 version.txt。
 
-本判据做的正是上面这几条，全部**通过 `-PlanOnly` 的真实输出**判定（不复制、不写盘）：
-A 计划 JSON 能解析、`layout=bin+python`、`root_files ≤ 12`；
-B `logs\\*` 与 `user.ltx` 在 `excluded` 里（运行期产物不进包）；
-C `python314.dll` / `python3.dll` / `vcruntime140.dll` / `Qt6Core.dll` 留在根；
-D `*.pyd` 与 `python3*.zip`/`_pth`/`python.exe`/`sqlite3.dll` 等进 `python\\`；
-E `ffmpeg.exe` / `ffprobe.exe` / `download_ffmpeg.py` 进 `bin\\`；
-F 静态锁：`package.ps1` 里那条 `layout=bin+python` 真的会写进 `version.txt`。
-
-退出码：0=绿 / 1=红 / 2=缺前提（powershell 或 package.ps1 不在）。
+退出码 0=通过，1=失败，2=缺前提。
 """
 
 from __future__ import annotations

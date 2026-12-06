@@ -1,33 +1,13 @@
 # -*- coding: utf-8 -*-
-r"""判据 A-5：`pack_db` 的失败信号**不许依赖可选出参**（第三方审计 T-04／HanaAgent 2026-10-18）。
+r"""pack_db 的失败信号不得依赖可选错误出参。
 
-事实（本仓代码核，逐行）：
-  · `src/engine/fs/db.cpp::build_header()` 的两条 4 GiB 窄化检查（单条目 `data.size()` /
-    累计偏移 `off`）**无条件**执行并 `return {}`（P17-68 已从 opt-in 改成无条件）；
-  · 但 `pack_db()` 的中止条件写成了 `if (error != nullptr && !error->empty()) return {};`
-    ⇒ `error == nullptr` 的调用方（本仓 smoke 里就有 `pack_db(items, fmt)`）拿到的是
-    **空包头 ＋ 完整数据块** 的包：LZHUF 编码一个空 header，再拼上数据区 ——
-    「能打开、但一个条目都没有」，比崩掉更难查；
-  · `db.h` 的注释还写着「给了它（非 `nullptr`）**才启用**检查」（opt-in），
-    与 `.cpp` 里「检查已改成无条件」（P17-68）**互相矛盾** —— 审计把这两句都点了出来。
+断言 build_header 的两条检查带 return {} 并设置失败标志；
+pack_db 仅依据 header_ok 中止且中止发生在编码前；
+db.h 与 db.cpp 的注释不得再出现 opt-in 说法；
+运行时以 --pack-db 打包后 --dump 回读，条目名与尺寸须与输入一致。
 
-★ 为什么 A/B/C 只能静态判（写在判据头上，免得后人误以为"没验就算过"）：
-  两条检查都要**真的持有 4 GiB 数据**才可能触发（`DbPackItem::data` 是实体 `std::vector`，
-  `resize` 就是真分配），门禁里不可能跑。这里判的是**失败信号的形状** ——
-  它是不是"看返回值"而不是"看某个调用方给没给出参"。与 P17-83 的口径一致：
-  能静态判的一律静态判，并且写清守的是什么。
-
-断言：
-  A `build_header` 的两条检查各带 `return {}`，且都**置了失败标志**（计数 == 2）；
-  B `pack_db` 的中止**只看** build_header 的成功标志：体里必须有 `if (!header_ok)`，
-    且**不许**再出现把 `error` 当闸门的形态（`error != nullptr && !error->empty()`）；
-  C 中止必须在 `lzhuf_encode` **之前**（不许先压包、再回头说失败）；
-  D `db.h`／`db.cpp` 里 pack_db 的注释**不许**再出现「才启用」类 opt-in 说法
-    （★ 这一条查的就是**注释文字本身**，所以用原文、不去注释 —— P17-83 教训 ①）；
-  E 运行时**正控**：CLI `--pack-db xdb` 建的小树，`--dump` 回读的条目名与尺寸必须与输入一致
-    （证明"把信号从出参挪到返回值"没有弄坏正常路径）。
-
-退出码：0=绿 / 1=判据不成立 / 2=缺 CLI 构建产物（E 那条没跑成 ⇒ 不假装通过）。
+A/B/C 只能静态判断，因为触发需要真实的 4 GiB 数据。
+退出码 0=通过，1=断言不成立，2=缺 CLI 产物。
 """
 import re
 import subprocess
@@ -61,11 +41,10 @@ def want(cond: bool, label: str, detail: str = "") -> bool:
 def pack_db_comment_in_header(raw: str) -> str:
     """`db.h` 里 pack_db 那段注释（从「封包（写路径）」到声明结束）。"""
     a = raw.find("// 封包（写路径）")
-    # ★ 2026-10-24（batch-3 / 3a）：`pack_db` 多了两个**默认参数**（duplicates / strict）
-    #   ⇒ 声明不再以 `std::string* error = nullptr);` 结尾。锚点跟着签名走（判据不许因签名演进而静默失效）。
+    # 签名新增 duplicates 与 strict 默认参数，锚点跟随最新签名
     b = raw.find("bool strict = false);")
     if b < 0:
-        b = raw.find("std::string* error = nullptr);")   # 兼容旧签名（回滚时仍能判）
+        b = raw.find("std::string* error = nullptr);")   # 兼容历史签名
     if a < 0 or b < 0 or b <= a:
         return ""
     return raw[a:b]
@@ -89,7 +68,7 @@ def main() -> int:
     src = strip_comments(src_raw)
 
     # ── A：build_header 的两条检查都置失败标志 ─────────────────────
-    #    ★ 签名要抓**函数头**（`function_body` 从花括号起，天然不含参数表）
+    #    签名取自函数头，function_body 从花括号起，不含参数表
     sig = re.search(r"std::vector\s*<\s*uint8_t\s*>\s*build_header\s*\((.*?)\)\s*\{", src, re.S)
     want(sig is not None, "A0 抓到 build_header 的定义（抓不到 = 判据自己失效，红）")
     want(sig is not None and re.search(r"bool\s*\*\s*ok", sig.group(1)) is not None,

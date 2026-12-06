@@ -1,15 +1,9 @@
 # -*- coding: utf-8 -*-
-"""版本身份四路一致 + 拒重打 + 半成品检测（HA/DSH 2026-11-04）。
+"""版本身份四路一致、拒绝重打与半成品检测。
 
-BETA.103 的缝：`current` 前进而 `version.h` 同值 ⇒ 写回判"没改变字节" ⇒ 回滚判"没写过"
-⇒ 序号被吃掉 ⇒ 靠"直接打下一号"绕过 ⇒ 留下半成品目录。
-
-本判据钉死四路身份：
-  ① version.json 的 current.index
-  ② version.h 的 kBuildNumber
-  ③ 构建出的 exe 自报 build=（`--exe-version`）
-  ④ 包内 version.txt 的序号
-另加：同号重打必须拒绝且三件套一个字节不动；dist 下不许有"缺 version.txt / 缺 exe"的半成品。
+核对 version.json 的 current.index、version.h 的 kBuildNumber、
+exe 自报 build 与包内 version.txt 序号。
+同号重打必须拒绝且不改动三件套；dist 下不得存在缺 version.txt 或 exe 的半成品。
 """
 from __future__ import annotations
 
@@ -48,7 +42,7 @@ def main() -> int:
     store = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
     cur = store["current"]
     idx = int(cur["index"])
-    # 模型 C（2026-11-20）：版本身份是**全局构建号** build_counter；current.index 只是通道内序号。
+    # 版本身份使用全局构建号 build_counter，current.index 仅为通道内序号
     build_counter = int(json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
                         .get("build_counter", 0))
     pre = cur["prerelease"]
@@ -83,9 +77,8 @@ def main() -> int:
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out2 = p2.stdout.decode("utf-8", "replace")
     after = (sha(ROOT / "version.json"), sha(ROOT / "include" / "xrkit" / "core" / "version.h"))
-    # ★ 2026-11-20（模型 C）：重打会被两道守卫之一拒掉——
-    #   ① 同号已存在 ⇒「拒绝重打」；② CLI 自身版本与目标身份不符 ⇒「版本不匹配」。
-    #   两者都算"拒了"，关键是下面这条"三件套一个字节都没动"。
+    # 重打被两道守卫之一拒绝：同号已存在或 CLI 版本与目标身份不符；
+    # 两种都算拒绝，关键要求三件套保持不变。
     _refusals = ("拒绝重打", "版本不匹配")
     refused = p2.returncode != 0 and any(k in out2 for k in _refusals)
     (ok if refused else fail)("重打被拒（rc=%d，命中=%s；模型 C 下同号/版本不符都算）"

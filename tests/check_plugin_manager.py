@@ -105,7 +105,7 @@ def main() -> int:
         rc, out = run(CLI, ["--py-plugins", str(plugins)])
         want("errors=1" in out, "重新启用后坏插件才会被 import（对照）", out.splitlines()[:2])
 
-        # ★ P0-1：静态扫描不可用（CLI/CPython 起不来）⇒ 退化为文件名列表，仍可禁用坏插件。
+        # P0-1：静态扫描不可用时退化为文件名列表，仍可禁用异常插件
         fallback_dir = work / "plugins_noscan"
         fallback_dir.mkdir()
         (fallback_dir / "break.py").write_text(

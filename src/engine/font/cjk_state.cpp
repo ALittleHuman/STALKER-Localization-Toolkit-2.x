@@ -11,9 +11,7 @@
 namespace xrkit::engine::font {
 
 const char* cjk_sample() {
-    // 1.x `CJK_SAMPLE`（**判据的一部分，不许随手改**）：必须混入**简体特有**的字 ——
-    // 老样本"永你好汉化测"里 永/你/好/化 日文字体也有，于是"不同 bbox 数 > 1"
-    // 照样判 ✓ 中文，而预览里那几个字是整字宽空洞（用户实测的矛盾）。
+    // 样本必须包含简体特有字，避免日文字体因共享字形被误判为中文。
     return "永你好汉化测试这说们书见风";
 }
 
@@ -59,7 +57,7 @@ CjkFontCheck classify_cjk_font(const std::string& font_path, int pixel_size) {
     std::set<std::array<int, 4>> boxes;
     bool saw_missing = false;
 
-    // 一次打开字体，批量取所有样本（修前每个码位都重读整份字体 ⇒ 字体选择器打开即卡死）。
+    // 一次打开字体并批量读取所有样本。
     std::vector<GlyphMaskInfo> infos;
     if (!glyph_mask_infos(font_path, pixel_size, cps, infos) || infos.size() != cps.size()) {
         check.state = CjkFontState::Unknown;
@@ -73,7 +71,7 @@ CjkFontCheck classify_cjk_font(const std::string& font_path, int pixel_size) {
             return check;
         }
         if (!info.has_ink) {
-            // 1.x 在**第一个**缺字处就短路：先把"缺哪些字 / 哪些能用繁体顶"算全，再定态
+            // 记录缺字；随后计算可用的繁体替代字形。
             saw_missing = true;
             break;
         }
@@ -81,8 +79,7 @@ CjkFontCheck classify_cjk_font(const std::string& font_path, int pixel_size) {
     }
 
     if (saw_missing) {
-        // `sample_missing` + `sample_fallback`：缺的字里有哪些能用繁体字形顶上
-        //（判据是该字在表里有繁体替代**且字体真画得出那个繁体**）
+        // 统计缺字，并检查字体是否画得出对应的繁体替代字形。
         std::vector<uint32_t> missing_cps;
         std::vector<uint32_t> alt_cps;
         for (size_t i = 0; i < cps.size(); ++i) {
@@ -101,8 +98,7 @@ CjkFontCheck classify_cjk_font(const std::string& font_path, int pixel_size) {
                 check.fallbacks[simplified] = utf8_of(alt_cps[i]);
             }
         }
-        // ★ 照**代码**：`return "japanese" if sample_fallback(path) else "missing"` ——
-        //   非空即可（只要有一个缺字能补就判 japanese），不是"全都能补"。
+        // 只要存在可用的繁体替代字形，就判为日语字体，否则判为缺字。
         check.state = check.fallbacks.empty() ? CjkFontState::Missing : CjkFontState::Japanese;
         return check;
     }

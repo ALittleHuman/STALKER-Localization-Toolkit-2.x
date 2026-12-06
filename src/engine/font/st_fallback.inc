@@ -1,11 +1,10 @@
 // 本文件由 tools/gen_font_tables.py 生成，请勿手改。
-// 数据源：1.x font_pack/st_fallback.json（sha256 d2bc3e5e663fa1e008122e2ce397db6aabff5aff4f2f77b3941bcfcbe312aab9）
+// 数据源：参照实现 font_pack/st_fallback.json（sha256 d2bc3e5e663fa1e008122e2ce397db6aabff5aff4f2f77b3941bcfcbe312aab9）
 //   _source: OpenCC data/dictionary/STCharacters.txt @master (https://github.com/BYVoid/OpenCC)
 //   _license: Apache-2.0 (OpenCC). 本文件是 STCharacters.txt 的**派生**数据，非原件。
 //   _transform: 只保留 BMP 内 CJK（U+3400-4DBF / U+4E00-9FFF / U+F900-FAFF）的**单字**条目；若繁体候选里含原字本身（说明该字在繁体里照用，如 干/后/里/台/表/丑/只），则**不收录**（保守规则：宁可不换，不可换错）；否则取第一个候选。源文件 4012 条单字条目，收录 2640 条，因"原字亦合法"排除 203 条。
 //
-// 用法（1.x render_font）：某字在该字体里**没有字形**（`mask.bbox() is None`）时，
-// 用它的繁体字形补上，**码位不变** —— 引擎仍按原码位索引槽位。
+// 用法：某字在该字体里没有字形时，用它的繁体字形补上，码位保持不变。
 // 表里已排除「繁体里照用原字」的条目（干/后/里/台/表/丑/只…），否则替换必错。
 // 升序，按 `from` 二分。
 

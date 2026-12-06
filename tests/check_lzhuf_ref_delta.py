@@ -1,15 +1,9 @@
 # -*- coding: utf-8 -*-
-r"""判据：`lzhuf_ref.c` 与参照源 `docs/reference/lzhuf_dll.c` 的**分叉必须是已知的那三条**。
+r"""检查 lzhuf_ref.c 与参照源的分叉是否仅为已知的三条。
 
-★ 为什么要有这条（复审计 09 分册 ⑤）：
-  文件头原写「逐字复制自 `docs/reference/lzhuf_dll.c`，**仅**把 EXPORT 置空」——
-  而实际有三条改动（EXPORT、P17-59 端序/对齐、P17-115 共享宏）⇒ **自述与代码脱同源**，
-  且**没有任何判据比对两份文件** ⇒ 将来谁再悄悄改一处，没人会发现。
-
-★ 口径：比的是**代码**（去注释、压空白），不是注释 —— 本仓的历史就是"注释说 A、代码是 B"。
-★ 判红形状：差异集合 ≠ 冻结的白名单 ⇒ 红，并**把实际差异打出来**（可诊断，不是干巴巴一句不符）。
-★ 收敛条件：若哪天真的要与参照源**重新同步**（连这三条也回退），就把白名单清零 ——
-  那时"空差异"本身就是正确的期望值。
+比较去除注释并压缩空白后的代码；差异集合必须等于冻结白名单，
+否则判红并输出实际差异。
+若与参照源重新同步，应将白名单清零。
 """
 import re
 import sys
@@ -19,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REF = ROOT / "docs" / "reference" / "lzhuf_dll.c"
 IMPL = ROOT / "src" / "engine" / "fs" / "lzhuf_ref.c"
 
-# ── 冻结的差异白名单（2026-10-16 取证：8 行删 / 12 行增，逐行逐字）──────────
+# 冻结的差异白名单：8 行删除、12 行新增
 #  来源：① EXPORT 置空（原设计）② P17-59（01 F-19）端序/对齐 ③ P17-115（N-01）共享宏
 ONLY_IN_REF = [
     "#ifdef _WIN32",
@@ -82,7 +76,7 @@ def code_lines(path: Path) -> list:
 
 
 def main() -> int:
-    print("== lzhuf_ref.c ↔ 参照源：分叉必须只有已知的三条（复审计 09 分册 ⑤）==")
+    print("== lzhuf_ref.c 与参照源：分叉应仅为已知的三条 ==")
     for p in (REF, IMPL):
         if not p.is_file():
             print("LZHUF-DELTA skip 缺文件：%s（判据没跑成，不是通过）" % p.relative_to(ROOT))

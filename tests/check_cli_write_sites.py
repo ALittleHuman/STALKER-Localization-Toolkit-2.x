@@ -50,10 +50,7 @@ def main() -> int:
     text = SRC.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
 
-    # ★★ C2 修正（2026-10-24）：**不再用"区间 > 2000 行"这种尺寸守卫** ——
-    #   那是"按距离猜结构"，函数变长/变短都可能误判（同一类坑在 check_when_value_types 的
-    #   `[:4000]`、check_cli_exit_codes 的 LOOKBACK 上都出现过）。改用仓里现成的
-    #   `tests/_cpp_source.py::function_body()` 精确切函数体。
+    # 不使用固定行数窗口，改用 _cpp_source.function_body 精确切分函数体
     sys.path.insert(0, str(ROOT / "tests"))
     from _cpp_source import function_body  # noqa: PLC0415
     body = function_body(text, "int run_cli(")
@@ -70,9 +67,8 @@ def main() -> int:
     check(any("enum class CliWriteStatus" in l for l in lines),
           "`CliWriteStatus` 状态枚举存在（helper 只返回状态、不打印）")
 
-    # ★★ H6c 的静态锁（**不需要造磁盘满**）：每一次 `write_cli_output(...)` 的返回值都必须被判断。
-    #   做法：把 `const CliWriteStatus X = write_cli_output(` 形式取出变量名，要求后面出现 `X ==`/`X !=`
-    #   （或调用点本身就带比较）。这样"写失败静默打印 ok"这类回归会当场变红。
+    # 每次 write_cli_output 的返回值都必须被判断：
+    # 取出状态变量名，要求后续存在 == 或 != 比较
     import re  # noqa: PLC0415
     unchecked = []
     for idx, line in enumerate(lines):
@@ -93,7 +89,7 @@ def main() -> int:
     check(not unchecked, "每一次 `write_cli_output(...)` 的返回值都被判断（H6c 的静态锁）",
           "；".join(unchecked[:6]))
 
-    # ★★ C2 的静态锁：`--font-render` 的删除分支必须被"本次新建"包住（覆盖场景不许删）
+    # --font-render 的删除分支必须受本次新建标志保护
     fr = function_body(text, 'if (action == "--font-render")')
     if fr:
         has_created = "created_dds" in fr

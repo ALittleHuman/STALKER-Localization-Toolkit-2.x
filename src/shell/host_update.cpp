@@ -165,10 +165,7 @@ bool parse_update_payload(const std::string& body, bool allow_test, AppUpdateInf
         out->version = obj.value(QStringLiteral("tag_name")).toString().trimmed();
         out->packages.clear();
         out->sha256.clear();
-        // ★ 2026-11-22：一个 Release 可能有多个 zip（例如 `254.zip` 与别的附件）。
-        //   修前把所有 zip 的镜像都收进 packages、却只取**第一个**的 digest ⇒
-        //   下载走到第二个 zip 时校验必然对不上（或装错包）。
-        //   现在：优先挑**版本号 build 对得上**的那个 zip，其余忽略；digest 跟着同一个资产走。
+        // Release 可能包含多个 zip，按构建号选择匹配的资产，并让 digest 跟随同一资产。
         struct ZipAsset {
             QString name;
             QString url;
@@ -256,7 +253,7 @@ bool parse_update_payload(const std::string& body, bool allow_test, AppUpdateInf
         }
         return true;
     }
-    // 旧清单兜底（测试注入 XRKIT_APP_UPDATE_URL 仍可用）
+    // 早期清单兜底，测试注入 XRKIT_APP_UPDATE_URL 仍可用
     info->version = obj.value(QStringLiteral("version")).toString().trimmed();
     const QString single = obj.value(QStringLiteral("package")).toString().trimmed();
     if (!single.isEmpty()) info->packages << package_mirrors(single);
@@ -309,7 +306,7 @@ QString pending_temp_path() {
     return pending_metadata_path() + QStringLiteral(".tmp");
 }
 
-// 读取一个候选槽（current/bak）。committed 允许旧文件缺省（迁移兼容）。
+// 读取候选槽（current 或 bak），committed 字段允许缺省以兼容迁移。
 bool read_pending_file(const QString& path, AppUpdatePending* out, int* generation) {
     if (out == nullptr) return false;
     QFile file(path);

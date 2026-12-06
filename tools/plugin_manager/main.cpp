@@ -1,4 +1,4 @@
-// ★ 2026-11-10（用户）：**独立进程的插件管理器** —— 本体崩了/被插件拖死，它照样能开。
+// 独立进程的插件管理器：主程序崩溃或被插件拖死时仍可启动。
 //
 // 设计红线：
 //   · **绝不 import/执行插件**：清单由 `xrkit_cli --py-plugins-scan`（纯 ast 解析）给出；
@@ -249,8 +249,7 @@ QString status_of(const ScanItem& item, const QVector<ScanItem>& all,
     return xrkit::shell::tr_zh("已启用");
 }
 
-// ★ 2026-11-10（P0-1）：扫描不可用（CLI 缺失 / CPython 起不来 / 解析失败）时的**退化清单**：
-//   只按文件名列出 `.py`，仍然允许启用/禁用 —— 这正是"坏插件把 Python 搞挂"时管理器要能救场的场景。
+// 扫描不可用时退化为按文件名列出 .py，仍可启用或禁用插件
 QVector<ScanItem> fallback_items(const QString& plugins_dir) {
     QVector<ScanItem> out;
     const QDir dir(plugins_dir);
@@ -657,7 +656,7 @@ int main(int argc, char** argv) {
             disable_id = args[++i];
         }
     }
-    // ★ 2026-11-10：`applicationDirPath()` 只有在 QCoreApplication 建好之后才有效。
+    // applicationDirPath() 必须在 QCoreApplication 创建之后才有效
     const bool headless_mode = scan_json || !disable_file.isEmpty() || !enable_file.isEmpty();
     if (headless_mode && plugins_dir.isEmpty()) plugins_dir = default_plugins_dir();
     if (!disable_file.isEmpty() || !enable_file.isEmpty()) {
@@ -693,7 +692,7 @@ int main(int argc, char** argv) {
     if (scan_json) {
         QString json, error;
         if (!run_scan(plugins_dir, &json, &error)) {
-            // ★ P0-1：扫描不可用也输出**文件名清单**（exit 0）—— 调用方仍能禁用坏插件。
+            // 扫描不可用时仍输出文件名清单并返回 0，调用方仍可禁用坏插件
             QJsonArray arr;
             for (const ScanItem& item : fallback_items(plugins_dir)) {
                 QJsonObject obj;

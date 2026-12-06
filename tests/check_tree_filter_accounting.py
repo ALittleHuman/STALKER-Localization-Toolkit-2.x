@@ -1,18 +1,9 @@
 # -*- coding: utf-8 -*-
-"""P-684 / P-767 / P-768 的静态红锁（注入审计 session-ac61aa8a）。
+"""P-684、P-767 与 P-768 的静态锚点锁。
 
-这三条的修复都是"小到没有行为差异"的类型，**没有可靠的外部可观测量**：
-  · P-684 需要"目录读不到"的权限夹具（Windows 上要改 ACL，太重）；
-  · P-767 是删死参数，行为不变；
-  · P-768 是"先累加再清零"改成"源头不计数"，`hits()` 最终值一样。
-所以这里用**源码锚点**做红锁（红线 = 锚点在/不在），并在文件里明写这是静态锚点、
-不是行为证据 —— 注入审计自己骂过"判据只读源码文本"这个盲区，这里如实标注。
-
-红线（修前必须失败）：
-  1. `xml_page.cpp` 必须**读** `report.errors`（P-684）；
-  2. `run_extract` 里必须把遍历错误当失败返回（`walk_errors`）；
-  3. `apply_filter_to` 不许再有 `parent_visible` 形参（P-767）；
-  4. `++hits_` 必须带 `!needle.isEmpty()` 守卫（P-768）。
+这些修复没有可靠的外部可观测量，因此检查源码锚点，而非行为证据。
+红线：xml_page.cpp 必须读取 report.errors；run_extract 必须将遍历错误作为失败返回；
+apply_filter_to 不得保留 parent_visible 形参；++hits_ 必须带 needle 非空守卫。
 """
 from pathlib import Path
 

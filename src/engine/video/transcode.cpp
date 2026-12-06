@@ -3,7 +3,7 @@
 #include "xrkit/core/path.h"
 
 #include <cctype>
-#include <charconv>   // ★ P17-9（02 F-03）：to_chars = 最短往返表示（与 Python repr 同语义）
+#include <charconv>   // to_chars：最短往返表示
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -14,7 +14,7 @@
 namespace xrkit::engine::video {
 namespace {
 
-// 1.x `CODEC_MAP`：mpeg4/xvid/msmpeg4v3 → libxvid；theora → libtheora；表外 → libtheora
+// 参考编码到首选编码器的映射：mpeg4/xvid/msmpeg4v3 → libxvid，其余 → libtheora。
 std::string preferred_encoder(const std::string& reference_codec) {
     static const std::map<std::string, std::string> kMap = {
         {"mpeg4", "libxvid"},
@@ -35,15 +35,7 @@ bool contains(const std::vector<std::string>& values, const std::string& needle)
 
 std::string number(long long value) { return std::to_string(value); }
 
-// 1.x 用 f"{ref_fps}" 拼字符串（`video_ogm_app.py:302` 的 `vf_parts.append(f"fps={ref_fps}")`）：
-// Python 的 f-string 对 float 走的是 **repr**（最短但能往返的十进制表示）——
-//   · 整数帧率写成 "25.0"（不是 "25"）；
-//   · 非整数比写成 24000/1001 = "23.976023976023978"、30000/1001 = "29.97002997002997"。
-// ★★ 2026-10-10（P17-9，审计 02 F-03 Medium）：修前这里用 `%.6g` ——
-//   对 23.976023976023978 只给 "23.976" ⇒ `-vf fps=` 与参考 argv **不等**（门禁 [26] 的
-//   "逐项相等"在非整数帧率样本上必红），产物的时基也跟着变。
-//   现在改用 `std::to_chars`（**最短往返**表示，与 Python repr 同语义）；
-//   尾部再补 ".0" 的老逻辑保持不变（to_chars 对 25.0 给 "25"，Python repr 给 "25.0"）。
+// 帧率文本使用最短往返表示；整数补 .0，非整数保留精确十进制。
 std::string fps_text(double fps) {
     char buffer[64];
     const auto converted = std::to_chars(buffer, buffer + sizeof(buffer) - 1, fps);
@@ -66,15 +58,13 @@ std::string fps_text(double fps) {
 
 std::string pick_video_encoder(const std::string& reference_codec,
                                const std::vector<std::string>& available) {
-    // ★★ P-782：OGM/Ogg 只认 Theora。libxvid / 内置 mpeg4 是编码器可用但容器不接受，
-    //   `-c:v mpeg4 ... .ogm` 会产出坏文件；旧回退链终点偏偏是 mpeg4，且 encoder_warning
-    //   因为 mpeg4 总在而永不触发 ⇒ 坏文件 + 零告警。这里只返回 libtheora / 空。
-    //   参考 codec 只服务 encoder_warning，不参与能不能产。
+    // OGM 只接受 Theora；可用时返回 libtheora，否则返回空。
+    // 参考编码只用于 encoder_warning，不决定能否生成。
     (void)reference_codec;
     return contains(available, "libtheora") ? std::string("libtheora") : std::string();
 }
 
-// ── ★ 2026-10-07（审计补充 F1-2 / F1-3）：输出目标的起跑前守卫 ────────────────
+// 输出目标在启动前的冲突检查。
 namespace {
 
 // 规范化路径比较（`core::path_equals` 做 lexically_normal + 大小写 + 正反斜杠）。
@@ -87,12 +77,11 @@ bool same_path(const std::string& a, const std::string& b) {
 
 OutputConflict check_output_conflict(const TranscodeRequest& request) {
     if (request.output.empty()) return OutputConflict::None;
-    // ① 输出就是源文件：源本身是 .ogm 时默认输出名恰好落在它身上（审计 F1-3 的现场）。
-    //    手打的输出框同理 —— **不区分**是不是默认名。
+    // 输出与源文件相同；不区分是否使用默认输出名。
     if (same_path(request.output, request.input)) return OutputConflict::SameAsSource;
-    // ② 输出就是参考 OGM：参考也是**输入**，`-y` 会把它毁掉。
+    // 输出与参考 OGM 相同；参考文件也是输入，不能被覆盖。
     if (same_path(request.output, request.reference_path)) return OutputConflict::SameAsReference;
-    // ③ 输出是别的已存在文件：覆盖前必须问一次（原来不问就开始 `-y`）。
+    // 输出是已存在的其它文件；覆盖前必须询问。
     std::error_code ec;
     const bool exists = std::filesystem::exists(core::path_from_utf8(request.output), ec);
     if (exists && !ec) return OutputConflict::Exists;
@@ -119,7 +108,7 @@ std::string output_conflict_reason(OutputConflict conflict, const TranscodeReque
 TranscodePlan plan_transcode(const TranscodeRequest& request) {
     TranscodePlan plan;
 
-    // 参考参数（缺省值就是 1.x 的缺省）
+    // 参考参数及缺省值。
     std::string ref_vcodec;
     int ref_w = 0;
     int ref_h = 0;
@@ -144,13 +133,13 @@ TranscodePlan plan_transcode(const TranscodeRequest& request) {
         }
     }
 
-    // ★ P-782：硬失败与软告警拆成两件事（旧 bool 同时表达两件，必然失真）。
+    // 硬失败与软告警分别记录。
     const bool has_theora = contains(request.available_encoders, "libtheora");
     const bool has_vorbis = contains(request.available_encoders, "libvorbis");
     const bool audio_will_encode = !request.source.parsed || request.source.has_audio;
     plan.video_encoder = pick_video_encoder(ref_vcodec, request.available_encoders);
-    // ★ P-782：错误**不提前 return** —— 面板仍要显示"本会怎么写"（scale/fps/码率），
-    //   起跑守卫由「argv 为空 + error 非空」共同决定（见函数末尾）。
+    // 记录错误但不提前返回，面板仍可显示计划使用的参数；
+    // 是否启动由 argv 和 error 共同决定。
     if (!has_theora) {
         plan.error = "本机 ffmpeg 没有 libtheora 编码器，无法产出 OGM（参考编码：" +
                      (ref_vcodec.empty() ? std::string("未知") : ref_vcodec) + "）";
@@ -169,7 +158,7 @@ TranscodePlan plan_transcode(const TranscodeRequest& request) {
     cmd.push_back("-i");
     cmd.push_back(request.input);
 
-    // 视频编码（P-782 之后恒为 libtheora；非 OGM 输出的分支要在这里重新加并在 error 里放行）
+    // 视频编码固定使用 libtheora；支持其它输出格式时需要同时调整这里和错误检查。
     if (ref_vbitrate > 0) {
         plan.video_bitrate = ref_vbitrate;
         cmd.insert(cmd.end(),
@@ -179,7 +168,7 @@ TranscodePlan plan_transcode(const TranscodeRequest& request) {
                    {"-c:v", "libtheora", "-q:v", "7", "-pix_fmt", "yuv420p", "-g", "30"});
     }
 
-    // 缩放 / 帧率（1.x：源与参考同宽高 ⇒ 取消 scale；fps 差 < 0.01 ⇒ 取消 fps）
+    // 缩放和帧率：与参考一致时省略对应滤镜。
     bool need_scale = ref_w > 0 && ref_h > 0;
     bool need_fps = ref_fps > 0;
     if ((need_scale || need_fps) && src.parsed && src.has_video) {
@@ -193,22 +182,14 @@ TranscodePlan plan_transcode(const TranscodeRequest& request) {
         filter += "fps=" + fps_text(ref_fps);
     }
     if (!filter.empty()) cmd.insert(cmd.end(), {"-vf", filter});
-    // 面板读的是"真的做了什么"，不是"打算做什么" ⇒ 与插入滤镜同一个判据
+    // 面板显示实际应用了哪些滤镜，与实际插入 argv 使用同一判据。
     plan.scale_applied = need_scale;
     plan.fps_applied = need_fps;
 
-    // 音频：只有"源确认无音轨"才 -an；ffprobe 失败 ⇒ 保留音频选项（并置位告警）
-    // 摘要里的音频值 = **真的写进 argv 的那几个数**（-an 时是 0 ⇒ 面板也就不显示音频行，
-    // 与 1.x 一致：1.x 的 `if sa and ra:` 在源无音轨时同样什么都不打印）。
+    // 只有确认源没有音轨时才使用 -an；探测失败时保留音频并设置告警。
+    // 摘要中的音频参数取自实际写入 argv 的值。
     if (!src.parsed) {
-        // ★★ P17-101（审计 `02 F-09`）：**去掉 `&& request.has_reference`**。
-        //   事实（修前）：`= src.parsed == false && request.has_reference;` —— 与审计原话逐字相同。
-        //   查 1.x 本体（`video_ogm_app.py:310-317`）：判据是 **`if src_info is None:`** ——
-        //   它只问"探针失没失败"，**根本不看有没有参考信息**，而且那一支里**必发告警**
-        //   （`log_summary("警告: 无法解析源文件音轨信息，按保留音轨处理（…）", "warn")`）。
-        //   ⇒ "无参考 + 探针失败"这条路上，1.x **告警、我们静默**（位不置）＝"复制了行为、丢了告警"。
-        //   位名本身就是"**探针失败**时保留了音频"⇒ 只要探针失败就该置位（与有无参考无关）。
-        //   ★ 音频那四个数的取值**不变**（仍走参考值/默认值那条已对拍过的路），本批只补告警位。
+        // 探测失败时保留音频并设置告警，与是否有参考无关。
         plan.audio_kept_on_probe_failure = true;
         plan.audio_bitrate = ref_abitrate;
         plan.audio_sample_rate = static_cast<int>(ref_ar);
@@ -230,7 +211,7 @@ TranscodePlan plan_transcode(const TranscodeRequest& request) {
     cmd.push_back("ogg");
     cmd.push_back(request.output);
 
-    // ★ P-782：硬失败 ⇒ argv 清空（调用方据此拒绝起跑）；面板值保留，便于解释原因。
+    // 硬失败时清空 argv，调用方据此拒绝启动；面板值保留用于解释原因。
     if (!plan.error.empty()) plan.argv.clear();
     return plan;
 }
@@ -238,7 +219,7 @@ TranscodePlan plan_transcode(const TranscodeRequest& request) {
 ProgressSample progress_from_line(const std::string& line, double duration_sec) {
     ProgressSample sample;
     if (duration_sec <= 0) return sample;
-    // 1.x 的 `time=(\d+):(\d+):(\d+)\.(\d+)`：手写扫描，语义等价（`search` = 取第一处）
+    // 解析 time=HH:MM:SS.cc，取第一处匹配。
     const std::string key = "time=";
     size_t at = line.find(key);
     while (at != std::string::npos) {
@@ -260,7 +241,7 @@ ProgressSample progress_from_line(const std::string& line, double duration_sec) 
             const double cur = h * 3600.0 + mi * 60.0 + sec + cs / 100.0;
             sample.matched = true;
             const double percent = cur / duration_sec * 100.0;
-            sample.percent = percent < 99.5 ? percent : 99.5;  // 1.x: min(cur/duration*100, 99.5)
+            sample.percent = percent < 99.5 ? percent : 99.5;  // 完成前进度最多到 99.5%
             return sample;
         }
         at = line.find(key, at + key.size());
@@ -268,12 +249,8 @@ ProgressSample progress_from_line(const std::string& line, double duration_sec) 
     return sample;
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ffprobe / ffmpeg 输出解析（1.x `parse_video_info` 的解析段 + `_ensure_encoders`）
-//
-// 为什么这两段在引擎里、而不是在页面里：它们是**纯计算**（文本 → 结构），
-// 放在引擎才能拿"录下来的真输出"直接对拍（页面里就得起进程才能验）。
-// ═══════════════════════════════════════════════════════════════════════════
+// ffprobe / ffmpeg 输出解析。
+// 这里是纯计算，放在引擎中便于用录制的真实输出直接验证。
 namespace {
 
 // ffprobe JSON 需要的那点结构：对象 / 数组 / 字符串 / 数字 / 布尔 / null。
@@ -489,8 +466,7 @@ private:
     size_t pos_ = 0;
 };
 
-// 1.x 一律 `float(...)` / `int(...)`：字段可能是 JSON 数字（`channels`）也可能是
-// **字符串数字**（`bit_rate`、`sample_rate`、`duration`、`size`）⇒ 两种都要认。
+// 数值字段可能是 JSON 数字，也可能是字符串数字，两种都要接受。
 bool as_double(const JValue* value, double& out) {
     if (value == nullptr) return false;
     if (value->kind == JValue::Kind::Number) {
@@ -517,8 +493,8 @@ std::string as_string(const JValue* value) {
     return std::string();
 }
 
-// 1.x：`avg_frame_rate` 优先，缺了用 `r_frame_rate`（再缺才是 "0/1"）；
-// 只认 "num/den" 形态、den != 0 —— 别的形态 1.x 不改 fps（保持 0.0）。
+// 帧率优先读取 avg_frame_rate，缺失时读取 r_frame_rate。
+// 只接受 num/den 且 den 非零；其它形式返回 0。
 double fps_from(const JValue* stream) {
     const JValue* value = stream->find("avg_frame_rate");
     if (value == nullptr) value = stream->find("r_frame_rate");
@@ -578,9 +554,9 @@ std::vector<std::string> parse_encoder_list(const std::string& output) {
         const size_t nl = output.find('\n', start);
         const std::string line =
             output.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
-        // 1.x：`if line.startswith(" V") or line.startswith(" A")`
+        // 只处理以 " V" 或 " A" 开头的行。
         if (line.size() >= 2 && line[0] == ' ' && (line[1] == 'V' || line[1] == 'A')) {
-            // 1.x `line.split()` ⇒ 任意空白切分，取第 2 列
+            // 按任意空白切分，取第 2 列。
             size_t i = 0;
             int field = 0;
             std::string second;

@@ -1,32 +1,14 @@
 # -*- coding: utf-8 -*-
-r"""**探针（只写不跑门禁）** T-07：SquashFS **写侧**压缩器与参照工具逐字节对拍。
+r"""SquashFS 写侧压缩器与参照工具逐字节对拍的探针。
 
-背景（第三方只读审计 T-07 / 用户 2026-10-19 口径）
---------------------------------------------------
-`docs/内部契约.md` 承诺了 gzip/lz4/zstd 之类的压缩选项，而**写侧**只实现了
-**xz**（`squashfs.h` 的原话：与 1.x `sqfs_pack`（tar2sqfs 1.3.2，默认 xz）**sha256 必须相等**）。
-读侧早就有判据：`tests/golden_sqfs_compressors.py` 用 `tar2sqfs -c <压缩器>` 造镜像再用 `--dump`
-读回 —— 它的 docstring 明说**写侧没覆盖**，也写了补写侧的前提（**库版本与压缩参数一致**）。
+用参照工具与项目 writer 压同一批输入，再逐字节比较；相等表示写侧支持该压缩器。
+当前写侧仅实现 xz，其余压缩器会不一致，该探针用于量化差距。
+本文件不进入 run_ci 步骤表，属于待施工项的取证工具。
 
-本探针补的正是那一半，**不塞进读侧判据**（两者判的东西不一样）：
-  ① 用 `golden_sqfs_compressors.make_image()` 造参照镜像（同一批输入、同一参照工具、同一参数）；
-  ② 用**我们的 writer** 压同一批输入；
-  ③ **逐字节比**。相等 ⇒ 写侧支持该压缩器。
+用法：
+    python tests/probe_sqfs_write_compressors.py [--only xz]
 
-⚠ 为什么现在**一定**不通过（这是本探针的结论，不是缺陷）：
-    写侧只有 xz ⇒ 除 xz 外的三种（lzo/gzip/lz4/zstd）必然不等或我们根本不产出。
-    本探针的用途是**把差距钉成数字**：哪几种缺、差多少字节、差在前 4 字节的 magic 还是整块数据。
-
-用法
-----
-    python tests/probe_sqfs_write_compressors.py
-    python tests/probe_sqfs_write_compressors.py --only xz        # 只跑某一种
-    $env:XRKIT_SQFS_BIN = "<squashfs-tools-ng bin 目录>"         # 覆盖参照工具路径
-
-退出码：0=全部一致；1=有差异（**当前是预期**）；2=参照工具/CLI 缺失（外部前提）。
-
-★ 本文件**不进 `run_ci.py` 的 step 表**：它判的是"写侧该不该支持某压缩器"，
-属于**待施工项**的取证工具；等写侧真的支持了，再把它接成门禁步（届时退出码 1 才有意义）。
+退出码 0=全部一致，1=有差异，2=参照工具或 CLI 缺失。
 """
 
 from __future__ import annotations
@@ -56,7 +38,7 @@ COMPRESSORS = ["xz", "lzo", "gzip", "lz4", "zstd"]
 
 # SquashFS 超块里 `compression`（偏移 20，小端 2 字节）的编号 —— 这是"写侧支不支持某压缩器"
 # 的**唯一硬信号**：支不支持，先看这个字节对不对；再看整文件逐字节（那还受参数/元数据影响）。
-# ★ 编号**以参照工具自己的输出为准**（我第一版按记忆写成 lzo=2/lz4=3/zstd=5，被探针当场纠正）：
+# 编号以参照工具的实际输出为准：
 #   tar2sqfs 造出来的超块里 lzo=3 / gzip=1 / lz4=5 / zstd=6 ⇒ 真表是下面这张
 #   （1=GZIP 2=LZMA 3=LZO 4=XZ 5=LZ4 6=ZSTD）。
 COMPRESSOR_ID = {"gzip": 1, "lzma": 2, "lzo": 3, "xz": 4, "lz4": 5, "zstd": 6}
@@ -95,7 +77,7 @@ def make_reference(tar2sqfs: Path, tar_path: Path, image: Path, compressor: str)
     """复用读侧判据的同一手法：`tar2sqfs -c <压缩器> -f <镜像>`。"""
     if image.exists():
         image.unlink()
-    # ★ 与读侧判据**同一个调用形状**：tar 走 **stdin**（把 tar 当额外参数会被当成未知选项 —— 我第一版就撞了）
+    # 与读侧判据相同的调用形状：tar 通过 stdin 传入，不能作为额外参数
     with tar_path.open("rb") as fin:
         proc = subprocess.run([str(tar2sqfs), "-c", compressor, "-f", str(image)],
                               stdin=fin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -191,8 +173,8 @@ def main() -> int:
     print("-" * 66)
     print("PROBE-SQFS-WRITE: %s（一致 %d / 不一致 %d）"
           % ("全部一致" if different == 0 else "有差异", same, different))
-    print("★ 现在的预期是「只有 xz 一致」：写侧尚未实现 gzip/lzo/lz4/zstd（审计 T-07）。")
-    print("★ 接进门禁的前提：写侧真的支持了那些压缩器，且**库版本与压缩参数与参照一致**")
+    print("当前预期仅 xz 一致：写侧尚未实现 gzip、lzo、lz4 与 zstd。")
+    print("接入门禁的前提：写侧确实支持这些压缩器，且库版本与压缩参数和参照一致")
     print("  （否则逐字节对拍会因参数差异假红 —— 见 `golden_sqfs_compressors.py` docstring）。")
     return 0 if different == 0 else 1
 

@@ -1,60 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""判红锁：SquashFS **读侧**三条「打开畸形/恶意包即挂」的 DoS（审计 01 F-01 / F-02 / F-03，均 High）。
+r"""SquashFS 读侧 DoS 回归锁：目录项成环、xz 字典炸弹与伪造 block_size。
 
-为什么要有这个脚本 —— 三条都不是"功能没写"，而是"**闸确实在别处**、这三条边界上不成立"：
-只有特定镜像头/特定目录项才能触发，真机语料一个样本都没有，所以只能现造最小夹具，
-而且必须**红/绿两向可判**（修复前红、修复后绿），否则就是自我安慰。
+三条判据均要求明确拒绝并给出理由，且不得留下半成品；
+另以正常镜像验证不受影响，用垃圾文件验证拒因不同。
+子进程受 Job Object 内存硬闸与墙钟超时保护，该闸不参与判定。
+selfcheck 为每条断言提供反例，反例不通过则脚本判失败。
 
-① **F-01 目录项成环**（`src/engine/fs/squashfs.cpp` 的 `Image::list()`）：
-   修前用"栈 + 前缀"展开目录树，**无条件压栈**、没有 visited 集 / 深度上限 / 条目上限 ⇒
-   目录项指回自己（或祖先）就无限展开 `a/a/a/…`：路径串总量按层数平方涨（实测 6 s 就吃到
-   1.2 GiB、23 s 到 2 GiB 硬闸），既卡死又烧内存。修后＝"目录项成环/回指"明确报错。
-   夹具 A＝自造镜像，根目录里放一条 `("a", 0, K_TYPE_DIR)` —— `child_ref=(sblk<<16)|e_off=0`
-   正好指回根 inode 自己；另放一条正常文件条目做对照。
-
-② **F-02 xz 字典炸弹**（`src/engine/fs/decompress.cpp` 的 xz 分支）：
-   修前把 `memlimit` 置成 `UINT64_MAX` ⇒ 解码器自身那道闸被关掉，`.xz` 块头里声明的
-   `dict_size` 最大可到约 1.5 GiB 且 liblzma 会**真去分配**它；输出缓冲由 `out_capacity`
-   约束，可**管不住解码器内存**。夹具 C＝把元数据块的 xz 流里 LZMA2 的 dict_size 从 8 MiB
-   改到 1.5 GiB（只动这一个字节 + 重算块头 CRC32，数据仍用小字典压的 ⇒ 修前**解压成功**）。
-   修后＝"xz 解码内存超过上限"明确报错。
-
-③ **F-03 超块 block_size 未校验**（`parse_superblock` + fragment 解压那条路）：
-   修前不校验超块 `block_size`，而 fragment 解压把超块里的 `bs` 直接当**输出容量**传给
-   `decompress_block`，后者第一句是 `out.assign(out_capacity, 0)` ⇒ `block_size=0xFFFFFFFF`
-   时一次性 `assign` 约 4 GiB（实测峰值 4105 MiB、耗时 0.99 s，且**抽出来的文件是"成功"的**）。
-   夹具 B＝超块 `block_size=0xFFFFFFFF` + 一个**带 fragment 的 REG inode**（fragment=0、
-   block_offset=0、size=16）+ 一张 8 字节 fragment 查找表 + 一个装着 16 字节 fragment 条目的
-   元数据块（**压缩态**且长度 ≥4 字节，否则 `src_len==0` 会在巨量分配之前提前返回）。
-   修后＝"超块 block_size 非法…上限="明确报错。
-
-判据（每条都断言"判定 + 理由"，不许靠"反正读不出来"蒙过）：
-  A：`--dump` 必须 ≤20 s 返回、rc≠0、理由含`上限`且属"成环/回指"那一族，且**零产物**；
-     修复前＝子进程不返回（超时/被内存安全线强杀 ⇒ 判红，detail 里写已耗时与峰值）。
-  B：`--extract`（**选它的原因见 `check_big_block` 注释**：只有它走 `read_file_data` 的
-     fragment 那条路）必须 rc≠0、理由含`上限`、峰值 ≪ 1 GiB（量不到就退化成 elapsed 上界）、
-     且**不留半成品输出文件**。修复前＝rc=0「EXTRACT ok」+ 4 GiB 峰值（判红）。
-  C：`--dump` 同样 rc≠0、理由含`上限`且属"字典/内存/xz"那一族；修复前＝rc=0「DUMP ok」
-     + 1.5 GiB 峰值（判红）。另加"**正常镜像不受影响**"：现打一枚正常镜像（writer 用 xz 块）
-     → 抽回来与源文件**逐字节相等**。
-  反向锁：三份夹具都**不是**"随便什么坏文件都会红"——4 字节垃圾文件跑同一命令必须是
-     "明确拒因（rc≠0 且理由非空）"且**不命中本判据的关键词**；另加一条"只有 hsqs magic 的
-     4 字节残缺文件"证明 SquashFS 分支本身也会明确拒它。
-
-自我证明：`selfcheck()` 给上面**每条断言**各喂一个反例（判据谓词与正式判据共用同一份代码），
-  逐条打印；反例不通过 ⇒ 本脚本自己判 fail。其中 xz 那条的反例是**真做出来的**：
-  把篡改后重算好的块头 CRC32 再改坏 ⇒ 独立进程里 liblzma 必须解不出来（证明 CRC 重算是承重的）。
-
-机器安全（判红必须能安全地红）：三条夹具在修前分别会卡死 / 吃 4 GiB / 吃 1.5 GiB，所以每个
-  子进程都套在 Windows **Job Object 的进程内存硬闸**（默认 2 GiB）里跑，并带墙钟超时；
-  这道闸只保证"卡死子进程不会拖垮整机"，**不参与判定**。修前要**完整复现**那 4 GiB 分配
-  （峰值 4105 MiB、rc=0 且抽出 16 字节）就 `--mem-cap-mb 6144`（或 `0` = 不设闸）；
-  实测口径：默认 2 GiB 闸下修前的 F-03 是"撞闸 bad_alloc 崩"（rc=0xC0000409，零理由），
-  一样判红 —— 红的是"没有明确拒因"这条，不是崩法。
-
-输出：`✓` / `✗` 行 + 收尾行 `SQFS-DOS ok …` / `SQFS-DOS fail N 项`；
-退出码 0=全绿、1=有断言不成立、2=外部前提缺失（构建产物／同目录判据原语缺件）。
+输出 SQFS-DOS ok 或 fail 行；退出码 0=通过，1=断言不成立，2=外部前提缺失。
 """
 import argparse
 import copy
@@ -71,7 +24,7 @@ import time
 import zlib
 from pathlib import Path
 
-# ★ 照 run_ci.py 的同一条口径（它自己踩过这个坑）：脚本要**自己**保证可跑，不许依赖外部环境
+# 脚本自行保证可运行，不依赖外部环境
 #   变量。stdout 是管道/控制台而本地编码不是 UTF-8 时，打印 `✓/✗` 会直接 UnicodeEncodeError
 #   ⇒ 退 1 且看不出是哪条断言（本地实测：cp936 控制台下 `print("\u2713")` 就炸）。
 try:
@@ -102,8 +55,8 @@ CLI = DEFAULT_CLI
 KEY = "上限"                     # 三条共用的必需关键词（"明确报错"的证据）
 CYCLE_MARKS = ("成环", "回指", "环")        # F-01 那一族的理由用词
 XZ_MARKS = ("字典", "内存", "xz")           # F-02 那一族的理由用词
-BUDGET_S = 20.0                  # A/C 的墙钟预算：超时 ⇒ 判红（修前就是"不返回"）
-GB_BUDGET_S = 5.0                # B 的"没有 GB 级分配"弱代理（修前 4 GiB 只花 0.99 s，故只是代理）
+BUDGET_S = 20.0                  # A/C 墙钟预算，超时判红
+GB_BUDGET_S = 5.0                # B 的无 GB 级分配弱代理
 GB_PEAK = 1024 * 1024 * 1024     # 直接量：子进程峰值内存必须 ≪ 1 GiB
 DEFAULT_MEM_CAP_MB = 2048        # 子进程内存安全线（Job Object 硬闸，只保机器、不参与判定）
 K_XZ = 4                         # include/xrkit/engine/fs/decompress.h: Compression::Xz = 4
@@ -321,7 +274,7 @@ def run_cli(tool, argv, timeout, mem_cap_mb=DEFAULT_MEM_CAP_MB, cwd=None, watch=
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        killed = "timeout"                  # 卡死 ⇒ 强杀（修前的 F-01 就是这一支）
+        killed = "timeout"                  # 卡死时强杀
         proc.kill()
         out, _ = proc.communicate()
     elapsed = time.monotonic() - t0
@@ -602,7 +555,7 @@ def check_dir_loop(tmp, work):
     p = run_cli("DUMP", ["--dump", str(img)], timeout=BUDGET_S, cwd=sandbox,
                 watch=[tmp / "dir_loop.sqfs.out", tmp / "a", tmp / "ok.txt"])
     want(pred_within_budget(p),
-         "F-01 `--dump` 必须在 %.0f s 内返回（修前＝无限展开 ⇒ 超时/被内存安全线强杀）" % BUDGET_S,
+         "F-01 --dump 必须在 %.0f s 内返回并拒绝" % BUDGET_S,
          p.brief())
     want(pred_rejected(p), "F-01 必须明确拒因：rc≠0 且理由含『上限』",
          p.brief() + "\n" + p.text.strip()[:400])
@@ -614,14 +567,9 @@ def check_dir_loop(tmp, work):
 
 
 def check_big_block(tmp, work):
-    """F-03：`block_size=0xFFFFFFFF` + fragment 那条路 ⇒ 修前一次 `assign` 约 4 GiB。
+    """F-03：伪造 block_size 与 fragment 路径的组合必须被拒绝。
 
-    ★ 为什么选 `--extract`（而不是 `--dump`）：巨量分配发生在 `decompress_block` 的第一句
-      `out.assign(out_capacity, 0)`，而它只在**解压**时被调用。`--dump` 只走 `list()`（读 inode
-      头 + 目录表，全是元数据读），**永远不会**碰 fragment 解压；`--extract` 走
-      `read_entry_file` → `read_file_data`，REG 的 `fragment != K_INVALID_FRAG` 时会调
-      `fragment_entry()` 取条目、再调 `decompress_block(…, static_cast<size_t>(bs), …)`，
-      容量那个参数就是超块里的 `block_size` ⇒ 正好命中。
+    使用 --extract 是因为只有该路径会解压 fragment 并把超块 block_size 作为输出容量。
     """
     print("[F-03] 超块 block_size 未校验：block_size=0xFFFFFFFF + 带 fragment 的 REG inode")
     img = tmp / "big_block.sqfs"
@@ -683,7 +631,7 @@ def check_xz_bomb(tmp, work):
          p.brief() + "\n" + p.text.strip()[:400])
     want(pred_xz_reason(p), "F-02 理由必须属『字典/内存/xz』那一族（把失败钉在解码器内存闸上）",
          p.brief())
-    want(pred_within_budget(p), "F-02 必须在 %.0f s 内返回（修前会真分配 1.5 GiB 字典）" % BUDGET_S,
+    want(pred_within_budget(p), "F-02 必须在 %.0f s 内返回" % BUDGET_S,
          p.brief())
     want(pred_no_gb_alloc(p),
          "F-02 不许发生 GB 级分配（峰值 <1 GiB；量不到峰值就只认 elapsed ≤%.0f s）" % GB_BUDGET_S,
@@ -761,7 +709,7 @@ def selfcheck(c_info):
     """每条断言各喂一个反例：谓词翻不过来 ⇒ 谓词写坏了 ⇒ 本脚本判 fail。
 
     关键口径：**正例一律用合成的"修复后该长什么样"的观测值**，不拿真实运行结果当正例 ——
-    否则"修前红"的时候连自我证明都会跟着红，判据就不再是"红/绿两向可判"了。
+    否则修复后自我证明会误报红，判据失去双向可判性。
     反例分两类：① 突变关键字段（`Probe.dup(...)`）；② **真做出来的**：把 C 夹具那块重算好的
     块头 CRC32 再改坏，独立进程里必须解不出来（证明 CRC 重算是承重的，不是装饰）。
     """
@@ -778,14 +726,14 @@ def selfcheck(c_info):
     junk = Probe(name="synthetic-junk", rc=1, elapsed=0.01,
                  reason="认不出这个包的格式（DB 自洽判定有歧义；或它就是加密包/需要解密插件）")
     normal = Probe(name="synthetic-normal", rc=0, elapsed=0.01, reason=None)
-    # 修前实测值（留着当反例的真值）：F-03 峰值 4105 MiB / F-02 峰值 1540 MiB、都"成功"、零理由
+    # 反例真值：F-03 峰值 4105 MiB，F-02 峰值 1540 MiB
     b_pre = Probe(name="pre-fix-F-03", rc=0, elapsed=0.99, peak=4105 * 1024 ** 2, reason=None)
     c_pre = Probe(name="pre-fix-F-02", rc=0, elapsed=0.01, peak=1540 * 1024 ** 2, reason=None)
 
     # ① 「明确拒因」：关键词换成不可能出现的串 / rc=0 且零理由 ⇒ 必须变红
     want(pred_rejected(a) and not pred_rejected(a.dup(reason="Zzz-永不出现的串"))
          and not pred_rejected(c_pre),
-         "反例自证①：`上限` 换成不可能出现的串 / rc=0 且零理由（修前原样）⇒ 必须判红",
+         "反例自证①：理由不含上限串，或 rc=0 且无理由 ⇒ 必须判红",
          "pos=%s neg_key=%s neg_rc0=%s"
          % (pred_rejected(a), pred_rejected(a.dup(reason="Zzz")), pred_rejected(c_pre)))
     # ② 预算：被超时强杀 / elapsed 超预算 ⇒ 必须变红
@@ -795,18 +743,18 @@ def selfcheck(c_info):
          "pos=%s neg_killed=%s neg_slow=%s"
          % (pred_within_budget(a), pred_within_budget(a.dup(killed="timeout", elapsed=20.0)),
             pred_within_budget(a.dup(elapsed=BUDGET_S + 5))))
-    # ③ GB 级分配：真值取自修前实测（F-03 峰值 4105 MiB / F-02 峰值 1540 MiB）⇒ 必须判红
+    # GB 级分配：反例取 F-03 的 4105 MiB 与 F-02 的 1540 MiB
     want(pred_no_gb_alloc(b) and not pred_no_gb_alloc(b_pre)
          and not pred_no_gb_alloc(c_pre)
          and not pred_no_gb_alloc(b.dup(peak=8 * 1024 ** 2, elapsed=GB_BUDGET_S + 1)),
-         "反例自证③：峰值 4105 MiB / 1540 MiB（修前实测）或 elapsed 超上界 ⇒ 必须判红",
+         "反例自证③：峰值 4105 MiB 或 1540 MiB，或耗时超上界 ⇒ 必须判红",
          "pos=%s neg_4105=%s neg_1540=%s neg_slow=%s"
          % (pred_no_gb_alloc(b), pred_no_gb_alloc(b_pre), pred_no_gb_alloc(c_pre),
             pred_no_gb_alloc(b.dup(peak=8 * 1024 ** 2, elapsed=GB_BUDGET_S + 1))))
-    # ④ 零产物：留了半成品必须判红（修前 F-03 就是"成功"写出 16 字节）
+    # 零产物：留下半成品必须判红
     want(pred_no_artifacts(a)
          and not pred_no_artifacts(b_pre.dup(artifacts=["f03_out.bin"])),
-         "反例自证④：失败/成功后留了输出文件（修前 F-03 写出 16 字节）⇒ 必须判红",
+         "反例自证④：失败或成功后留下输出文件 ⇒ 必须判红",
          "pos=%s neg=%s" % (pred_no_artifacts(a),
                             pred_no_artifacts(b_pre.dup(artifacts=["f03_out.bin"]))))
     # ⑤ 族别关键词：拿 F-03 的理由去喂 F-01/F-02 的族别谓词 ⇒ 必须变红（两条判据分得开）

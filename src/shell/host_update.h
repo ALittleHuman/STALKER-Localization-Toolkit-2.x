@@ -10,7 +10,7 @@ namespace xrkit::shell {
 
 struct AppUpdateInfo {
     QString version;
-    QString package;      // 兼容旧清单：主地址
+    QString package;      // 兼容早期清单：主地址
     QString sha256;
     QStringList packages;  // 多源：交给 DownloadManager 探测/换源；每个都校验同一个 sha256
 };

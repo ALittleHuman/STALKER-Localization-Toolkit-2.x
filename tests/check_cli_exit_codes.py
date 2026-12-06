@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-r"""判据 C-06：CLI 退出码 3 的**双语义**必须被枚举、钉住、并写进文案（第三方审计 C-06）。
+r"""CLI 退出码 3 的双语义检查：必须枚举、冻结并写入帮助文案。
 
-**事实（本判据现场枚举，不引审计、不引旧批）**
+**事实（本判据现场枚举）**
   `tools/cli/main.cpp` 里 `return kExitUsage;`（＝3）有 **65** 处（`return 3;` 字面量另 1 处），
   但它同时承担**两种语义**：
 
@@ -11,12 +11,9 @@ r"""判据 C-06：CLI 退出码 3 的**双语义**必须被枚举、钉住、并
   | `GUARD_EXISTS` 写盘守卫 | 10 | `--extract`/`--pack-db`/`--decode-text`/`--codec-lossy`/`--decl-fix`/`--sniff`/`--font-render`/`--resample-dump`/`--extract-chars`/`--lzhuf` 的"输出已存在且没 `--force`" | "**我什么都没写**，确认后再来" |
   | `GUARD_CONFIRM` 待用户确认 | 1 | `--convert-batch` 的 `needs_confirm`（P17-87） | "**我一个文件都没转**，由你显式指定后重跑" |
 
-  ★ 用户 2026-10-16 的口径：「我立了 9 个写盘动作的『守卫 ＝ rc 3』，若别处也用 3，
-    **先枚举所有 `kExitUsage` 语义再定，别直接改**」。
-    枚举结果：守卫是 **10** 处（不是 9；`--lzhuf` 与 `--decode-text` 各有一条），
-    另有 `--convert-batch` 一处**待确认**；其余 48 处是真·用法错误（T-07 加过一处 `--compressor` 缺值；决策 1 删 `--plugin-init-rollback` 又少一处）。
-  ★ 结论（本批采用）：**rc 3 的真实含义是「我什么都没做，读我的理由行」** —— 代码一行不动，
-    该改的是**文案**（`--help` 与 `README.md` 只写了「3=用法错误」）。
+  rc 3 的真实含义是「没有执行任何写操作，请阅读理由行」。
+  枚举结果：写盘守卫 10 处，--convert-batch 待确认 1 处，其余为真用法错误。
+  需要修正的是文案：--help 与 README 必须同时写出两种语义。
 
 **断言**
   A **枚举**：每一处 `return kExitUsage;`／`return 3;` 都必须能找到**理由文案**（同函数内、
@@ -49,30 +46,19 @@ README = ROOT / "README.md"
 CLI_EXE = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
 
 LOOKBACK = 25
-# ★ 2026-10-24（Q2）：新增 `--sha256 <文件>` 动作 ⇒ 多一处真·用法错误（缺操作数）
-#   ⇒ USAGE 48 → 49。**按本判据自己的规矩**：增删一处就必须重估口径并改本表，
-#   不是把判据放宽 —— 族的划分没变（缺操作数 = 用法错误）。
-# ★★ 2026-10-26：`--langpack-scan` 缺操作数 ⇒ 新增一处 USAGE（49 → 50）。
-#   按本判据自己的规矩：增删一处就必须重估口径并改本表（不是把判据放宽）。
-# 2026-10-27：`--font-sample` 缺操作数再 +1（50 → 51）。
-# 2026-10-27：`--ixr-build` 两处用法错误（缺操作数 / 未知参数）⇒ 53 → 55。
-# ★ 2026-11-01：USAGE 57→58 —— 新增 `--video-probe-text` 缺操作数（用法错误族）；
-#   按本判据的口径，增删一处 rc=3 必须重估并改表，这里显式记账。
-# ★ 2026-11-03：USAGE 58→60→61 —— 新增 `--snapshot` / `--diff-snapshot` 缺操作数（用法错误族）；
-#   按本判据口径增删一处 rc=3 必须重估并记账。
-# ★ 2026-11-04：USAGE 61→62 —— `--track` 的未知参数（--baseline/--rehash 之外的）
+# 新增或删除 rc=3 返回点时必须重估口径并更新冻结表，不能放宽判据。
+# 历次变化均由新增动作的缺操作数或未知参数引起，语义划分不变。
 FROZEN = {"USAGE": 76, "GUARD_EXISTS": 10, "GUARD_CONFIRM": 1}
-# ★ 2026-11-06（HA 收紧）：**台账只许增加**。减少必须在下表写理由，
-#   否则"重估"会掩盖新加的遗漏（与 smoke_checks 的"只降不升"同一口径）。
+# 台账只允许增加；减少必须在下方写明理由，避免重估掩盖遗漏。
 USAGE_HISTORY = (53, 55, 61, 62, 63, 65, 66, 74, 77, 76)   # 历史冻结值（只追加）
 USAGE_DECREASES = {
-    76: "2026-11-20 --write-version 参数守卫合并（3 改 2，序号变可选）：少一处 kUsage 返回点，语义不变",
-    62: "2026-11-06 --build-font-pack / --ixr-build 退役（两条分支里的用法错误随分支删除），"
+    76: "--write-version 参数守卫合并（3 改 2，序号可选）：少一处 kUsage 返回点，语义不变",
+    62: "--build-font-pack 与 --ixr-build 退役，两条分支的用法错误随之删除；"
         "新入口 --font-pack 的用法错误仍各记一处",
-    63: "2026-11-06 A-min：--merge-glyphs 在位图路径明确报错（新增一处 rc=3）；"
-        "相对峰值 66 仍低 3 —— 差额来自上一条的退役",
-    65: "2026-11-07 --langpack-collect 两条用法错误（缺操作数 / 未知参数）；"
-        "仍低于峰值 66 —— 差额来自 --build-font-pack/--ixr-build 退役",
+    63: "A-min：--merge-glyphs 在位图路径明确报错，新增一处 rc=3；"
+        "相对峰值 66 仍低 3，差额来自上一条的退役",
+    65: "--langpack-collect 两条用法错误（缺操作数 / 未知参数）；"
+        "仍低于峰值 66，差额来自 --build-font-pack 与 --ixr-build 退役",
 }
 
 PROBLEMS: list = []
@@ -106,11 +92,8 @@ def classify(message: str) -> str:
 def action_blocks(lines) -> list[tuple[int, str]]:
     """把 `main.cpp` 切成**动作块**：`if (action == "--xxx")` 到下一个动作/文件尾。
 
-    ★ C0.5（2026-10-24）：本判据原来用**行距启发式**（`LOOKBACK` 往前找最近一条文案），
-      而一次机械替换（11 处写盘点收进 helper，每处缩短 4~5 行）就会把行距全挪掉 ——
-      于是这条门禁会因为"行号变了"而假红/假绿，**和改动对错无关**。
-      现在改成**按动作块**找：同一个 `action == "--X"` 块里的理由文案才算这一处的理由。
-      块边界不随代码行数漂移 ⇒ sweep 之后仍然有效。
+    按动作块查找理由文案：同一 action 块内的文案才算该返回点的理由。
+    块边界不随代码行数漂移。
     """
     blocks = []
     for i, line in enumerate(lines):
@@ -210,7 +193,7 @@ def main() -> int:
 
     want(not unknown, "A 每一处 rc=3 都能按**理由文案**归族（新加的必须归族，否则这张表过期）",
          ("未归族 %d 处：%s" % (len(unknown), unknown[:3])) if unknown else "")
-    # ★ 台账只许增加：比历史最高值低 ⇒ 必须在 USAGE_DECREASES 里写明理由
+    # 台账只允许增加；低于历史最高值时必须写明理由
     peak = max(USAGE_HISTORY)
     if FROZEN["USAGE"] < peak:
         want(FROZEN["USAGE"] in USAGE_DECREASES,
@@ -232,7 +215,7 @@ def main() -> int:
         want("needs_confirm" in near or "CONVERTBATCH stopped" in near,
              "C2 那一处字面量属于 `--convert-batch` 的待确认分支", "行 %d" % ln)
 
-    # D：文案必须写出两种语义（★ 必须在**写着 `3=` 的那一行**上写 —— 别处提一句"守卫"不算）
+    # 文案必须在含 `3=` 的那一行同时写出两种语义
     GUARD_WORDS = ("守卫", "待确认", "拒绝覆盖", "什么都没做", "什么都没写")
 
     def doc_ok(doc: str) -> tuple:
@@ -241,11 +224,7 @@ def main() -> int:
                 return (True, "用法错误" in line, any(w in line for w in GUARD_WORDS))
         return False, False, False
 
-    # `print_usage` 的**全部** `3=` 行（帮助串 ＋ 它头上那段注释）都要写全 ——
-    #   ★ 第一版只判"第一条含 3= 的行"，结果命中了**早已过期的注释**
-    #     （`// … 3 = 用法错误。`），而真正印给用户的帮助串反而没被读到。
-    #   ★ 第二版按**字符**切窗口（±9000 字符）也错了：本文件行很长（中文注释），
-    #     9000 字符到不了帮助串 ⇒ 窗口里一条 `3=` 都没有。改成按**行**切。
+    # 检查 print_usage 区域所有 3= 行，按行切分窗口
     src_lines = text.splitlines()
     i_usage = next((k for k, ln in enumerate(src_lines) if "void print_usage(" in ln), -1)
     usage_region = "\n".join(src_lines[max(0, i_usage - 40):i_usage + 400]) if i_usage >= 0 else ""
@@ -254,7 +233,7 @@ def main() -> int:
          "3=%s 用法错误=%s 守卫/待确认=%s" % (h3, hu, hg))
     stale = [ln.strip()[:80] for ln in usage_region.splitlines()
              if re.search(r"3\s*=\s*", ln) and not any(w in ln for w in GUARD_WORDS)]
-    want(not stale, "D1b `print_usage` 附近**没有**只写「3=用法错误」的旧口径（注释也算）",
+    want(not stale, "D1b print_usage 附近没有只写「3=用法错误」的过期口径（注释也算）",
          ("仍有 %d 行：%s" % (len(stale), stale[:2])) if stale else "")
     r3, ru, rg = doc_ok(readme)
     want(r3 and ru and rg, "D2 `README.md` 的退出码那一行同上（它也是给用户看的表）",

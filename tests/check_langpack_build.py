@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """标准语言包装配（`--langpack-build`）判据 —— XML 校对第三模式「提取文本」的落点。
 
-口径（用户 2026-10-26 逐条）：
+口径：
   ① 文本形式的 XML，**空表也要写**成 `<string_table></string_table>`；
   ② 改写后的 `scripts/`、`configs/gameplay/` 按标准语言包布局摆；
   ③ 每个语言目录一份（`<out>/<lang>/…`）；

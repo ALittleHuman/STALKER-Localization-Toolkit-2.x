@@ -30,7 +30,7 @@ def register(api):
     _mark("register:" + api.plugin_file)
 
     def on_click():
-        # ★ 这一行是"回调真的回到 Python"的**证据**（C++ 侧调 handler ⇒ 走回解释器）
+        # 该标记证明回调确实回到 Python：C++ 侧调用 handler 并重新进入解释器
         _mark("click")
         api.log("夹具插件：命令被调用")
 

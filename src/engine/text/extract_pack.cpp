@@ -29,7 +29,7 @@ fs::path join(const fs::path& a, const std::string& b) { return a / fs::path(b);
 std::string base_name(const fs::path& p) { return p.filename().string(); }
 
 std::string read_small_text(const fs::path& path) {
-    // 2026-11-20（H5）：整文件读走上限（512 MB）
+    // 整文件读取使用统一上限。
     std::string out;
     std::string read_error;
     if (!xrkit::core::read_file_capped(xrkit::core::path_to_utf8(path), out, read_error)) return {};
@@ -43,7 +43,7 @@ std::string lower_ascii(std::string s) {
     return s;
 }
 
-// 从 localization.ltx 读 language = xxx（与页面旧逻辑同一口径；不引入 Qt 正则依赖）
+// 从 localization.ltx 读取 language 值。
 std::string read_language_ltx(const fs::path& cfg_root) {
     const std::string text = read_small_text(cfg_root / "localization.ltx");
     if (text.empty()) return {};

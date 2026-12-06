@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""P17-105 判据：**带日期的"当时快照"文档必须自认是快照**（审计 `03 F-12`）。
+"""带日期的快照文档必须声明自身为快照，且已更正的断言须与实现一致。
 
 事实
 ----
-`03 F-12`：2026-09-27 的控件对照快照大面积过期（三处已被审计点名），
-而且 ★ **没有任何门禁读这两份文档**（控件对照 ＋ 界面待办清单）⇒ 它们可以**无限漂**。
+控件对照快照曾大面积过期，
+且没有门禁读取这两份文档，内容会持续漂移。
 
 口径（分两半，各治一种病）
 --------------------------
 **① "快照"必须自认是快照**：文件名里带日期的文档，文件头必须有"**当时快照 / 不是规格**"
-之类的声明，并**指向当前真源**。否则下一个人会把 2026-09-27 的表格当成今天的验收单。
+之类的声明，并指向当前真源，避免过期表格被当作当前验收单。
 （本仓已有同族的做法：`doc-cite` 守"引用的文档必须存在"；这一条守"过期的文档必须自曝"。）
 
-**② "已更正的断言"必须与实现一致**（防的是"改回旧说法"或"实现被回退"）：
+已更正的断言必须与实现一致：
    · `:62` 转换页六颗按钮 —— 文档行必须**不再**写"缺 5 个"，且 `convert_page.cpp` 里
      `add_action("开始转换")` / `("暂停")` / `("恢复备份")` / `("清空备份")` / `("打开输出")` /
      `("导出统计")` **都在**；
@@ -37,7 +37,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 ROOT = Path(__file__).resolve().parent.parent
-DATED_DOCS = ()   # 历史快照已移出仓库（只留在工作区审计档案）；这里只保留实现侧断言。
+DATED_DOCS = ()   # 历史快照已移出仓库，这里只保留实现侧断言
 CONTROL_DOC = None
 CONVERT_PAGE = ROOT / "src" / "shell" / "pages" / "convert_page.cpp"
 CONTEXT_MENU = ROOT / "src" / "shell" / "plugin_context_menu.cpp"
@@ -62,17 +62,15 @@ def audit_control_doc(doc: str, convert_page: str, context_menu: str) -> list:
 
     做法：把每行按 `|` 切成单元格，**只看"2.x 现状"那一列**（第 3 列），
     并且**先剥掉**」更正说明段（从"（P17-104 更正"到该单元格末尾）——
-    那里引用旧说法是**有意的**（说明"原来写错了什么"）。
+    更正说明中引用原错误说法属于有意保留，不判红。
     """
     problems = []
     claims = []
     for raw in doc.splitlines():
         if not raw.startswith("|"):
             continue
-        # ★ 判据第一版按"固定第 3 格"取「2.x 现状」列 —— 但本文件**列数不一致**
-        #   （有的行把"备注"并进了现状列）⇒ 三格的行会落到"判定"格上 ⇒ **漏判（假绿）**。
-        #   改成"**整行扫**，但先把『（P17-104 更正…）』那段说明剥掉"——
-        #   说明里引用旧说法是**有意的**（讲清"原来写错了什么"），不该判红。
+        # 文档列数不一致，改为整行扫描，并先剥离更正说明段；
+        # 说明中引用原错误说法不判红。
         line = raw
         while True:
             at = line.find("（P17-104 更正")
@@ -90,7 +88,10 @@ def audit_control_doc(doc: str, convert_page: str, context_menu: str) -> list:
             problems.append("控件对照 %s 行的『2.x 现状』还写着「缺 context」" % label)
     # 实现侧对账（三条各自的对象）
     for name in ("开始转换", "暂停", "恢复备份", "清空备份", "打开输出", "导出统计"):
-        if ('add_action(QStringLiteral("%s"))' % name) not in convert_page:
+        wrapped = (r'add_action\((?:[\w:]+::)?(?:QStringLiteral|tr_zh)\("%s"\)\)'
+                   % re.escape(name))
+        if not re.search(wrapped, convert_page) and \
+                ('add_action("%s")' % name) not in convert_page:
             problems.append("convert_page.cpp：找不到按钮「%s」的挂载点" % name)
     if 'menu_items_for(' not in context_menu or '"context"' not in context_menu:
         problems.append("plugin_context_menu.cpp：找不到 `menu_items_for(..., \"context\", ...)`")
@@ -98,8 +99,8 @@ def audit_control_doc(doc: str, convert_page: str, context_menu: str) -> list:
 
 
 def selfcheck() -> tuple:
-    good_head = "> ★★ P17-104 加的口径头：本文是 2026-09-27 的『当时快照』，不是当前规格。"
-    good_doc = ("| 9 | 1.x 七颗 | [开始转换][暂停/继续][恢复备份][清空备份][打开输出][导出统计] "
+    good_head = "> 口径头：本文是历史『当时快照』，不是当前规格。"
+    good_doc = ("| 9 | 参考版七颗 | [开始转换][暂停/继续][恢复备份][清空备份][打开输出][导出统计] "
                 "| ✅（P17-104 更正：本行原写「缺 5 个」） |\n"
                 "| 6 | 主按钮 | [转换为 OGM] 主按钮 "
                 "| ✅（P17-104 更正：本行原写「无按钮…开不了转码」） |\n"
@@ -111,12 +112,12 @@ def selfcheck() -> tuple:
         ("好形状", 0, has_snapshot_header(good_head)
          + audit_control_doc(good_doc, good_conv, good_ctx)),
         ("文件头没自认快照", 1, has_snapshot_header("# 2.0.0 界面控件对照\n> 触发：用户反馈\n")),
-        ("文档又写缺 context（旧说法回来了）", 1,
+        ("文档再次写出缺 context", 1,
          audit_control_doc(good_doc.replace(
              "| 4 | context 槽位 | 有 context | ✅（P17-104 更正：本行原写「缺 context」） |",
              "| 4 | 插件槽位 | ⚠ 缺 context |"), good_conv, good_ctx)),
-        # ★ 反例：**更正说明里引用旧说法不算违规**（这是本判据第一版判错的地方 —— 假红）
-        ("更正说明引用旧说法不算", 0,
+        # 反例：更正说明中引用原错误说法不算违规
+        ("更正说明引用原说法不算", 0,
          audit_control_doc("| 4 | x | 有 context | ✅（P17-104 更正：本行原写「缺 context」） |\n",
                            good_conv, good_ctx)),
         ("实现被回退（按钮少了）", 1,
@@ -134,7 +135,7 @@ def selfcheck() -> tuple:
 
 
 def main() -> int:
-    print("== P17-105：带日期的快照文档必须自认快照 ＋ 已更正的断言必须与实现一致（审计 `03 F-12`）==")
+    print("== 带日期的快照文档必须自认快照，且已更正断言与实现一致 ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()
@@ -171,10 +172,10 @@ def main() -> int:
         print("DATED-DOC fail %d 项不成立" % len(problems))
         return 1
     print("   ✓ docs 下没有带日期的快照文档（历史只放工作区）")
-    print("   ✓ 控件对照里三处已更正的断言**不再出现旧说法**，且实现侧对得上"
+    print("   ✓ 控件对照里三处已更正断言不再出现原错误说法，且实现侧一致"
           "（转换页六颗按钮 / 视频页主按钮 / 插件 context 槽位）")
     print()
-    print("DATED-DOC ok 无历史快照文档 + 已更正断言与实现同源（审计 03 F-12）")
+    print("DATED-DOC ok 无历史快照文档，且已更正断言与实现同源")
     return 0
 
 

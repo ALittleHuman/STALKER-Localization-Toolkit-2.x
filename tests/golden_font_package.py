@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""出包端到端锁（M1-7 第⑦步）：2.x `--build-font-pack` vs 1.x `build_package`。
+"""出包端到端锁：--build-font-pack 产物与参照 build_package 比较。
 
-判据：**整棵产物树逐字节一致** —— 10 个 `ui_font_NN<suffix>.dds/.ini`、
-`config(s)/text/<lang>/*.xml`（无 BOM UTF-8 + 声明改 utf-8）、`fonts.ltx`、`localization.ltx`。
+判据为整棵产物树逐字节一致，包括 10 个 DDS/INI、翻译 XML、fonts.ltx 与 localization.ltx。
 
 输入：一个装有翻译 XML 的目录（用真语料：门禁文本提取步产出的 `*_texts.xml`；没有就
 退回合成语料）。三套游戏版本各跑一遍（`SoC` 用 `config` + 8888，`ClS` 用 `configs` + 8888，
@@ -48,7 +47,7 @@ def load_reference():
 def make_xml_dir() -> Path:
     """装翻译 XML 的目录：真语料（顶层那几个）+ 若干编码/声明边界的合成文件。
 
-    ★ 1.x 的 `build_package` 只扫**顶层** XML（不递归），所以这里只放顶层文件。
+    参照 build_package 只扫描顶层 XML，不递归，因此夹具只放顶层文件。
     """
     d = WORK / "xml_in"
     if d.exists():
@@ -64,10 +63,10 @@ def make_xml_dir() -> Path:
     (d / "decl_gb2312.xml").write_bytes(
         '<?xml version="1.0" encoding="gb2312"?>\n<string_table><string id="b">'
         '<text>声明 gb2312 的汉字</text></string></string_table>\n'.encode("gb18030"))
-    (d / "decl_1251.xml").write_bytes(
+    (d / "decl_cp.xml").write_bytes(
         '<?xml version="1.0" encoding="windows-1251"?>\n<string_table><string id="c">'
         '<text>Объявление 1251</text></string></string_table>\n'.encode("windows-1251"))
-    (d / "no_decl_1251.xml").write_bytes(
+    (d / "no_decl_cp.xml").write_bytes(
         '<string_table><string id="d"><text>Без объявления</text></string></string_table>\n'
         .encode("windows-1251"))
     (d / "decl_none.xml").write_text(
@@ -109,7 +108,7 @@ def main() -> int:
         print("GOLDEN-FONT-PACKAGE: SKIP (cli-missing)")
         return 2
     if not FONT_PACK_PY.is_file():
-        print("!! 找不到 1.x 的 %s" % FONT_PACK_PY)
+        print("!! 找不到参照实现 %s" % FONT_PACK_PY)
         print("GOLDEN-FONT-PACKAGE: SKIP (toolkit-1x-missing)")
         return 2
     font_path = Path(args.font)
@@ -134,7 +133,7 @@ def main() -> int:
                 shutil.rmtree(d)
             d.mkdir(parents=True)
         proc = subprocess.run([str(CLI), "--font-pack", "--ref", "builtin", "--game", game,
-                               "--lang", "chs", "--text-root", str(xml_dir),
+                               "--langs", "chs", "--text-root", str(xml_dir),
                                "--font", str(font_path), "--out", str(ours_dir),
                                "--suffix", "_chs"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -148,7 +147,7 @@ def main() -> int:
                              suffix="_chs", log=None)
         except Exception as exc:  # noqa: BLE001
             failures += 1
-            print("  ✗ %s：1.x 基准失败 %s" % (game, exc))
+            print("  ✗ %s：参照基准失败 %s" % (game, exc))
             continue
 
         ours = tree_digest(ours_dir / "gamedata")
@@ -160,21 +159,21 @@ def main() -> int:
             print("  ✓ %s：整棵产物树 %d 个文件逐字节一致" % (game, len(ref)))
             continue
         failures += 1
-        print("  ✗ %s：产物不一致（我们 %d / 1.x %d 个文件）" % (game, len(ours), len(ref)))
+        print("  ✗ %s：产物不一致（我们 %d / 参照 %d 个文件）" % (game, len(ours), len(ref)))
         for k in only_ours[:10]:
             print("      只在我们：%s" % k)
         for k in only_ref[:10]:
-            print("      只在 1.x：%s" % k)
+            print("      只在参照：%s" % k)
         for k in bad[:10]:
             a = (ours_dir / "gamedata" / k).read_bytes()
             b = (ref_dir / "gamedata" / k).read_bytes()
             off = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]),
                        -1 if len(a) == len(b) else min(len(a), len(b)))
-            print("      不同：%s（我们 %d B / 1.x %d B，首个不同 @%s）"
+            print("      不同：%s（我们 %d B / 参照 %d B，首个不同 @%s）"
                   % (k, len(a), len(b), off))
 
     # ── 字体守卫：拿一个**没有中日韩字形**的字体（tahoma），两边都必须**拒绝**，
-    #    而且**不留半成品 gamedata**（1.x 的守卫跑在建目录之前）。
+    #    且不得留下半成品 gamedata，参照守卫在创建目录前执行。
     guard_font = Path(r"C:\Windows\Fonts\tahoma.ttf")
     if guard_font.is_file():
         guard_dir = WORK / "guard_ours"
@@ -182,7 +181,7 @@ def main() -> int:
             shutil.rmtree(guard_dir)
         guard_dir.mkdir(parents=True)
         proc = subprocess.run([str(CLI), "--font-pack", "--ref", "builtin", "--game", "SoC",
-                               "--lang", "chs", "--text-root", str(xml_dir),
+                               "--langs", "chs", "--text-root", str(xml_dir),
                                "--font", str(guard_font), "--out", str(guard_dir),
                                "--suffix", "_chs"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -201,7 +200,7 @@ def main() -> int:
             print("  ✓ 字体守卫：无中日韩字形的字体两边都拒绝，且都不留半成品 gamedata")
         else:
             failures += 1
-            print("  ✗ 字体守卫：我们拒绝=%s / 1.x 拒绝=%s"
+            print("  ✗ 字体守卫：我们拒绝=%s / 参照拒绝=%s"
                   % (ours_rejected, ref_rejected))
     else:
         print("  (跳过字体守卫检查：没有 %s)" % guard_font)

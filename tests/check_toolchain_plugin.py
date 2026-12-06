@@ -1,17 +1,12 @@
 # -*- coding: utf-8 -*-
-"""P16-1c 判据：**插件页**（`plugins/toolchain_page.py`）经 `api.engine.*` 门面驱动引擎。
+"""插件页经 api.engine 门面驱动引擎的判据。
 
-覆盖两个面板：
-  ① **自动二进制补丁**（`patch_identify` / `patch_apply`）—— 与 1.x 金标准逐条对拍 + 产物逐字节；
-  ② **分区字体**（`font_pack` + `pkg_write_manifest`）—— 与 CLI 参照 `--build-font-pack`
-     **逐字节对拍** + **档位语义**（只出所选档，别的档一个都不许出现）+ **清单台账**逐条核对。
+覆盖自动二进制补丁与分区字体两个面板，分别与金标准或 CLI 参照逐字节对拍，
+并验证档位语义与清单台账。
+通过 --py-plugin-call 调用插件，验证门面、站点表、dict 转换与清单写入整条链。
+产物仅写入 %TEMP% 与 build/。
 
-为什么走插件这条路：P16-1b 的两步走的是 **CLI 动作**；本步走
-`--py-plugin-call … --plugin toolchain_page.py <json>`，证明「门面 + 站点表（插件持有）+
-py_host 的 dict↔结构体转换 + 清单写入」**整条链**都对，而不是只有 CLI 那条路对。
-
-★ 所有产物只写 `%TEMP%` 与 `build/`（绝不在仓库里留产物）。
-输出：`TOOLCHAIN ok …` / `fail …`；退出码 0=绿 / 1=不成立 / 2=外部前提缺件（样本/字体）。
+输出 TOOLCHAIN ok 或 fail；退出码 0/1/2。
 """
 
 import hashlib
@@ -190,7 +185,7 @@ def check_font_panel(cli: Path, problems: list) -> tuple:
     ref_out = work / "ref"
     plug_out = work / "plug"
     ref = subprocess.run([str(cli), "--font-pack", "--ref", "builtin", "--game", "SoC",
-                          "--lang", "chs", "--text-root", str(xml_dir), "--font", font,
+                          "--langs", "chs", "--text-root", str(xml_dir), "--font", font,
                           "--out", str(ref_out), "--only-size", "11"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace",
                          timeout=900)
@@ -225,7 +220,7 @@ def check_font_panel(cli: Path, problems: list) -> tuple:
     if not any("ui_font_11" in k for k in plug_tree):
         problems.append("② 产物里没有 11 档的字库（档位语义的另一面）")
 
-    # 清单台账（★真实形状＝TSV 文本：`# xrkit package manifest v1` + 每行 `rel\tsha256\tsource`）
+    # 清单台账实际为 TSV 文本：首行版本标记，每行 rel、sha256 与 source
     manifest_path = plug_out / "manifest.json"
     total += 1
     if not manifest_path.is_file():
@@ -274,7 +269,7 @@ def check_pipeline_panel(cli: Path, problems: list) -> tuple:
     ref_run = [
         [str(cli), "--extract-text", str(src), str(ref_out), "--prefix", "p16c",
          "--id-prefix", "sgtat_p16c_0", "--clean"],
-        [str(cli), "--font-pack", "--ref", "builtin", "--game", "SoC", "--lang", "chs",
+        [str(cli), "--font-pack", "--ref", "builtin", "--game", "SoC", "--langs", "chs",
          "--text-root", str(ref_out), "--font", font, "--out", str(ref_out),
          "--only-size", "11"],
     ]
@@ -408,7 +403,7 @@ def main() -> int:
     if not samples_present and font_missing and pipe_missing:
         print("TOOLCHAIN skip 样本与字体都缺件（外部前提）")
         return 2
-    print("TOOLCHAIN ok items=%d（面板①：1.x 金标准逐条＋产物逐字节；面板②：CLI 参照逐字节＋档位语义＋清单；"
+    print("TOOLCHAIN ok items=%d（面板①：金标准逐条与产物逐字节；面板②：CLI 参照逐字节、档位语义与清单；"
           "面板③：产线逐字节＋统一清单＋装/还原逐字节回原样）" % items)
     return 0
 

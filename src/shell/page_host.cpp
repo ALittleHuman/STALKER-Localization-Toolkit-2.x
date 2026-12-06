@@ -32,9 +32,7 @@ void PageRegistry::note(const std::string& owner, const std::string& message) {
 
 bool PageRegistry::register_page(const std::string& owner, PageKind kind, PageSpec spec,
                                 PageBuilder builder) {
-    // ★★ P17-88（§四·8② 的**运行期那一半**）：**注册入口对"跨用"当场拒绝** —— 先于其它判据，
-    //   因为"这一页是谁的"是**权限**问题（冒充内置页＝静默夺权），不是格式问题。
-    //   口径（用户 2026-10-09）：「`owner`/`kind` 是权限边界……注册入口对跨用**当场拒绝**」。
+    // 注册入口首先检查 owner 与 kind 是否匹配，防止插件冒充内置页面。
     {
         const bool owner_is_builtin = (owner == kBuiltinPageOwner);
         if (kind == PageKind::Builtin && !owner_is_builtin) {
@@ -83,7 +81,7 @@ bool PageRegistry::register_page(const std::string& owner, PageKind kind, PageSp
 
     PageReg reg;
     reg.owner = owner;
-    reg.kind = kind;   // ★★ P17-88：身份**随注册一起记下**（判据/宿主读它，不再靠哨兵字符串推断）
+    reg.kind = kind;   // 记录页面身份，后续判据直接读取
     reg.spec = std::move(spec);
     reg.builder = std::move(builder);
     reg.seq = next_seq_++;
@@ -126,7 +124,7 @@ const PageReg* PageRegistry::find(const std::string& id) const {
     return nullptr;
 }
 
-// ★★ P17-88：这一页自报的身份。**找不到** ⇒ 按 `Plugin` 返回（保守：未知的东西**不许**算内置页）。
+// 返回页面身份；未知页面按 Plugin 处理。
 PageKind PageRegistry::page_kind(const std::string& id) const {
     const PageReg* reg = find(id);
     return reg == nullptr ? PageKind::Plugin : reg->kind;

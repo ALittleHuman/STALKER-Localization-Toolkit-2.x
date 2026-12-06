@@ -1,18 +1,11 @@
 # -*- coding: utf-8 -*-
-"""无任务壳那条同步路的回归锁（复审计 [High] 的复现/验证）。
+"""无任务壳时同步执行路径的回归锁。
 
-背景：`plugins/toolchain_page.py` 的 `_run_off_ui_thread` 里，`panel is None` 那一支
-（无界面进程 ⇒ 如实退回同步执行）原来写着上一版残留的 `show_holder`（签名里只有 `show`）
-⇒ 重复点长任务按钮就 `NameError` 崩。
+以假 api 令 task_panel 返回 None，实际调用该路径并断言：
+返回 False、heavy 只调用一次、结果回调已执行。
+该判据真实执行代码，可发现仅靠 AST 字符串检查遗漏的未定义名称。
 
-判据做法：用**假 api**（`task_panel` 返回 None）**真调一遍**那条路，断言：
-  · 返回值 False（"没跑 worker"要如实说）；
-  · heavy 被调 **1 次**；
-  · 结果**如实落了回调**（这正是原来崩掉的那一句）。
-退出码 0=绿 / 1=红 / 2=缺前提。★ 它是"名字解析"之外的第二道：**真执行**。
-
-为什么要有它：`check_toolchain_worker.py` 第一版只做 AST 字符串检查
-（"`task_run` 这串在不在"）—— 那种判据**抓不到"名字根本不存在"**，所以 [High] 从那里过去了。
+退出码 0=通过，1=失败，2=缺前提。
 """
 
 from __future__ import annotations
@@ -53,7 +46,7 @@ class FakeApi:
 
 
 def main() -> int:
-    print("== P17-108 无任务壳那条同步路的回归锁（复审计 [High]）==")
+    print("== 无任务壳同步执行路径的回归锁 ==")
     if not PAGE.is_file():
         print("!! 缺夹具页：%s" % PAGE)
         print("SYNC-PATH skip 缺夹具页")
@@ -71,7 +64,7 @@ def main() -> int:
             lambda message: (calls.append(1), "结果文本")[1])
     except NameError as exc:
         print("   ✗ 那条路抛 NameError：%s" % exc)
-        print("SYNC-PATH fail 无壳的同步路又崩了（就是复审计 [High] 的形状）")
+        print("SYNC-PATH fail 无任务壳的同步执行路径再次崩溃")
         return 1
 
     ok = (rc is False and len(calls) == 1 and shown == ["结果文本"])

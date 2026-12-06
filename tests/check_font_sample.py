@@ -1,13 +1,10 @@
 # -*- coding: utf-8 -*-
-"""文本样张（`--font-sample`）判据：预览的**唯一一份**光栅口径。
+"""--font-sample 的文本样张判据。
 
-口径（P3 预览；用户 2026-10-26）：
-  · 插件没有光栅能力 ⇒ 预览必须走引擎（与字库产物同一个 `raster_glyph`）；
-  · 输出 PPM(P6)（Qt `QPixmap::load` 原生支持；不引 PNG/zlib 依赖）；
-  · **缺字只按"字体里没有这个码位"算**（`index==0`）；空格没墨迹**不算缺**（修前算成假红）；
-  · 打不开的字体 ⇒ 退 1 并说出理由（零静默）。
-
-外部前提：系统字体 `arial.ttf`（无中文）与 `NotoSansSC-VF.ttf`（有中文）；缺 ⇒ 退 2。
+预览通过引擎光栅，与字库产物使用同一 raster_glyph；
+输出 PPM P6；缺字仅按码位不存在计数，空格不计为缺字；
+字体无法打开时返回 1 并说明理由。
+需要系统字体 arial.ttf 与 NotoSansSC-VF.ttf，缺失时返回 2。
 """
 from __future__ import annotations
 

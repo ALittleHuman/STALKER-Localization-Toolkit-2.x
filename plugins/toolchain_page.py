@@ -44,7 +44,7 @@ SECTION = "toolchain"
 # 全部偏移都是**文件偏移**（不是 RVA）；本构建里 RVA = 文件偏移 + 0xC00。
 # kind: overwrite（整段换）/ call（等长改写成 `call helper`）/ helper（helper 机码落位）/
 #       preserve（必须逐字节不变）
-# ★ 判定只看"逐项字节内容"，不看差了多少字节。
+# 判定只比较逐项字节内容，不比较差异字节数。
 # ══════════════════════════════════════════════════════════════════════════
 PATCH_SITES = (
     {"id": "imm.cbMultiByte", "kind": "overwrite", "offset": 0x76C7C7, "expect_hex": "02", "patched_hex": "03", "before_hex": "24 28 01 00 00 00 4C 8B C7 48 89 44 24 20 41 B9", "after_hex": "00 00 00 33 D2 B9 E9 FD 00 00 FF 15 08 9E 76 00", "note": "cbMultiByte 立即数 02→03"},
@@ -232,10 +232,7 @@ def headless(api, args):
             return install_package(api, entries, target_root, backup_root)
         return restore_package(api, entries, target_root, backup_root)
     if action == "thread_probe":
-        # ★★ P17-107（审计 `05 PLG-05`）：**"重活能不能搬进 worker"的取证入口**。
-        #   它把六段重活各在**主线程**与**任务壳 worker**里跑一次，报告两边的
-        #   `ui.on_ui_thread()` 取值与引擎调用成败 ⇒ "能不能搬"是**量出来的**，不是猜的。
-        #   （无界面进程里没有任务壳 ⇒ 这条会如实报 unavailable，不假装。）
+        # 线程探针：六段重活分别在主线程和 worker 中执行并报告结果
         return _thread_probe(api)
     return {"ok": False, "error": "未知动作：" + action}
 
@@ -254,10 +251,7 @@ HEAVY_STEPS = (
 def _thread_probe(api):
     """逐段重活：先在主线程跑一次（看 `on_ui_thread`），再进 worker 跑一次。
 
-    ★ 这里**故意用空参数**调引擎：目的不是"跑出正确结果"，而是**量出
-    "这段引擎调用在哪个线程上执行、以及它能不能离开主线程"**（结果正确性由各自的
-    `check_*` 判据管，不归这条管）。空参数只会让引擎很快返回一个错误 ——
-    **"能不能被调用"这件事照样被证明**。
+    使用空参数调用引擎，仅验证调用所在线程与可调用性，不验证结果正确性。
     """
     lines = []
     main_thread = bool(api.ui.on_ui_thread())
@@ -427,24 +421,12 @@ def format_restore(out):
 # 五、界面：一页多标签
 # ══════════════════════════════════════════════════════════════════════════
 def _run_off_ui_thread(api, panel, title, show, heavy):
-    """把**引擎重活**丢到任务壳的 worker 线程上（审计 `05 PLG-05`，★ 用户 2026-10-12 拍板口径 A）。
+    """在任务壳的 worker 线程中执行引擎重活。
 
-    为什么（修前的事实）：本页三块面板的按钮回调**直接在主线程**调 `api.engine.*`
-    （`patch_identify` / `patch_apply` / `font_pack` / `text_extract_dir` / `pkg_install` /
-    `pkg_restore`）—— 那些是**长任务**：跑起来界面就死住（拖不动、日志不刷、取消点不动）。
-
-    通道（**现有通道就够用，产品零改动**）—— 与 `plugins/convert_page.py` **同一套写法**：
-      · `api.ui.task_run(panel, title, worker)`：worker 在**工作线程**里跑，拿
-        `progress(0~100)` / `message(text)` 两个 sink；
-      · ⚠ **worker 里不许碰任何 `api.ui.*` 控件方法**（宿主用 `on_ui_thread()` 挡掉，
-        静默变 no-op —— `convert_page.py` 就踩过这个坑，见那边的注释）；
-      · ⇒ `gather()` **在主线程**把控件值取好交进来；worker 只做**引擎调用 + 纯拼串**，
-        结果经 `message(...)` 回主线程，由 `_on_message` 落控件。
-
-    ★ 口径 A 的边界（**哪些搬不进去**，如实记在批报告里）：
-      · 控件构造 / 取值 / `set_text` / `ask_*` 对话框 / 拖入回调 / `pick_font` 的回调 ——
-        **必须**留在主线程（它们本身就是"和界面交互"）；
-      · 只有"**引擎执行段**"进 worker。
+    长任务（补丁识别与应用、字库生成、文本提取、包安装与恢复）必须离开主线程，
+    否则界面会卡死。使用 api.ui.task_run 提供 worker，worker 只做引擎调用与字符串拼接，
+    控件取值在主线程完成后传入，结果通过 message 回到主线程更新控件。
+    控件构造、取值、对话框与拖入回调等界面交互必须留在主线程。
     """
     def _on_message(text):
         # 回主线程（壳保证排队）⇒ 这里可以碰控件
@@ -455,11 +437,8 @@ def _run_off_ui_thread(api, panel, title, show, heavy):
         api.ui.task_on_message(panel, _on_message)
 
     def worker(progress, message):
-        # ★ 这里在**工作线程**上：不许碰 ui 控件（取值已经在主线程 gather 过了）
-        # ★★ 判据用的**取证位**（P17-107，审计 `05 PLG-05`）：把"这段真的在 worker 上跑"
-        #   记下来 —— 只写"非 UI 线程"时的那一行，所以 marker 里**出现**它就等于
-        #   "重活确实离开了主线程"（不是靠读代码猜）。marker 路径由 `XRKIT_TOOLCHAIN_MARKER`
-        #   环境变量给（不设 ⇒ 不写文件、行为不变）。
+        # 工作线程中不得访问 UI 控件，控件值已在主线程取好
+        # 可通过 XRKIT_TOOLCHAIN_MARKER 记录 worker 执行证据，未设置时不写文件
         marker = os.environ.get("XRKIT_TOOLCHAIN_MARKER", "")
         if marker:
             try:
@@ -475,14 +454,7 @@ def _run_off_ui_thread(api, panel, title, show, heavy):
             message(str(text))
 
     if panel is None:
-        # 没有任务壳（**无界面进程**）⇒ 如实退回同步执行，**不假装**跑了 worker。
-        #   （这条路径由 `--py-plugin-call` 的无界面调用走到；判据只对"有壳"那条下结论。）
-        # ★★ 2026-10-12 复审计抓到的 [High]：这两处原来写的是 `show_holder["fn"]` —— 那是
-        #   **上一版实现残留的变量名**，本函数签名里只有 `show`；我上一轮用脚本化替换改这个
-        #   分支时**只改了 `_on_message` 里的那处、漏了这里两处**
-        #   ⇒ 无界面进程里点长任务按钮会 `NameError` 崩。
-        #   ★ 教训（已写进判据）：**静态判据必须做名字解析**（`compile()` / 符号表），
-        #     光查"某串在不在"抓不到这种"名字根本不存在"的错 —— 这条正是从那里过去的。
+        # 无任务壳时退回同步执行，并如实返回 False
         text = heavy(lambda _t: None)
         if show is not None and text is not None:
             show(str(text))
@@ -499,7 +471,7 @@ def _build_patch_tab(api, host, tab):
     ui.label(tab, "引擎 exe（识别＝看它是什么形态；生成＝从原版出一份补丁副本）")
     target_entry = ui.entry(tab, host.pref_get(SECTION, "target", ""), 60)
     result_view = ui.text_view(tab, 18, True)
-    # ★ 任务壳（口径 A）：本页三块面板各有自己的壳，长活一律经它进 worker 线程
+    # 本页每个面板各有一个任务壳，长任务统一经它进入 worker
     panel = ui.task_panel(tab, True)
 
     def show(text):
@@ -517,7 +489,7 @@ def _build_patch_tab(api, host, tab):
             target = picked
         ui.set_text(target_entry, target)
         host.pref_set(SECTION, "target", target)
-        # ★ 口径 A：识别是长任务（要读整个 exe）⇒ 进 worker；控件取值在主线程先取好
+        # 识别需要读取整个 exe，属于长任务，进入 worker；控件值先在主线程取好
         def heavy(_message):
             return format_identify(identify(api, target))
 
@@ -529,7 +501,7 @@ def _build_patch_tab(api, host, tab):
         if not target:
             show("请先选择目标 exe（识别 或 拖入）")
             return
-        # ★ 先识别：不是"未打补丁的原版"就**不写**（引擎侧的守卫链还会再拦一次）
+        # 先识别，仅允许从未打补丁的原版生成副本
         before = identify(api, target)
         if before is None or before.get("error"):
             show("识别失败：" + str((before or {}).get("error", "宿主没有提供 patch 能力")))
@@ -541,7 +513,7 @@ def _build_patch_tab(api, host, tab):
         out = ui.ask_save_file("补丁副本保存到…")
         if not out:
             return
-        # 对话框与路径都在主线程取好；**真正写盘那一段**（长活）进 worker
+        # 对话框在主线程完成，写盘长任务进入 worker
         def heavy(_message):
             return format_apply(apply(api, target, out))
 
@@ -554,7 +526,7 @@ def _build_patch_tab(api, host, tab):
     zone = ui.drop_zone(tab, "把 xrEngine.exe 拖到这里（等价于识别）")
 
     def on_drop(paths):
-        # 拖入 = 识别（与 1.x 面板同义）；只认第一个路径
+        # 拖入等同于识别，仅使用第一个路径
         if paths:
             do_identify(str(paths[0]))
 
@@ -563,7 +535,7 @@ def _build_patch_tab(api, host, tab):
 
 def _build_font_tab(api, host, tab):
     ui = api.ui
-    panel = ui.task_panel(tab, True)   # ★ 口径 A：任务壳（长活进 worker）
+    panel = ui.task_panel(tab, True)   # 任务壳：长任务进入 worker
     slots = api.engine.font_size_slots() or []
     ui.label(tab, "分区字体：勾选要生成的**字号档位**（一个都不勾＝全部 %d 档）" % len(slots))
     boxes = []
@@ -600,7 +572,7 @@ def _build_font_tab(api, host, tab):
         }
         host.pref_set("font", "xml_dir", options["xml_dir"])
         host.pref_set(SECTION, "out_dir", options["out_dir"])
-        # ★ 口径 A：出包是长活（扫 xml + 逐档做字库）⇒ 进 worker
+        # 出包会扫描 XML 并逐档生成字库，属于长任务，进入 worker
         def heavy(_message):
             return format_regions(font_pack_regions(api, options))
 
@@ -633,7 +605,7 @@ def load_entries_from_manifest(path):
 
 def _build_pipeline_tab(api, host, tab):
     ui = api.ui
-    panel = ui.task_panel(tab, True)   # ★ 口径 A：任务壳（长活进 worker）
+    panel = ui.task_panel(tab, True)   # 任务壳：长任务进入 worker
     ui.label(tab, "自适应出汉化包：源文本目录 →（类型判定 + 提取）→ 字号自适应出包 → "
                   "统一清单；可装进游戏（先备份），也能一键还原")
     src_entry = ui.entry(tab, host.pref_get(SECTION, "source_dir", ""), 60)
@@ -672,7 +644,7 @@ def _build_pipeline_tab(api, host, tab):
                    "font_path": ui.get_text(font_entry).strip()}
         host.pref_set(SECTION, "source_dir", options["source_dir"])
         host.pref_set(SECTION, "out_dir2", options["out_dir"])
-        # ★ 口径 A：整条产线（提取 + 出包 + 清单）是最长的那一段 ⇒ 进 worker
+        # 整条产线包含提取、出包和清单，属于最长任务，进入 worker
         def heavy(_message):
             result = run_pipeline(api, options)
             state["entries"] = result.get("entries", []) or []
@@ -686,7 +658,7 @@ def _build_pipeline_tab(api, host, tab):
         host.pref_set(SECTION, "game_root", root)
         entries = current_entries()
         backup = backup_root()
-        # ★ 口径 A：装包要逐条写盘 + 备份 ⇒ 进 worker（控件取值已在主线程取好）
+        # 装包逐条写盘并备份，进入 worker，控件值已在主线程取好
         def heavy(_message):
             return format_install(install_package(api, entries, root, backup))
 
@@ -718,6 +690,6 @@ def register(api):
         _build_pipeline_tab(api, host, ui.tabs_add_page(tabs, "自适应出汉化包"))
         return None
 
-    # ★ **新增页**（不覆盖内置页）⇒ replaces 留空；三件同页见各自的标签。
+    # 注册为新增页，不覆盖内置页，三个功能区以标签区分
     api.register_tool("toolchain_py", build, 6, "", "汉化产线（插件版）", "汉化产线")
     api.log("汉化产线（插件版）：已注册（新增页；面板：自动二进制补丁 / 分区字体 / 自适应出汉化包）")

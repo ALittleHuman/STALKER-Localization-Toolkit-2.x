@@ -1,14 +1,8 @@
 # -*- coding: utf-8 -*-
-r"""判据：**截断信号**必须一路透到 Python（复审计 09 分册 ③）。
+r"""截断信号必须从引擎一路传递到 Python 插件侧。
 
-链条：`fs::loose_entries` → `EngineFacade::fs_loose_entries` → `py_host` 的 dict → 插件侧。
-
-★ 为什么必须**双向**（本判据的关键，也是我这几轮反复栽的地方）：
-  只测"深目录 ⇒ truncated=True"是**不完整的**——一个恒返回 True 的实现也能过。
-  ⇒ 同时测"浅目录 ⇒ truncated=False"，两头都要成立，这条判据才有牙。
-
-★ 夹具为什么会真的截断：引擎的深度上限是 `kMaxDepth = 32`（`overlay.cpp:482`），
-  造 35 层嵌套必然到顶 ⇒ `LooseInfo.truncated = true`。
+同时验证深目录 truncated 为真与浅目录为假，避免恒真实现通过。
+引擎深度上限为 32，35 层嵌套会触发截断。
 """
 import json
 import subprocess
@@ -66,14 +60,14 @@ def main() -> int:
         got_deep = probe(deep)
         want(got_deep.get("available") is True, "① 门面可用", str(got_deep)[:90])
         want(got_deep.get("has_key") is True,
-             "① dict 里有 `truncated` 键（修前**没有** ⇒ 信号丢在门面/Python）",
+             "① dict 中存在 truncated 键",
              "keys 缺失" if not got_deep.get("has_key") else "")
         want(got_deep.get("truncated") is True, "① 深目录 ⇒ truncated=True",
              "count=%s" % got_deep.get("count"))
         want(bool(got_deep.get("reason")), "① 截断**理由**非空（给人看，不解析它）",
              str(got_deep.get("reason"))[:70])
         want(got_deep.get("error", "?") == "",
-             "① 截断**不是错误**：`error` 必须为空（修前它被写进 error ⇒ 被当失败）",
+             "① 截断不是错误，error 必须为空",
              "error=%r" % got_deep.get("error"))
 
         # ② 浅目录 ⇒ 反向：不许截断（防"恒 True"的假绿）
@@ -93,7 +87,7 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("TRUNC-CHAIN ok %d 项（截断双向：深⇒真、浅⇒假；reason 有、error 空；复审计 09 分册 ③）"
+    print("TRUNC-CHAIN ok %d 项（截断双向：深为真、浅为假；reason 存在、error 为空）"
           % CASES)
     return 0
 

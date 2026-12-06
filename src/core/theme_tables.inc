@@ -1,10 +1,9 @@
-// 本文件由 tools/gen_theme_tables.py 从 1.x toolkit_theme.py **按 AST** 生成，请勿手改。
+// 本文件由 tools/gen_theme_tables.py 按 AST 生成，请勿手改。
 // 数据源 sha256 60810e54b8a65ec10b2c6f73fa5f3c309af6185870a8228247e4f82f1211136b
 //
-// 1.x 的口径：**只有一份真值来源**（就是它的 THEMES/_FONTS），Qt 侧按 AST 读这份表、
-// 不抄一份（抄一份就是漂移来源）。这里同样是生成出来的，别手改。
+// 真值来源是参照实现的 THEMES 与 _FONTS，本文件由生成器产出，请勿手改。
 
-// 颜色角色（顺序 = 1.x 表序，18 个）
+// 颜色角色（保持参照表顺序，共 18 个）
 static const char* const kThemeRoles[18] = {
     "bg", "surface", "surface2", "border", "accent", "accent_hover",
     "text", "text_dim", "text_bright", "green", "red", "yellow",
@@ -25,11 +24,11 @@ static const char* const kThemeLight[18] = {
     "#b5651d", "#ffffff", "#d6e4ff", "#cfd4dc", "#d3d7de", "#2f6fe4",
 };
 
-// 会把控件底色一起改掉的角色（1.x `_BG_ROLES`）
+// 会同时改变控件底色的角色
 static const char* const kBgRoles[5] = {"bg", "surface", "surface2", "entry_bg", "selected"};
 
-// 字体角色（1.x `_FONTS`：(family, size[, "bold"])）
-// ★ 结构体名字要避开公开头里的 `core::ThemeFontSpec`（同名会"不明确符号"）
+// 字体角色：(family, size[, bold])
+// 结构体名避开公开头中的 core::ThemeFontSpec，防止符号不明确
 struct ThemeFontRow {
     const char* role;
     const char* family;

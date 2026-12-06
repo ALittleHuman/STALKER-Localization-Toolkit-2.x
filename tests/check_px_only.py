@@ -1,14 +1,10 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""像素口径门禁（屏幕自适应，2026-09-27 用户：「我电脑是2.5K屏，所以做一个自适应」）。
+"""像素口径门禁：设计稿像素必须经过 px()，尺寸与间距调用中不得出现非零裸数字。
 
-判据：**设计稿像素一律过 `px()`** —— shell 侧任何"尺寸/间距"调用里出现**非零裸数字**即判红，
-因为那类字面量按 96 DPI 定死，在 2.5K/高 DPI 屏上不会跟着缩放（表现就是"字体变大了、间距没动"）。
-
-放行：
-  · 数字 0（不需要缩放）；
-  · ALLOW（白名单，逐条写理由；★ 没命中的白名单条目本身判红 —— 见下 "白名单不许当摆设"）；
-  · ALLOW_FILES（整文件豁免：测试夹具）。
+裸字面量按 96 DPI 定死，在高 DPI 屏上不会缩放。
+放行数字 0、带理由的白名单以及整文件豁免的测试夹具；
+未被命中的白名单条目本身也会判红。
 
 输出（供门禁抓取）：`PX-ONLY ok` / `PX-ONLY fail <详情>`；退出码 0/1。
 """
@@ -22,19 +18,10 @@ CALLS = (
     "setFixedHeight|setMinimumHeight|setMaximumHeight|setFixedWidth|setMinimumWidth"
     "|setMaximumWidth|setSpacing|setContentsMargins|resize"
 )
-# ★★ 2026-10-06（审计处理批·0-4）：原判据是
-#     `\b(?:CALLS)\s*\(\s*(?!xrkit::core::px\()([1-9])`
-#   —— `\s*\(` 之后**必须紧跟 `[1-9]`** ⇒ 第一个实参是 `0` 的调用**整类不可判红**：
-#     `setContentsMargins(0, 12, 12, 0)`、`resize(0, 100)` —— 而"左/上边距写 0"恰恰是
-#     `setContentsMargins` 最常见的形态。于是"存在但整类输入不可判红"。
-#   现在拆成两步：① 括号配平地抓到**整个调用**；② 在实参区间里找非零裸数字，
-#   并把 `px(...)` 整体先屏蔽。这样"第几个实参是 0"不再影响判据。
+# 先按括号配对抓取整个调用，再在实参区间查找非零裸数字并屏蔽 px() 调用
+
 PX_CALL = re.compile(r"\b(?:%s)\s*\(" % CALLS)
-# ★ px() 在 shell 侧有**两种写法**（这是上一批改到一半时漏掉的第二处）：
-#     `src/shell/hub.cpp` / `task_shell.cpp` / `scroll_viewport.cpp` 走**非限定** `px(...)`
-#     （`theme.cpp:47` 里 `int px(int value) { return xrkit::core::px(value); }`，shell 命名空间内可见），
-#     其他文件走 `xrkit::core::px(...)`。只认后者 ⇒ 把合规调用误判成违规（改到一半时实测：
-#     `hub.cpp: resize(px(1180), px(760))` 被判红）。这里两种都认。
+# shell 侧存在非限定 px() 与 xrkit::core::px() 两种写法，两种都要识别
 PX_ANY = re.compile(r"\bpx\s*\(")
 BARE_NUM = re.compile(r"\b[1-9]\d*\b")
 
@@ -46,11 +33,8 @@ class Unbalanced(ValueError):
 def _match_paren(text: str, i: int) -> int:
     """从 `text[i]`（必须是 `(`）配对到它的右括号下标。
 
-    ★★ 关键：**不许在 depth 归零前因为"遇到 `)` 而 depth<0"提前返回**（上一批就死在这里）。
-       `resize(px(1180), px(760))` 的内层 `px(` 让朴素实现把第一个 `)` 当成调用结束，
-       于是实参区间被截成 `px(1180`——`px(...)` 屏蔽不上，`1180` 反被当成裸数字
-       （**合规代码判红**），而真正的违规可能截到一半（**违规整段漏判**）。
-       括号不配平（文件里真有语法错）⇒ 抛 `Unbalanced`，由 `scan()`/`main()` 判红并指名文件。
+    必须完整配对到外层右括号，不能在内层 px() 的右括号处提前结束。
+    括号不配平时抛出 Unbalanced，由调用方判红并指名文件。
     """
     depth = 0
     j = i
@@ -97,10 +81,7 @@ def _px_spans(text: str) -> list:
 def bare_in_args(args: str) -> list:
     """实参区间里"没过 px() 包裹的非零裸数字"。
 
-    ★ 必须**按区间屏蔽**而不是把 `px(...)` 文本替换掉：`px(...)` 的参数本身也可能含数字
-      （`px(8)`、`px(height) * 16`、`px(1180)`），直接替换会把 `8`/`1180`/`16` 当成违规。
-    ★ 屏蔽时**只把数字字符换成空格、其余字符原样保留**：括号/逗号/引号的相对位置因此不变，
-      嵌套 px（`xrkit::core::px(core::px(8))`）也不会因为文本替换而配平错位。
+    按区间屏蔽 px() 调用，仅将数字替换为空格以保持括号位置不变。
     """
     masked = list(args)
     for a, b in _px_spans(args):
@@ -119,15 +100,15 @@ def _call_spans(text: str) -> list:
     return out
 
 
-# ★ 自证样本（**先证会红**）：判据自身的形态覆盖。
+# 自证样本：先验证判据会判红，覆盖判据自身形态。
 #   BARE = "本该红"：全部来自真代码里的形态（含上一批漏掉的"第一个实参是 0"整类、
 #          以及 `px(...)` 出现在**外层调用的实参里**时必须仍然能判红）。
 #   WRAPPED = "本该绿"：合规写法，尤其 `px(1180)`/`px(8)` 这种**内层括号**的陷阱形态
 #          （上一批正是被它整片误杀：7 处合规调用被判红）。
 SELFCHECK_BARE = [
-    "setContentsMargins(0, 12, 12, 0)",     # ★ 第一个实参是 0（上一批整类漏判的现场形态）
+    "setContentsMargins(0, 12, 12, 0)",     # 第一个实参为 0 的形态
     "setContentsMargins(12, 0, 0, 0)",
-    "resize(0, 100)",                       # ★ 同上
+    "resize(0, 100)",                       # 第一个实参为 0
     "setFixedHeight(30)",
     "setSpacing(0, 8)",
     "setContentsMargins(px(8), px(4), 12, px(4))",       # 裸值在第 3 个实参
@@ -189,29 +170,15 @@ ALLOW = {
 # 过 px() 反而会让"测什么"随屏幕变。
 ALLOW_FILES = {"src/shell/smoke.cpp"}
 #
-# ★★ 2026-10-06（审计处理批·0-4 附带）：这里原有 KNOWN_DEBT 表，登记
-#   `("src/shell/hub.cpp", "resize(1180, 760)")`。**该条已失效**：`hub.cpp:145` 现在是
-#   `resize(px(1180), px(760));`（合规），它按 ≤70 字符截断出的摘要形态再也匹配不上任何一次
-#   命中 —— 一张"零次命中的豁免许可"，既降不了真违规，也让"白名单在起作用"无从验证。
-#   按纪律不留空转豁免：整表撤掉，替换为下面**带命中计数断言**的 KNOWN_BARE。
-#
-# ★ KNOWN_BARE：修好"零开头整类漏判"之后，新判据**第一次**抓到的存量违规（旧判据结构性看不见：
-#   旧正则要求第 1 个实参就是 `[1-9]`，而这两处的裸数字在 `px(...)` 之后的算式里）。
-#   与旧 KNOWN_DEBT 的区别（这是它不再是"白拿通行证"的原因）：
-#     · 每条写明 `(文件, 行号, 调用形态)`，且**必须命中恰好 `n` 次**；
-#     · 计数对不上（违规少了、多了、或挪了地方）⇒ 当场判红，逼人核对；
-#     · 命中时**逐条打印可见提示**，并计入收尾行的 `存量 N 处`，不静默。
-#   这批的判据口径是**只修门禁假绿、不改产品逻辑**（见任务纪律），所以存量违规如实登记、
-#   不顺手改产品代码；`plugin_ui.cpp` 那两处该由 "全部尺寸/间距调用过 px()" 那一批一起收口。
+# 存量违规表 KNOWN_BARE：每条记录文件、行号与调用形态，并要求命中次数精确匹配。
+# 计数不符、位置变化或多次命中都会判红并输出可见提示。
 KNOWN_BARE = {
-    # ★ 2026-10-10（P17-51）：行号 +5 —— `ui_label` 上方补了「必须能换行」的说明与 `setWordWrap(true)`
-    #   （接口契约批「标签换行」），本文件的两处存量违规整体下移。豁免许可必须精确对上，
-    #   所以**行号要跟着走**（这两处仍按原计划留给「全部尺寸/间距调用过 px()」那一批收口）。
-    ("src/shell/plugin_ui.cpp", 92, "setMinimumHeight(core::px(height) * 16)"):
+    # 两处存量违规的行号需随文件改动同步更新
+    ("src/shell/plugin_ui.cpp", 90, "setMinimumHeight(core::px(height) * 16)"):
         # `ui_text()`：16 行文本高度是**设计稿像素乘数**（16 逻辑像素/行），恒不随界面缩放 ⇒
         # 高 DPI 下这块多行框会明显偏矮。待改为 `core::px(height * 16)`（或 `core::px(16) * height`）。
         (1, "16 逻辑像素/行的行高乘数没过 px() —— 高 DPI 下多行框偏矮；待那一批收口"),
-    ("src/shell/plugin_ui.cpp", 179, "setMinimumHeight(core::px(height) * 16)"):
+    ("src/shell/plugin_ui.cpp", 177, "setMinimumHeight(core::px(height) * 16)"):
         # `ui_text_view()`：同一形状的第二处（只读多行视图）。
         (1, "同上的只读多行视图（同一形状的第二处）"),
 }
@@ -266,7 +233,7 @@ def scan() -> tuple:
 
 
 def main() -> int:
-    # ★ 先跑判据自身的形态自证：自证不过 ⇒ 直接红（不许拿一个漏判的判据去判产品代码）。
+    # 先运行判据自身的形态自证，自证不通过则直接判红
     broken = selfcheck()
     if broken:
         print("PX-ONLY fail 判据自证不过（%d 处）：" % len(broken))
@@ -274,18 +241,15 @@ def main() -> int:
             print("           " + b)
         return 1
     offenders, allow_hits, debt_hits = scan()
-    # ★ 白名单不许当摆设：注册了却一次都没命中的条目 = 该条目已失效（代码改了、
-    #   或者它本来就匹配不上），此时"白名单在起作用"是假的 ⇒ 判红，逼人核对或删掉。
-    # ★ ASCII 记号，别用 `⇔`/`≤` 这类：控制台是 GBK 时 print 会 UnicodeEncodeError，
-    #   门禁自己退 1 却打不出判据（外观像"判据红"，其实是编码炸的）。
+    # 白名单条目零命中说明豁免已失效，必须判红
+    # 输出使用 ASCII 记号，避免 GBK 控制台编码错误
     dead_allow = sorted(ALLOW - allow_hits)
     if dead_allow:
         print("PX-ONLY fail %d 条白名单条目零命中（失效的豁免许可 = 假绿）：" % len(dead_allow))
         for k in dead_allow:
             print("           %s: %s" % k)
         return 1
-    # ★ 存量违规表同理，但更严：**命中次数必须精确对上**。少了 ⇒ 表已失效（旧 KNOWN_DEBT
-    #   就是死在这：条目还在、代码早改成合规了，豁免许可白挂着）；多了/挪了 ⇒ 形状变了。
+    # 存量违规表的命中次数必须精确匹配，少了或多了都判红
     debt_bad = []
     for key, (want, why) in KNOWN_BARE.items():
         got = debt_hits.get(key, 0)

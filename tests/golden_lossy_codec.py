@@ -36,18 +36,9 @@ CLI = Path(os.environ.get("XRKIT_CLI", str(ROOT / "build" / "msvc-release" / "to
 # 与引擎里实现对拍过的编码（门禁 [12]）。utf-16/utf-32 家族**故意不在列**：
 # `decode_lossy` 对它们如实报错（不做没对拍过的语义）。
 #
-# ★ 2026-10-06（D2 批）：把 **ascii** 加进两列。为什么必须在这里加：编码转换页的
-#   目标编码下拉有一条硬纪律「**只列我们对拍过的编码**」—— 1.x 的目标下拉里有 ascii，
-#   引擎（`etxt::kAscii`）也早就实现了，但它一直不在下拉里，原因正是"没对拍过"。
-#   补上对拍（Python 的 `ascii` codec 同样走 `errors="replace"`：非 ASCII 编码成 `?`、
-#   非法字节解成 U+FFFD），它才有资格出现在下拉里。
-#
-# ★ 2026-10-05（D3 批）：把 **big5 / shift_jis / euc-kr** 加进两列。1.x 的
-#   `ENCODING_CHOICES` 源侧一直有这三个名字，2.x 一直没实现（下拉里也没列，理由同样是
-#   "没对拍过"）。★ 这批的教训来自 ALPHA.44 的 `ascii`：**只有解码侧**的编码会让
-#   `encode_strict` 报"未知编码"，`encode_lossy` 于是走"逐码位、表示不了就写 `?`"的
-#   兜底 ⇒ **连纯 ASCII 正文都被整篇写成 `?`**。所以三个新编码**两侧都要**，而且
-#   下面 `REVERSE_LOCK` 专门盯"编码侧分支还在不在"。
+# 目标编码下拉只列已对拍过的编码。
+# ascii、big5、shift_jis 与 euc-kr 必须同时覆盖解码与编码两侧；
+# 只有解码侧会导致 encode_strict 报未知编码，并使纯 ASCII 正文退化为问号。
 DECODE_CODECS = ["windows-1251", "windows-1252", "latin-1", "utf-8", "gb18030", "gbk", "gb2312",
                  "ascii", "big5", "shift_jis", "euc-kr"]
 ENCODE_CODECS = ["windows-1251", "windows-1252", "latin-1", "utf-8", "gb18030", "ascii",
@@ -164,7 +155,7 @@ MW_ENCODE_CASES = {
     "euc-kr": ["한국어", "안녕하세요", "中文", "a한b", "히힝", "ascii only"],
 }
 
-# ── ★ 编码侧反向锁 ───────────────────────────────────────────────────────
+# 编码侧反向锁
 # 判据是"**把编码分支删掉就立刻变红**"，所以期望值写成**字面量**（不是现算自 Python）：
 # 现算的话，引擎没有编码侧时 `encode_lossy` 会走"逐码位写 `?`"的兜底，而 Python 的
 # `errors="replace"` 也会对不可表示码位写 `?` —— 两边**恰好一样**，锁就成了摆设。
@@ -191,7 +182,7 @@ REVERSE_LOCK = [
     ("big5", "😀", b"?"),
     ("shift_jis", "😀", b"?"),
     ("euc-kr", "😀", b"?"),
-    # ★ euc-kr 的 `A4 D4` 是**解码侧**的字母拼合序列；**编码侧不为它产字**
+    # euc-kr 的 A4 D4 是解码侧字母拼合序列，编码侧不为其产字
     #   （CPython 的 `'€'.encode('euc-kr')` 是 `A2 E6`）⇒ 反过来编码"一个字符"这件事
     #   必须仍按表来。这条同时钉住"别把 A4D4 当成可编码序列写出去"。
     ("euc-kr", "€", b"\xa2\xe6"),
@@ -220,10 +211,8 @@ def run_reverse_lock(work: Path, failures: list[str]) -> int:
 # 错都可能在**没被挑到**的那些码位上。这里换成"整表导出 + Python 侧枚举同名 codec
 # 能编出的**全部**码位逐条比"：一次调用覆盖 big5 13706 / shift_jis 6942 / euc-kr 8225。
 #
-# ★ 实测抓到的两个错（都是这一档才能发现的）：① shift_jis 建反向表时行数写成了
-#   `188`（表真实只有 124 行）⇒ 循环读出表尾之外的内存，凭空造出 `FD44 → U+FF61`
-#   这种假映射，`'｡'.encode` 于是变成 `fd44` 而不是 `a1`；② shift_jis 的单字节半角
-#   片假名与双字节格子**优先级写反**（CPython 显式路由到单字节）。
+# 该档可发现两类错误：反向表行数写错会读出表尾并产生假映射；
+# shift_jis 单字节半角片假名与双字节格子的优先级写反。
 MW_LEAD_INFO = {
     # 编码: (lead_first, cols, trail_first, rows)
     "big5": (0xA1, 190, 0x40, 89),
@@ -364,9 +353,8 @@ def utf_family_cases() -> list[bytes]:
 
 
 
-# 2026-09-26：把 utf-16/32 六族并进"参与对拍"的集合（判据＝规格 §5.3 的九条）。
-# ⚠ 教训：光往 cases_by_codec 加用例没用 —— main() 会用 DECODE_CODECS 过滤，
-#   改完必须看 `compared=` 有没有涨。
+# utf-16/32 六族加入对拍集合。
+# 新增用例后需确认 main() 的 DECODE_CODECS 过滤未将其排除，并检查 compared 是否增长。
 DECODE_CODECS = set(DECODE_CODECS) | {"utf-16", "utf-16-le", "utf-16-be",
                                       "utf-32", "utf-32-le", "utf-32-be"}
 ENCODE_CODECS = set(ENCODE_CODECS) | {"utf-16", "utf-16-le", "utf-16-be",
@@ -403,10 +391,10 @@ def main() -> int:
         ("gb18030", gb_cases()),
         ("gbk", gb_cases()),
         ("gb2312", gb_cases()),
-        # ★ D2 批：ascii 的"有损"语义 = 非 ASCII 一律 `?` / 非法字节一律 U+FFFD。
-        #   用例组与单字节家族同一套（含 `bytes(range(256))` 全排、纯 ascii、空、`\xff`*4）。
+        # ascii 的有损语义：非 ASCII 编成问号，非法字节解成 U+FFFD。
+        # 用例组与单字节家族相同。
         ("ascii", single_byte_cases()),
-        # ★ D3 批：三张东亚表（每个 lead 都覆盖到，见 mw_cases 的说明）
+        # 三张东亚表，每个 lead 均已覆盖
         ("big5", mw_cases("big5")),
         ("shift_jis", mw_cases("shift_jis")),
         ("euc-kr", mw_cases("euc-kr")),
@@ -444,8 +432,7 @@ def main() -> int:
                 elif got != want:
                     failures.append("encode %s %r：期望 %s，得到 %s"
                                     % (codec, text[:16], want[:32].hex(), got[:32].hex()))
-        # ★ D3 批：三张新表的"真实可编码位"挑字（ASCII 正文 + 表里查得到的码位），
-        #   走现算的 Python 参照 —— 它盯的是**表里那批码位**编出来对不对。
+        # 三张表的真实可编码位抽样，与 Python 参照现算结果比较
         for codec in ("big5", "shift_jis", "euc-kr"):
             for text in MW_ENCODE_CASES[codec]:
                 want = encode_reference(codec, text)
@@ -457,9 +444,9 @@ def main() -> int:
                 elif got != want:
                     failures.append("encode %s %r：期望 %s，得到 %s"
                                     % (codec, text[:16], want[:32].hex(), got[:32].hex()))
-        # ★ 编码侧反向锁：字面量期望值 ⇒ **删掉编码分支立刻红**（见 REVERSE_LOCK 注释）
+        # 编码侧反向锁：使用字面量期望值，编码分支缺失会立即判红
         compared += run_reverse_lock(work, failures)
-        # ★ `--full`：反向表逐项核对（覆盖三张表的全部可编码码位；默认不跑）
+        # --full：逐项核对反向表全部可编码码位，默认不运行
         if args.full:
             compared += run_full_reverse_table(failures)
         else:
@@ -475,12 +462,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # ★★ 2026-10-06（审计处理批·追加一 / 三·补3）：**任何失败路径都必须先打自己的收尾行**。
-    #   病根（S1 批首跑 `--release` 撞到的偶发红）：这一步失败时**连 `GOLDEN-LOSSY-CODEC:` 行
-    #   都没有** —— 别人无从判断它跑到哪、无法与旧日志比对（当初那趟总时长只有 8.6 min，
-    #   远小于本步 600 s 超时 ⇒ 不是超时，就是"异常穿透、什么都没打"）。
-    #   现在：未捕获异常/非零退出都在这里兜住，先打带 reason 的收尾行再退非零。
-    #   顺手加**开始/结束时间戳与耗时**（下一个偶发自然留证；平时也不碍事）。
+    # 任何失败路径都必须先输出收尾行。
+    # 未捕获异常与非零退出都在此兜住，并记录开始时间、结束时间与耗时。
     import time as _time
     _t0 = _time.time()
     print("GOLDEN-LOSSY-CODEC: START %s"

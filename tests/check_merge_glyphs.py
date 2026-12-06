@@ -175,6 +175,9 @@ def main() -> int:
             (pack / "gamedata" / "configs" / "fonts.ltx").write_text(
                 "[ui_font_arial_14]\nshader\t\t\t= font\ntexture\t\t\t= ui\\ui_font_11\n",
                 encoding="utf-8")
+            (pack / "gamedata" / "configs" / "engine_external.ltx").write_text(
+                "[general]\nPlatform = ixray\n[render]\nFontAtlasSize = 2048\n",
+                encoding="utf-8")
             (pack / "gamedata" / "fonts" / "rus" / "arial.ttf").write_bytes(TARGET.read_bytes())
             (pack / "gamedata" / "configs" / "text" / "rus" / "a.xml").write_text(
                 '<string_table><string id="a"><text>Привет</text></string></string_table>',
@@ -337,7 +340,7 @@ def main() -> int:
                 nb["hmtx"].metrics[name] = nb["hmtx"]["A"]
             nb.setGlyphOrder(order_n)
             nb["maxp"].numGlyphs = len(order_n)
-            # ★ 所有 Unicode 子表都要挂（getBestCmap 优先用 format 12；只挂 format 4 会被忽略）
+            # 所有 Unicode 子表都必须挂载，getBestCmap 优先使用 format 12
             for sub in nb["cmap"].tables:
                 if sub.isUnicode():
                     sub.cmap[0xE000] = "nest1"

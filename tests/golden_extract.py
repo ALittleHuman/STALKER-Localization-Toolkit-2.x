@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""提取路径的黄金语料差分：2.x（C++ 进程内解压） vs 1.x（走 rdsquashfs --cat）。
+"""提取路径黄金语料差分：本实现进程内解压与参照 sqfs_extract 比较。
 
-基线由 **1.x 的 sqfs_extract** 生成（它由 Python 把 --cat 重定向到文件，
-不经 PowerShell 的文本重编码；直接用 `rdsquashfs --cat > file` 会把二进制搞坏）。
+基线由参照实现生成，由 Python 将 --cat 重定向到文件，避免文本重编码破坏二进制。
 
-    python tests/golden_extract.py --write             # 生成基线（用 1.x）
+    python tests/golden_extract.py --write             # 从参照实现生成基线
     python tests/golden_extract.py                     # 对拍（跑 2.x CLI）
     python tests/golden_extract.py --id enc-sqz-wasteland --per-image 8
 """
@@ -81,7 +80,7 @@ def pick_samples(entries: list[tuple[str, int]], per_image: int) -> list[tuple[s
 
 
 def baseline_1x(image: Path, rel: str, workdir: Path) -> tuple[str, int]:
-    """用 1.x 的 sqfs_extract 提取 → (sha256, size)。"""
+    """使用参照 sqfs_extract 提取，返回 sha256 与大小。"""
     if str(TOOLKIT_1X) not in sys.path:
         sys.path.insert(0, str(TOOLKIT_1X))
     from file_system import stalker_fs  # noqa: PLC0415
@@ -94,7 +93,7 @@ def baseline_1x(image: Path, rel: str, workdir: Path) -> tuple[str, int]:
                                   [{"path": rel, "is_dir": False}])
     target = out_dir / rel
     if got in (0, None) or not target.exists():
-        raise RuntimeError("1.x 未能提取 %s（返回 %r，%s）"
+        raise RuntimeError("参照实现未能提取 %s（返回 %r，%s）"
                            % (rel, got, stalker_fs.sqfs_extract_last_error))
     data = target.read_bytes()
     return hashlib.sha256(data).hexdigest(), len(data)
@@ -114,12 +113,12 @@ def candidate_2x_extract(image: Path, rel: str, out_file: Path) -> tuple[str, in
 #
 # 逐文件 `--extract` 只证明"解压对了"；**导出到磁盘**那一条路还有三件事要证：
 #   · 6.7 路径越界（真实镜像里没有 `..` 条目，所以合成夹具那一节单独造）
-#   · 6.8 空文件写出 0 字节（1.x 的旧代码把空文件当"解不出来"）
+#   · 6.8 空文件写出 0 字节
 #   · 6.9 原子写：不留 `.part`、不写坏既有文件
 # 判据与逐文件那条一样：**整棵树按路径 + 大小 + sha256 逐项对拍**。
 
 def tree_baseline_1x(image: Path, rels: list[str], workdir: Path) -> list[dict]:
-    """用 1.x 的 sqfs_extract **一次**导出多个条目 → 树的基线记录。"""
+    """使用参照 sqfs_extract 一次导出多个条目，生成树的基线记录。"""
     if str(TOOLKIT_1X) not in sys.path:
         sys.path.insert(0, str(TOOLKIT_1X))
     from file_system import stalker_fs  # noqa: PLC0415
@@ -131,13 +130,13 @@ def tree_baseline_1x(image: Path, rels: list[str], workdir: Path) -> list[dict]:
     got = stalker_fs.sqfs_extract(str(image), str(out_dir),
                                   [{"path": r, "is_dir": False} for r in rels])
     if got in (0, None):
-        raise RuntimeError("1.x 整树导出失败（返回 %r，%s）"
+        raise RuntimeError("参照实现整树导出失败（返回 %r，%s）"
                            % (got, stalker_fs.sqfs_extract_last_error))
     records = []
     for rel in rels:
         target = out_dir / rel.replace("\\", "/")
         if not target.exists():
-            raise RuntimeError("1.x 没写出 %s（%s）" % (rel, stalker_fs.sqfs_extract_last_error))
+            raise RuntimeError("参照实现没写出 %s（%s）" % (rel, stalker_fs.sqfs_extract_last_error))
         data = target.read_bytes()
         records.append({"path": rel, "size": len(data),
                         "sha256": hashlib.sha256(data).hexdigest()})
@@ -208,7 +207,7 @@ def synthetic_tree_checks(cli: Path, workdir: Path) -> list[str]:
 
     真实镜像里没有 `..` 条目、"选中集为空"也不方便造，所以这几条判据在合成夹具上做：
       · 6.8 0 字节文件必须写出 0 字节文件
-      · 6.10 **空清单 ≠ 全部**：1.x 的 `if not files:` 会退化成整镜像导出，2.0 必须拒绝
+      · 6.10 空清单不等于全部：本实现必须拒绝，不能退化为整镜像导出
       · 6.9 不留 `.part`、不写坏既有文件
     """
     problems: list[str] = []
@@ -259,13 +258,13 @@ def synthetic_tree_checks(cli: Path, workdir: Path) -> list[str]:
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = proc.stdout.decode("utf-8", errors="replace")
     if proc.returncode == 0:
-        problems.append("6.10 空清单居然成功了（1.x 会退化成整镜像导出）")
+        problems.append("6.10 空清单被接受，可能退化为整镜像导出")
     elif "拒绝" not in text:
         problems.append("6.10 空清单被拒但没说清理由：%s" % text.strip()[:200])
     if out_none.exists() and any(out_none.rglob("*")):
         problems.append("6.10 空清单被拒却还是写了东西")
 
-    # ③ 选中集只含目录 ⇒ 一个文件都不该写出（1.x 在这里静默返回 0）
+    # 选中集只含目录时不应写出任何文件
     out_dirs = workdir / "syn_dirs"
     dir_list = workdir / "dir_list.txt"
     dir_list.write_text("sub\n", encoding="utf-8")
@@ -301,7 +300,7 @@ def synthetic_tree_checks(cli: Path, workdir: Path) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="提取路径黄金语料差分")
-    parser.add_argument("--write", action="store_true", help="用 1.x 生成基线")
+    parser.add_argument("--write", action="store_true", help="从参照实现生成基线")
     parser.add_argument("--id", default="", help="只处理 id 含该子串的样本")
     parser.add_argument("--per-image", type=int, default=12, help="每个镜像抽几个文件")
     args = parser.parse_args()
@@ -337,7 +336,7 @@ def main() -> int:
                         failures += 1
                         continue
                     if got != size:
-                        print("  !! %s：1.x 提取 %d 字节，列表写的是 %d" % (rel, got, size))
+                        print("  !! %s：参照提取 %d 字节，列表写的是 %d" % (rel, got, size))
                         failures += 1
                         continue
                     records.append({"path": rel, "size": got, "sha256": digest})
@@ -346,13 +345,12 @@ def main() -> int:
                     print("  !! 一个都没成，不写空基线")
                     failures += 1
                     continue
-                # 整树导出的基线：1.x **一次**导出多个条目（含一个 0 字节文件），
-                # 记下整棵树的路径/大小/sha256。
+                # 整树导出基线：参照一次导出多个条目，记录路径、大小与 sha256。
                 tree_records: list[dict] = []
                 tree_rels = tree_pick(entries, picked)
                 try:
                     tree_records = tree_baseline_1x(image, tree_rels, workdir)
-                    print("  ok 整树 %d 项（1.x 一次导出）" % len(tree_records))
+                    print("  ok 整树 %d 项（参照一次导出）" % len(tree_records))
                 except Exception as exc:  # noqa: BLE001
                     print("  !! 整树基线失败：%s" % exc)
                     failures += 1

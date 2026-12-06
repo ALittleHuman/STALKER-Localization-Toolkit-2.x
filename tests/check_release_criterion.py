@@ -2,8 +2,8 @@
 r"""批次 C：把**发行口径链**（RC/FINAL，`-Dev:$false`）做成门禁步。
 
 分层清单里这是**唯一没有判据**的一层（门禁对 `package.ps1` 全是静态核，从未真跑）。
-本判据的口径（★ 环境受限时**如实 prereq**，不假绿、不假红）：
-· 真跑 `scripts/package.ps1 -Dev:$false`（**发行口径**：`plugins/` 为空），落临时目录；
+本判据在环境受限时如实记前提缺失，不假绿也不假红：
+· 真跑 `scripts/package.ps1 -Dev:$false`（发行口径：plugins 为空），落临时目录；
 · 断言：产物里 **没有** 任何 `plugins/*.py` / `_fixtures/`（发行口径的定义）；
 · 并在该产物里真跑一次 `--smoke`，断言 **默认可见页＝六个内置页**（逐名同序）；
 · 退出码：0=绿；1=判据不成立；2=**环境不具备**（脚本自己起不来/缺前提）⇒ release 档按前提缺失 FAIL。
@@ -28,8 +28,7 @@ BUILT = ["页集合", "六", "内置"]
 def _powershell():
     r"""解析可用的 PowerShell 宿主：优先 `pwsh`（7+），退回 `powershell.exe`（5.1）。
 
-    ★ 本机实测只有 5.1（`pwsh` 不在 PATH、`Program Files\PowerShell\7` 不存在）⇒
-      写死 `pwsh` 会让判据在任何环境下都跑不起来（判据自己坏掉，最糟的一种）。
+    写死 pwsh 会导致缺少该宿主的环境无法执行判据。
     """
     for cand in ("pwsh", "powershell.exe"):
         found = shutil.which(cand)
@@ -49,23 +48,10 @@ def main():
     if not CLI.exists():
         print("PKG-RELEASE skip 缺 CLI 构建产物"); return 2
     print("PKG-RELEASE 发行口径链（-Dev:$false）真的跑一次")
-    # ★ 已知产品侧前提（本判据不绕过它、也不为它改产品）：
-    #   `package.ps1` 自设 `$ErrorActionPreference='Stop'` ⇒ `windeployqt.exe` /
-    #   `ffmpeg.exe` 往 **stderr** 写的**正常 warning** 会被当成**终止错误**
-    #   ⇒ 脚本中断（实测："Translations will not be available…"）。
-    #   ★ 打包器（`--build-package`）走另一套宿主偏好所以正式打包没事 ——
-    #     这正是"门禁里从没跑过它"的又一层原因：换个宿主就换一套 stderr 语义。
+    # package.ps1 设置 Stop 偏好，windeployqt 与 ffmpeg 的 stderr 警告会被当作终止错误；
+    # 打包器使用另一套宿主偏好，因此正式打包不受影响。
 
-    # ★★ P17-128 修正②：**期望值从 `version.h` 取，不从 `version.json` 取**。
-    #
-    # 我先前的两版都错了，记在这里免得再犯：
-    #   · 第一版：两边不一致就 `return 2`（skip）⇒ 全量门禁里这一步**永远 SKIP**；
-    #   · 第二版：**在判据里改写 `version.h` 并重建** ⇒ **判据动了产品状态源**，
-    #     而且只重建了 shell、没重建 release ⇒ 包内 exe 仍是旧串 ⇒ 打包到核对那步必炸。
-    # ⇒ 正解：`version.h` 是**包内 exe ProductVersion 的直接来源** ⇒ 期望值就取它；
-    #   `version.json` 只是"最后一次发包"的记账，**与本次打包是否成功无关**。
-    #   （★ 本批实测：门禁脚本里**没有任何一处**写 `version.json` —— 我先前把手工残留
-    #     读成了"门禁顶号"，那是错的。）
+    # 期望版本从 version.h 读取，version.json 仅记录最后一次发包，与本次打包无关。
     vh = ROOT / "include" / "xrkit" / "core" / "version.h"
     vcur = json.loads(VERSION.read_text(encoding="utf-8"))["current"]
     if not vh.exists():
@@ -77,10 +63,7 @@ def main():
     if not hdr:
         print("PKG-RELEASE skip version.h 里读不出 kChannel")
         return 2
-    # ★★ P17-136（复审计 09 分册 ⑩）：**单源**。判据自称"期望值取 `version.h`"，
-    #   但修前 `expect` 与产物目录都用了 `version.json` 的 `version`/`prerelease`/`index`
-    #   ⇒ **混用两个来源**，两者不一致时行为说不清。
-    #   ⇒ 现在**三件事全从 `version.h` 出**：主版本、标记、序号。
+    # 主版本、标记与序号全部从 version.h 读取，避免多来源混用。
     mv = re.search(r"kVersionMajor\s*=\s*(\d+)", vh_text)
     mn = re.search(r"kVersionMinor\s*=\s*(\d+)", vh_text)
     mp = re.search(r"kVersionPatch\s*=\s*(\d+)", vh_text)
@@ -89,7 +72,7 @@ def main():
         return 2
     mainver = "%s.%s.%s" % (mv.group(1), mn.group(1), mp.group(1))
     # 模型 C：kChannel 只是通道名（BETA/RC/ALPHA），身份在 kBuildNumber；
-    # version.json.current.index 只决定 dist 落点。旧模型 kChannel 仍是 "BETA.N"。
+    # version.json.current.index 只决定 dist 落点；kChannel 可能仍为 "BETA.N" 形式。
     mb = re.search(r"kBuildNumber\s*=\s*(\d+)", vh_text)
     build_no = int(mb.group(1)) if mb else -1
     if "." in hdr:
@@ -102,10 +85,7 @@ def main():
         if hdr != vcur["prerelease"] or int(idx) != int(vcur["index"]):
             print("  前提：`version.h`=%s/%d、`version.json`=%s/%s 不一致 —— 本次按 version.h"
                   % (hdr, build_no, vcur["prerelease"], vcur["index"]))
-    # ★ 不用 tempfile：`package.ps1:607` 是 `$dist = Join-Path $root $OutDir`，
-    #   所以 `-OutDir` **必须是相对仓库根**的目录名（默认 dist）——
-    #   传绝对路径会被拼成 `E:/.../2.x/C:/.../dist` ⇒ `New-Item` 报
-    #   「The given path's format is not supported」。
+    # -OutDir 必须是相对仓库根的目录名，绝对路径会被错误拼接。
     rel_out = "build/_pkgrel_check/dist"
     out = ROOT / rel_out
     if out.exists():
@@ -117,14 +97,8 @@ def main():
             print("PKG-RELEASE skip 本机既没有 pwsh 也没有 powershell.exe")
             return 2
         print("  宿主：%s" % ps)
-        # ★ 用 `-Command` 而不是 `-File`：5.1 的 `-File` 拒收 `[bool]` 形参的字符串值（实测）。
-        # ★★ 局部覆盖宿主偏好：`package.ps1` 自己设 `$ErrorActionPreference='Stop'`，
-        #   而 `windeployqt`/`ffmpeg` 往 stderr 写的**正常 warning** 会被当成终止错误
-        #   ⇒ 脚本在**我们自己调它**的时候中断（打包器走另一套宿主偏好，所以正式打包没这问题）。
-        #   ★ 判据在自己这一侧覆盖，**不动产品脚本一个字节**。
-        # ★★ 2026-10-24（Q2）：`package.ps1` 现在**要求** `-ExeSha256`（包内 exe 的硬不变量）。
-        #   本判据是"自己调打包脚本"的那条路（不走 `--build-package`），所以要**自己**算：
-        #   值必须来自**构建产物**（`package.ps1` 就是把它铺进包里的），与正式打包同一个口径。
+        # 使用 -Command 以避免 5.1 对 [bool] 形参的处理问题；判据侧覆盖宿主偏好，不改产品脚本。
+        # package.ps1 要求 -ExeSha256，此处从构建产物自行计算。
         shell_exe = ROOT / "build" / "msvc-shell" / "src" / "shell" / "xrkit_app.exe"
         if not shell_exe.is_file():
             print("PKG-RELEASE skip 缺 %s（先跑 shell-smoke 步把外壳编出来）"
@@ -142,19 +116,7 @@ def main():
             print("PKG-RELEASE ✗ 打包超时"); return 1
         text = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace")
         if proc.returncode != 0:
-            # ★★ P17-133（复审计 09 分册 High #1，本批修正）：**默认判红（fail-closed）**。
-            #
-            #   修前（错）：只要退出码非零就 `return 2`（环境不具备）⇒ 门禁走 `prereq` ⇒
-            #     `--fast` 档 **PASS**。而 `package.ps1` 里十几条 `throw` 是**产品断言**
-            #     （版本身份 / 包内自检 / 可见页 / 插件目录）⇒ **任何一条破了都会被伪装成
-            #     「机器不行」**。这是我这套东西一路上最反对的那种假绿，却由我亲手造出来。
-            #
-            #   现在：**只有**能给出**正面环境证据**时才降级成"环境不具备"；
-            #     证据 = 实测过的**本机拦阻签名**（文件拷贝被拒 / 可执行起不来 / 工具不在）。
-            #     其余一律 `fail`（判据不成立）。
-            #
-            #   ★ 与 `ffmpeg` 版本判定那条同族：「**认不出就报错**」——
-            #     这里禁止"认不出就降级成环境"。
+            # 默认判红：只有命中明确的环境拦阻签名时才降级为环境不具备，其余一律判失败。
             ENV_SIGNATURES = (
                 "PermissionDenied",              # 本机对特定文件名的写入/拷贝拦阻（实测过）
                 "Access is denied",
@@ -172,13 +134,10 @@ def main():
                 print("  ⇒ 命中**正面环境证据** %r ⇒ 记为「环境不具备」（未覆盖），**不当判据失败**"
                       % env_hits[:2])
                 return 2
-            print("  ⇒ **没有**正面环境证据 ⇒ **判红**（不允许把产品断言失败伪装成"
-                  "「机器不行」；复审计 09 分册 High #1 / P17-133）")
+            print("  ⇒ 没有正面环境证据，判红（不允许把产品断言失败伪装成机器问题）")
             return 1
         # ① 发行口径：没有插件夹具
-        # ★★ P17-136（复审计 09 分册 ⑧）：真实布局是 `dist/<版本>/<标记>/<序号>`（**三层**）。
-        #   修前算成 `dist/2.0.0/ALPHA.208`（两层）⇒ **永远不存在** ⇒ 每次走 `rglob` 兜底
-        #   ⇒ 那条"确定性分支"从未被验证过、也从不命中（"对着空气"的又一种形状）。
+        # 真实布局为 dist/<版本>/<标记>/<序号> 三层
         pkgdir = out / mainver / mark / idx
         if not pkgdir.exists():
             cands = [p for p in out.rglob("xrkit_app.exe")]
@@ -193,8 +152,7 @@ def main():
                   % pkgdir.relative_to(ROOT))
         top_plugins = pkgdir / "plugins"
         py_top = sorted(p.name for p in top_plugins.glob("*.py")) if top_plugins.exists() else []
-        # ★ P17-128：输出文案改用**正斜杠** —— 原来是反引号+反斜杠，那个 `\`` 是**非法转义**
-        #   （现在只是 SyntaxWarning，将来会变错误；门禁输出里也难看）。
+        # 输出文案统一使用正斜杠，避免非法转义与难读的门禁输出
         fix = pkgdir / "plugins" / "_fixtures"
         if py_top:
             return fail("发行口径包里 `plugins/` 顶层仍有 .py：%s" % ", ".join(py_top[:5]))
@@ -212,9 +170,8 @@ def main():
         smoke = subprocess.run([str(stage_smoke)], capture_output=True, timeout=1800,
                                cwd=str(pkgdir))
         st = ((smoke.stdout or b"") + (smoke.stderr or b"")).decode("utf-8", "replace")
-        # ★★ B-4（第三方只读审计 2026-10-18）：**优先认新 ASCII 行**（`PLUGIN-PAGES pages=…`），
-        #   认不到再退回旧的中文行（迁移期两种都在；老包只发旧行）。两套正则**同一个出口**：
-        #   解出来的三个数字与 id 名单必须同源，不许各解析一半。
+        # 优先识别新 ASCII 行，失败再退回历史中文行
+        # 两套正则使用同一个出口，三个计数与 id 名单必须同源
         m = re.search(r"PLUGIN-PAGES pages=(\d+) builtin=(\d+) plugin_py=(\d+) owner_matches_id=(\d)", st)
         ids: list = []
         used_new_line = m is not None
@@ -230,25 +187,22 @@ def main():
                 for l in st.splitlines():
                     if "PLUGIN-PAGES" in l:
                         print("    原始行：" + l.strip()[:130]); break
-                return fail("产物 `--smoke` 没打出 `PLUGIN-PAGES`（新 ASCII 行与旧中文行都没有）"
+                return fail("产物 --smoke 未输出 PLUGIN-PAGES（新 ASCII 行与历史中文行都没有）"
                             "（认不出就报错，不静默放行）")
             pages, builtin, plugin = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
             m_list = re.search(r"PLUGIN-PAGES[^\n]*?\[([^\]]*)\]", st)
             owner_ok = True
-            print("  ✓（旧中文行）可见页集合=%d 页（内置=%d / 插件py=%d）" % (pages, builtin, plugin))
+            print("  ✓（历史中文行）可见页集合=%d 页（内置=%d / 插件py=%d）" % (pages, builtin, plugin))
         if plugin != 0:
             return fail("发行口径包里插件页数应为 0，实测 %d" % plugin)
         if builtin != 5:
-            return fail("默认内置页应为 5（2026-10-27 摘掉「文本提取」页），实测 %d" % builtin)
-        # ★★ P17-136（复审计 09 分册 ⑦）：**验名，不只数数**。
-        #   事实：smoke 那行本来就带 `[1=fs= 2=convert= …]`（旧）或 `names=[1=fs,2=convert,…]`（新）
-        #   的有序 id 列表，而修前只用正则抓了三个计数 ⇒ "换了哪六个页"**完全没被检查**。
-        #   ⇒ 解析方括号里的有序 id，断言**顺序与名字**都对。
+            return fail("默认内置页应为 5（已移除「文本提取」页），实测 %d" % builtin)
+        # 除计数外还解析有序 id 列表，断言页名与顺序都正确
         if not m_list:
             return fail("产物 `--smoke` 的 PLUGIN-PAGES 行里没有页名列表 `[...]`"
                         "（无法验名 ⇒ 认不出就报错，不静默放行）")
         if not ids:
-            # 旧行：`1=fs=`（内置，尾部带标记串）或 `2=fs_py`（插件）⇒ 两种都要认
+            # 历史行条目可能是 1=fs= 或 2=fs_py，两种都要识别
             for item in m_list.group(1).split():
                 naming = re.match(r"^\d+=(.+)$", item)
                 if naming is not None:
@@ -260,8 +214,7 @@ def main():
         print("  ✓ 内置页**实名与顺序**都对：%s" % ", ".join(ids))
         if not owner_ok:
             return fail("`owner_matches_id=0`：内置标记与 id 后缀不自洽（smoke 自己算的那条不变量红了）")
-        # 旧中文行才有这一格；新 ASCII 行用 `owner_matches_id=` 承载（上面已经判过）——
-        # 迁移期两行并存，这里只在"本轮认的是旧行"时要求它。
+        # 该字段只存在于历史中文行；新 ASCII 行使用 owner_matches_id
         if used_new_line:
             m_ok = re.search(r"内置标记与 id 后缀一致=(\d)", st)
             if m_ok and m_ok.group(1) != "1":

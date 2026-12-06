@@ -94,7 +94,7 @@ std::string runtime_root(const std::string& app_dir) {
     if (raw.empty()) return std::string();
     // root 自己也可能写 `@APP@`（正式版就是它）。
     std::string resolved = expand_runtime_tokens(raw, app_dir, std::string());
-    // ★★ 2026-11-01（复核 P1）：相对 root 锚到 app 目录（不能按当前工作目录解析）
+    // 相对 root 以 app 目录为基准，不依赖当前工作目录。
     const std::filesystem::path root_candidate = path_from_utf8(resolved);
     if (!root_candidate.is_absolute()) {
         resolved = path_to_utf8(std::filesystem::path(path_from_utf8(app_dir)) / root_candidate);
@@ -116,11 +116,10 @@ RuntimeDep resolve_runtime_dep(const std::string& app_dir, const std::string& ke
             dep.source = RuntimeSource::Explicit;
             return dep;
         }
-        // ★★ 2026-11-01（复核 P1）：显式写了却不存在 ⇒ explicit-missing，不静默回退
+        // 显式路径不存在时标记 explicit-missing，不回退到 root/app。
+        dep.path = expanded;
         dep.source = RuntimeSource::ExplicitMissing;
         return dep;
-        // 显式写了却不存在 ⇒ 不静默换别的（交给调用方报错）；
-        // 但仍允许 ③ 的工具目录兜底，避免"用户指了旧路径"直接把功能打死。
     }
 
     // ② root + 约定子路径

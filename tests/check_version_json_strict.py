@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """**version.json 严格解析**判据（H8：JSON 尾部不许有尾随垃圾）。
 
-修前事实
+问题背景
 --------
 `src/core/build_version.cpp` 的 `JParser::parse()` 是
 `skip_ws(); value(); skip_ws(); return true;` —— **没有 `i_ == s_.size()` 断言**

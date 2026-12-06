@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """IX-Ray 语言包生成器（`tools/ixr/ixrgen.py`）判据：**真合并、真字节、零静默**。
 
-口径（用户 2026-10-26 + `12_规划_语言包识别与分部位字体.md` §五）：
+口径（规划文档 §五）：
   · 「指定」模式 = 以参照包为基底，**只替换字体**，其余文件逐字节保留（ltx/文本都不许动）；
-  · 合并后 **cmap 必须真的含那些码位**（修前只加字形不加 cmap：added 数对、引擎仍找不到字）；
+  · 合并后 **cmap 必须真的含那些码位**（只加字形不加 cmap 会导致引擎找不到字）；
   · 缺字必须进报告（`missing` 计数），不许静默；
   · 不是字体包 ⇒ 退码 1（不是"什么都没做"）。
 
@@ -213,13 +213,10 @@ def main() -> int:
                 problems += 1
                 fail("报告 added=%r（期望 >0）" % rep.get("added"))
 
-        # ① 2026-10-27 新口径：**默认只产字体** —— 输出里**不许有** configs/texts/ixr_addons
-        #   （用户：「MODS\123 生成出来什么东西」：旧行为把整包抄成 128 MB 的"另一份模组"）。
-        #   文本与配置**不进产物** ⇒ 也就谈不上"被改"。
+        # 默认只产字体，输出中不得包含 configs、texts 或 ixr_addons
+        #   文本与配置不进入该产物。
         if merged.is_file():
-            # 2026-10-28 新口径：默认**整包照镜子** —— 参照包里有什么，产物就有什么
-            #（fonts.ltx / localization.ltx / textures / ixr_addons 一样不少），
-            #  只把字体换成合并后的、文本换成翻译件。
+            # 整包按参照结构生成，仅替换字体与文本
             missing = []
             for src_file in pack.rglob("*"):
                 if not src_file.is_file():
@@ -232,7 +229,7 @@ def main() -> int:
             else:
                 problems += 1
                 fail("产物缺 %d 个参照包文件（例 %s）" % (len(missing), missing[:3]))
-            # ★ 结构只由参考包决定 ⇒ **不许多出文件**（译文里多出来的不许塞进产物）
+            # 结构只由参考包决定，不允许多出文件
             extra = []
             for out_file in out.rglob("*"):
                 if not out_file.is_file():
@@ -252,7 +249,7 @@ def main() -> int:
             else:
                 problems += 1
                 fail("产物里的 fonts.ltx 缺失或被改（游戏会按别的字体节渲染）")
-            # ★ 2026-10-28：汉化包必须带文本（用户：「我汉化包呢」）
+            # 汉化包必须携带文本
             text_out = out / "gamedata" / "configs" / "text" / "rus"
             src_text = pack / "gamedata" / "configs" / "text" / "rus" / "st_test.xml"
             if src_text.is_file():
@@ -274,7 +271,7 @@ def main() -> int:
                 problems += 1
                 fail("参照包的文本被改了（只许读）")
 
-        # ①-b 2026-10-27（用户：「生成结果是俄语包而非汉化包」）——两条回归：
+        # 输出必须是汉化包而非俄语包，含两条回归：
         #   (1) `fonts.ltx` 的**行尾注释**必须剥掉：`name = arial ;Arial is default...`
         #       不剥 ⇒ 字体名带注释 ⇒ 找不到文件 ⇒ 主字体被跳过 ⇒ 出来还是原语言字库。
         #   (2) 字符集必须吃 `--text-root`（页面里＝「文本 XML」那一栏）：
@@ -312,7 +309,7 @@ def main() -> int:
             problems += 1
             fail("段名里还带注释：%s" % bad_names)
 
-        # ①-b2 用户口径（2026-10-29）：「提取看原文，生成看译文。」
+        # 提取看原文，生成看译文
         #   生成阶段没给译文 ⇒ 必须**明确警告**且报告标 translation=false（不许静默出原文包）。
         no_tr_out = tmp / "out_no_translation"
         rc_nt, so_nt = run_tool(pack, CJK_FONT, no_tr_out)
@@ -329,7 +326,7 @@ def main() -> int:
             problems += 1
             fail("报告里的 translation 不是 false（实得 %r）" % per_lang.get("translation"))
 
-        # ①-c 2026-10-29（用户）：「换了别的名字和文件树形式、更多此类文件夹，都能生成吗？
+        # 更换名称与目录结构后仍须可生成：
         #   里面的额外字体呢？」—— 造一个**任意名字 + 多层嵌套**的 addon：
         #   它自带 `configs/text/rus/*.xml` 与 `fonts/rus/extra.ttf`；断言
         #   ① 它的文本被翻译件替换；② 它的 ttf 也被补了中文。
@@ -355,7 +352,7 @@ def main() -> int:
         else:
             problems += 1
             fail("addon 里的文本没被替换：rc=%d\n%s" % (rc_a, so_a[-400:]))
-        # ②-b 结构/内容口径（用户 2026-10-29）：
+        # 结构与内容口径：
         #   译文里多一个参考包没有的 XML ⇒ 必须 warn「未使用」且**不进产物**。
         un_used = tmp / "unused_case"
         (un_used / "pack" / "gamedata" / "configs" / "text" / "rus").mkdir(parents=True)
@@ -396,7 +393,7 @@ def main() -> int:
             problems += 1
             fail("addon 自带的 ttf 没进产物")
 
-        # ①-f 用户纠正后的模型（2026-10-29）：
+        # 纠正后的模型：
         #   「把译文文件夹复制，然后查与原文语言包的结构差异，然后生成补全。文件内容不用管。」
         #   ⇒ ① 译文 XML 原样复制（逐字节）；② 原文有、译文缺的**本地化**文件被补全（逐字节）；
         #     ③ 参考里非本地化文件（bin/、*.db0…）**不补**，只在日志里报数（整包当参考也不会抄游戏）。
@@ -459,7 +456,7 @@ def main() -> int:
             problems += 1
             fail("profile 不符时行为不对：rc=%d\n%s" % (rc_pb, so_pb[-300:]))
 
-        # ①-j 纵向度量（审计 P1-5/P1-11）：低 ascent 的基础字体合并汉字后，
+        # 纵向度量：低 ascent 的基础字体合并汉字后，
         #    hhea/OS-2/head 必须被放宽到包住新字形，否则汉字顶部会被裁。
         from fontTools.ttLib import TTFont as _TTFont
         low_font = tmp / "low_ascent.ttf"
@@ -483,7 +480,7 @@ def main() -> int:
             fail("低 ascent 夹具：产物字体不存在")
         else:
             mf = _TTFont(str(merged))
-            # ★ 2026-11-26（用户实测）：合并只补字形，**不许**把源字体的 yMax
+            # 合并只补字形，不得抬高源字体的 yMax
             #   写进目标的 hhea/OS-2；这里断言低 ascent 目标原样保留。
             got = [int(mf["hhea"].ascent), int(mf["hhea"].descent),
                    int(mf["OS/2"].usWinAscent), int(mf["OS/2"].usWinDescent),
@@ -501,7 +498,7 @@ def main() -> int:
                 fail("numberOfHMetrics=%d 小于字形数 %d"
                      % (mf["hhea"].numberOfHMetrics, len(mf.getGlyphOrder())))
 
-        # ①-i 参考包 addon 白名单收窄（审计 P1-2）：addon 里只有本地化子树可以补，
+        # 参考包 addon 白名单收窄：仅本地化子树可以补，
         #    addon 自带的 bin/、数据库、贴图**不许**被搬进产物。
         add_pack = build_pack(tmp / "addnl", BASE_FONT, "Hello")
         addon = add_pack / "ixr_addons" / "someaddon"
@@ -533,7 +530,7 @@ def main() -> int:
             problems += 1
             fail("参考 addon 的 scripts/ 被搬进产物了")
 
-        # ①-g 文本 XML 编码口径（用户 2026-10-29）：
+        # 文本 XML 编码口径：
         #   「只需要保证文本 XML（不包括非文本 XML）编码是 UTF-8 无 BOM 就行了。」
         enc_pack = build_pack(tmp / "enc2", BASE_FONT, "Hello")
         ui_dir = enc_pack / "gamedata" / "configs" / "ui"
@@ -569,7 +566,7 @@ def main() -> int:
             problems += 1
             fail("非文本 XML 被改了（只该动文本 XML）")
 
-        # ①-h `--out` 输入保护（交接区审计 P0-1/P0-4/P0-8/P0-11）：三种重叠都必须拒绝且**不删东西**
+        # --out 输入保护：三种重叠都必须拒绝且不删除文件
         guard_pack = build_pack(tmp / "guard", BASE_FONT, "Hello")
         before = sorted(p.relative_to(guard_pack).as_posix()
                         for p in guard_pack.rglob("*") if p.is_file())
@@ -764,9 +761,9 @@ def main() -> int:
             else:
                 problems += 1
                 fail("真包生成失败：rc=%d\n%s" % (rc9, stdout9[-400:]))
-            # 2026-10-27 新口径：产物只有 gamedata/fonts ⇒ 输出里不该有 configs；
+            # 字体产物只包含 gamedata/fonts，不应出现 configs；
             #   "没被改"这条改成验**参照包原文件**（只许读）。
-            # 2026-10-28 照镜子口径：产物**必须**带 fonts.ltx，且与参照包逐字节一致
+            # 整包产物必须带 fonts.ltx，且与参照包逐字节一致
             if out_ltx.is_file() and out_ltx.read_bytes() == base_ltx:
                 ok("真包：产物带 fonts.ltx 且逐字节一致（字体节引用才成立）")
             else:
@@ -781,7 +778,7 @@ def main() -> int:
             if sample_text:
                 rel = sample_text[0].relative_to(real)
                 copied = out_real / rel
-                # ★ 2026-11-08：产物可能被**规范化**（UTF-8 无 BOM / 声明改写）⇒
+                # 产物可能被规范化（UTF-8 无 BOM、声明改写）：
                 #   不按字节比，按"ID 集合一致 + 可解析"比（任取哪个包都成立）。
                 def _ids(path):
                     import re

@@ -242,9 +242,7 @@ def headless(api, args):
     plan = engine.video_plan_transcode(request)
     argv = ENC_SEP.join(plan["argv"])
     summary = ENC_SEP.join(["%s"] * 2)  # 占位（下面立刻覆盖，保持形状显式）
-    # ★★ P17-101（审计 `02 F-09`）：CLI 的 PLANSUM 加了 `probe_warn`（探针失败仍保留音频的告警位），
-    #   本夹具是"与 C++ 侧逐行一致"的对照物 ⇒ **必须跟着加**，否则门禁 `video-plugin` 会报
-    #   "计划不一致"（那正是这条判据要的灵敏度）。值同样**读引擎结论**，不在夹具里自己判。
+    # PLANSUM 包含 probe_warn 字段，与 CLI 输出逐行一致，取值来自引擎结论
     summary = ("%s|scale=%d|fps=%d|vbr=%d|abr=%d|ar=%d|ac=%d|an=%d|probe_warn=%d|enc_warn=%d|err=%d"
                % (plan["video_encoder"], 1 if plan["scale_applied"] else 0,
                   1 if plan["fps_applied"] else 0, plan["video_bitrate"], plan["audio_bitrate"],
@@ -419,9 +417,8 @@ def register(api):
             if not path:
                 return
             paths = ffmpeg_paths()
-            state["probe_note"] = ""   # HA 复核：新一轮探测先清掉旧 note（否则换到有 ffprobe 的文件仍显示降级）
-            # ★ P-798（2026-11-02）：降级条件是"**不可用**"，不只是"没找到"。
-            #   有 ffmpeg 就先用 `ffmpeg -i` 探；两者都不可用才报错。
+            state["probe_note"] = ""   # 新一轮探测先清除上一次的降级提示
+            # 降级条件是 ffprobe 不可用，而不只是未找到；有 ffmpeg 时使用 ffmpeg -i 探测
             probe_text_mode = False
             if not paths.get("has_probe"):
                 if not paths.get("found"):
@@ -483,7 +480,7 @@ def register(api):
                 message("编码器表：%d 个" % len(state["encoders"]))
                 message("扫描编码器收工")
 
-            # ★★ P16-0：`task_run` 返回"任务到底有没有被接住" ⇒ 丢掉它就成了静默失败
+            # task_run 返回任务是否被接住，失败时必须报告
             if not ui.task_run(panel, "扫描编码器", worker):
                 ui.log("视频转换：扫描编码器没能启动（宿主没接住任务）")
 
@@ -516,7 +513,7 @@ def register(api):
                 refresh_display()
                 return
             if state["reference_probed"] is False:
-                note_skip("参考 OGM 没落地（1.x 口径：参考必需）⇒ 不转换")
+                note_skip("参考 OGM 未就绪（参考文件必需）⇒ 不转换")
                 refresh_display()
                 return
             paths = ffmpeg_paths()
@@ -526,9 +523,7 @@ def register(api):
                 ui.log("视频转换：" + state["last_error"])
                 refresh_display()
                 return
-            # ★★ 2026-10-31（注入审计 P-739）：原来是 `if not rejected(...): pass` —— 空壳，
-            #   ffmpeg 8.x 照样放行。现在：版本证据优先取探测结果，其次 pref；
-            #   被判定不受支持 ⇒ 记错误、刷新、**不转换**。
+            # 版本证据优先取探测结果，其次读取 pref；版本不受支持时不转换
             version_text = str(paths.get("version") or "").strip()
             if version_text:
                 host.pref_set(pref, "version", version_text)
@@ -568,7 +563,7 @@ def register(api):
             ui.log("视频转换：开始 %s -> %s" % (state["source_path"], out))
             plan = engine.video_plan_transcode(request)
             if plan.get("error"):
-                # ★ P-782：硬失败不许起跑（起跑前守卫）
+                # P-782：计划存在硬错误时不得启动转码
                 state["last_error"] = plan["error"]
                 ui.set_text(progress_text, "失败：" + plan["error"])
                 ui.log("视频转换：" + plan["error"])
@@ -578,22 +573,21 @@ def register(api):
             ui.set_progress(progress, 0)
 
             def worker(task_progress, message):
-                # ★ 线程契约：worker 里只调这两个 sink（进度/消息）；界面刷新走回主线程回调。
+                # worker 只调用进度与消息 sink，界面刷新由主线程回调完成
                 def on_stderr_line(line):
                     sample = engine.video_progress_from_line(line, plan.get("duration", 0.0))
                     if sample.get("matched"):
                         last = int(sample["percent"])
                         if last != last_percent[0]:
                             last_percent[0] = last
-                            task_progress(last)      # ★ 任务壳自己的进度条（sink 是线程安全的）
+                            task_progress(last)      # 任务壳进度条，sink 线程安全
 
                 last_percent = [0]
                 result = host.run_process({
                     "program": paths["ffmpeg"],
                     "args": argv[1:],
                     "on_stderr": on_stderr_line,
-                    # ★ P17-1：`task_cancel_requested` 在跨线程只读白名单里，但**必须带 panel**
-                    #   调（修前传的是裸绑定方法 ⇒ 少一个实参、每次抛 TypeError ⇒ 取消读不到）。
+                    # 查询取消状态必须传入 panel
                     "should_stop": lambda: ui.task_cancel_requested(panel),
                 })
                 if result.get("cancelled"):
@@ -640,7 +634,7 @@ def register(api):
         def open_output():
             out = ui.get_text(output_entry).strip()
             if out:
-                # ★★ P16-0：`open_path` 返回"打开成没成" ⇒ 丢掉它就成了静默失败
+                # 检查 open_path 返回值，失败时报告
                 if not ui.open_path(out):
                     ui.set_text(progress_text, "打开失败：" + out)
 
@@ -658,7 +652,7 @@ def register(api):
         ui.drop_box(None, lambda path: (ui.set_text(reference_entry, path), probe_file(path, True)),
                     "把参考 OGM 拖到这里")
 
-        # ★★ 线程契约的落地：**回主线程**的消息回调里才碰控件
+        # 仅在主线程的消息回调中更新控件
         def on_task_message(text):
             if text.endswith("收工"):
                 refresh_display()

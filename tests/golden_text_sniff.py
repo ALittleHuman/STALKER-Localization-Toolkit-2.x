@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""文本**判定链**（B 链，六步）黄金语料：2.x vs 1.x `toolkit_textio.sniff_encoding` + `decode_bytes`。
+"""文本判定链黄金语料：与参照实现的 sniff_encoding 和 decode_bytes 对拍。
 
-四层判据（很关键 —— 不许放宽，只许**显式改写**并写明为什么变）：
-
-  ① **硬判据**：`(used_encoding, forced, 码位数, 正文 sha256)` 必须与 1.x 一致；
-  ② **命名台账** `naming_divergences`：`(step, 胜出编码)` 允许与 1.x 不同，但只允许出现在
-     台账里登记过的那些样本上（正文一致，只是步号/编码名换了写法）；
-  ③ **能力缺口台账** `capability_gaps`：连正文都不一致的样本（GBK/Big5/Shift-JIS 这类要靠
-     chardet 的家族，以及"声明了但我们没有解码器"的），逐条冻结我们的行为；
-  ④ ★ **口径差异台账** `intent_divergences`（2026-10-06 新增）：**有意与 1.x 不同**的那一批 ——
-     用户拍板的单字节家族置信度系统让"谎报 windows-1251 的西欧文件"不再被 1251 吃掉。
-     台账同样冻结我们的行为：哪天差异消失（1.x 追上来 / 我们退回去）也会红。
-
-另有一条**独立于 1.x 的硬判据**（`check_spa_corpus`）：用户那份 109 个西语 xml 的真语料，
-断言"不再按 windows-1251 解"且"输出里不出现西里尔乱码"。
+四层判据：硬判据、命名台账、能力缺口台账与口径差异台账。
+另有独立硬判据 check_spa_corpus：西语真实语料不得按 windows-1251 解码。
 
 零静默自证（每次跑都验，不需要基线）：
   · `rc == 2` ⟺ `lowconf == 1`（低置信的退出码语义）；
@@ -56,8 +45,8 @@ REAL_ROOTS = [
 ]
 PER_ROOT = 20
 
-# ★ 用户那份西语真语料（109 个 xml，真值 cp1252，其中 65 个**谎报** windows-1251）。
-#   它不是"1.x 对拍"样本（1.x 在这批上就是错的），所以走独立硬判据。
+# 西语真实语料：109 个 xml，真值 cp1252，其中 65 个声明为 windows-1251。
+# 参照实现在这批样本上判断错误，因此使用独立硬判据。
 SPA_ROOT = samples.find_alias("sample.stalker_wind")
 
 RUS = "Привет, сталкер!"
@@ -67,10 +56,7 @@ DECL = re.compile(rb'<\?xml[^>]*encoding\s*=\s*["\']([^"\']+)["\']', re.I | re.S
 
 SINGLE_BYTE_FAMILY = ("windows-1251", "windows-1252", "latin-1", "iso-8859-1", "ascii")
 
-# ★ 合成样本里"**真编码**是多字节家族"的那些：它们的正文差异永远是**能力缺口**
-#   （我们没移植 chardet / 没有那张解码器表），**不是**本次口径造成的 ——
-#   哪怕最终落点是 windows-1252（那只是"统计在一个它管不着的家族上顺手给了个答案"）。
-#   判据必须按**真值**分，不能按"谁最后写了这个字节"分。
+# 真编码属于多字节家族的合成样本，其正文差异归入能力缺口，按真值分类。
 SYNTH_TRUE_MULTIBYTE = {
     "bom_utf16le", "bom_utf16be", "bom_utf32le", "utf16le_nobom", "utf16be_nobom",
     "utf16le_odd", "utf8_cjk", "gbk_cjk", "gb18030_4byte", "sjis", "big5",
@@ -117,8 +103,8 @@ def synth_samples() -> dict[str, tuple[bytes, str]]:
                         .encode("gb2312"), "")
     s["decl_then_body_nl"] = (b'<?xml version="1.0" encoding="windows-1251"?>\r\n<c>'
                               + RUS.encode("cp1251") + b"</c>\r\n", "")
-    # ── ★ 2026-10-06 用户口径的边界夹具（单字节家族置信度系统）────────────────
-    # 谎报 windows-1251 的西语（真值 cp1252）：新链必须**否决声明**并报出来
+    # 单字节家族置信度系统的边界夹具
+    # 谎报 windows-1251 的西语（真值 cp1252）：判定链必须否决声明并报告
     s["decl_lies_1252"] = (b'<?xml version="1.0" encoding="windows-1251" ?><c>'
                            + "Lanzagranadas bajo el cañón ¡Quita el silenciador!".encode("cp1252")
                            + b"</c>", "")
@@ -133,11 +119,7 @@ def synth_samples() -> dict[str, tuple[bytes, str]]:
 
 
 def chain_step_1x(raw: bytes, override: str = "auto") -> tuple[int, str]:
-    """用 1.x 的原语按**它的顺序**算胜出步（它的函数本身不返回步号）。
-
-    ★ 顺序别搞错：第 2 步（多字节检查）排在第 3 步（手动指定）之前 ——
-      给 UTF-8 字节手动指定 windows-1251，胜出的仍然是"多字节检查"。
-    """
+    """按参照实现的顺序计算胜出步：多字节检查先于手动指定。"""
     if str(TOOLKIT_1X) not in sys.path:
         sys.path.insert(0, str(TOOLKIT_1X))
     import toolkit_textio as T  # noqa: PLC0415
@@ -174,18 +156,16 @@ def classify_divergence(ref: dict) -> str:
         # 声明被字节证实、但我们没有那个解码器（如 gb2312）
         return "unsupported-declaration"
     if any(enc.startswith(p) or p in enc for p in MULTIBYTE_FAMILIES):
-        # 1.x 用 chardet 认出多字节家族，我们没移植 chardet
+        # 多字节家族识别依赖 chardet，当前实现未移植
         return "chardet-family"
-    # 其余都是 1.x 的单字节误判（实测：把 cp1251 俄文判成 cp1250）
+    # 其余为单字节误判
     return "misdetect-single-byte"
 
 
 def is_intent_divergence(ref: dict, ours: dict) -> bool:
-    """这条差异是不是**本次口径**（2026-10-06 单字节家族置信度系统）有意造成的。
+    """判断差异是否由单字节家族置信度系统有意造成。
 
-    判据只看**参照侧**的落点：1.x 落在单字节家族里（1251/1252/latin-1/ascii）而我们的
-    统计给出另一个单字节落点 ⇒ 口径差异。1.x 落在别的家族（cp1250 的 chardet 误判、
-    gbk/big5/utf-16 的多字节家族）⇒ 那属于既有的两类台账，不是本次口径。
+    仅当参照侧落在单字节家族且我方统计给出另一单字节落点时成立。
     """
     renc = (ref["enc"] or "").lower()
     if renc not in SINGLE_BYTE_FAMILY:
@@ -209,14 +189,13 @@ def ref_side(path: Path, override: str) -> dict:
 
 
 def our_side(cli: Path, path: Path, override: str, out_file: Path) -> dict:
-    # ★ P17-31（04 F-06）：本步在**同一 out_file** 上反复写（各用例复用）⇒ 必须显式 `--force`
-    #   （守卫口径：输出已存在即拒，除非 --force；这里语义本来就是"要覆盖"）。
+    # 本步在同一 out_file 上反复写，必须显式加 --force
     argv = [str(cli), "--sniff", str(path), str(out_file), "--force"]
     if override and override != "auto":
         argv += ["--encoding", override]
     proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = proc.stdout.decode("utf-8", errors="replace").strip()
-    # ★ rc=2 = "判定完成但**低置信**"（零静默的退出码语义），不再等于失败。
+    # rc=2 表示判定完成但低置信，不等于失败
     if proc.returncode not in (0, 2):
         raise RuntimeError("rc=%d %s" % (proc.returncode, text[:200]))
     line = [ln for ln in text.splitlines() if ln.startswith("SNIFF ok")]
@@ -268,9 +247,9 @@ def zero_silence_checks(sample_id: str, ours: dict) -> list[str]:
 
 
 def check_spa_corpus(cli: Path, out_file: Path, failures: list[str]) -> int:
-    """★ 独立硬判据：用户那份 109 个西语 xml —— 不再按 windows-1251 解、不出西里尔乱码。
+    """西语真实语料独立硬判据：不得按 windows-1251 解码，输出不得含西里尔乱码。
 
-    返回"按 windows-1251 解"的文件数（-1 表示夹具不可达）。
+    返回按 windows-1251 解码的文件数，-1 表示夹具不可达。
     """
     if not SPA_ROOT.is_dir():
         return -1
@@ -348,7 +327,7 @@ def main() -> int:
         pass
 
     parser = argparse.ArgumentParser(description="文本判定链逐字节/逐字段对拍")
-    parser.add_argument("--write", action="store_true", help="用 1.x 生成基线（并登记台账）")
+    parser.add_argument("--write", action="store_true", help="从参照实现生成基线并登记台账")
     parser.add_argument("--id", default="", help="只跑 id 含该子串的样本")
     parser.add_argument("--cli", default="", help="指定 xrkit_cli.exe（默认 release 构建）")
     parser.add_argument("--no-spa", action="store_true", help="跳过西语真语料判据（调试用）")
@@ -369,8 +348,7 @@ def main() -> int:
 
     out_file = WORK / "decoded.txt"
     if args.write and args.id:
-        # ★ `--write` 是**整体重写**基线（不含"合并"语义）：带 `--id` 跑会把基线截成一条，
-        #   其余样本的台账全丢（2026-09-24 实测踩到，靠 git 恢复）。要么全量写，要么只跑不写。
+        # --write 会整体重写基线，带 --id 会截断为一条，禁止组合使用。
         print("!! 禁止 `--write --id` 组合：`--write` 会整体重写基线，带 --id 会把其余样本抹掉。")
         print("GOLDEN-TEXT-SNIFF: FAIL (write-with-id)")
         return 1
@@ -397,26 +375,24 @@ def main() -> int:
                 if short in SYNTH_TRUE_MULTIBYTE:
                     gaps[sample_id] = {
                         "kind": "chardet-family",
-                        "note": ("真编码是多字节家族（见 SYNTH_TRUE_MULTIBYTE）——我们没移植 chardet；"
-                                 "2026-10-06 的口径只改单字节家族，这条仍如实冻结我们的落点"),
+                        "note": ("真编码属于多字节家族（见 SYNTH_TRUE_MULTIBYTE），当前未移植 chardet；"
+                                 "该缺口如实冻结我们的落点"),
                         "ref": [ref["step"], ref["enc"], ref["used"]],
                         "ours": frozen}
                 elif is_intent_divergence(ref, ours):
                     intent[sample_id] = {
                         "kind": "single-byte-statistic",
-                        "note": ("★ 本次口径（2026-10-06）**有意与 1.x 不同**：声明与'鲁棒'一起进"
-                                 "置信度系统 ⇒ 谎报 windows-1251 的西欧文件被统计否决。"
-                                 "用户原话见 docs\\用户手册.md ⑨9.8/9.9。"),
+                        "note": ("口径有意与参照不同：声明与统计共同进入置信度系统，"
+                                 "谎报 windows-1251 的西欧文件会被否决。"),
                         "ref": [ref["step"], ref["enc"], ref["used"]],
                         "ours": frozen}
                 else:
                     kind = classify_divergence(ref)
                     note = {
-                        "chardet-family": "1.x 用 chardet 认出多字节家族；我们没移植 chardet（真能力缺口）",
+                        "chardet-family": "多字节家族识别依赖 chardet，当前未移植",
                         "unsupported-declaration": "声明被字节证实，但我们没有该编码的解码器（真能力缺口）",
-                        "misdetect-single-byte": ("1.x 的单字节误判（实测：把 cp1251 俄文判成 cp1250；"
-                                                  "文件自己写着 coding: windows-1251-dos）——"
-                                                  "我们**故意不复刻**"),
+                        "misdetect-single-byte": ("参照实现的单字节误判（把 cp1251 俄文判成 cp1250），"
+                                                  "本实现不复刻"),
                     }[kind]
                     gaps[sample_id] = {"kind": kind, "note": note,
                                        "ref": [ref["step"], ref["enc"], ref["used"]],
@@ -426,10 +402,10 @@ def main() -> int:
                                      "ours": [ours["step"], ours["enc"]]}
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
         BASELINE.write_bytes((json.dumps({
-            "note": "基线由 1.x toolkit_textio（sniff_encoding + decode_bytes）生成；"
-                    "naming_divergences = 只差(步号,编码名)、正文一致；"
-                    "capability_gaps = 正文也不同的已知能力缺口（冻结我们的行为）；"
-                    "intent_divergences = ★2026-10-06 口径**有意**造成的正文差异（同样冻结）",
+            "note": "基线由参照实现的 sniff_encoding 与 decode_bytes 生成；"
+                    "naming_divergences = 仅步号或编码名不同、正文一致；"
+                    "capability_gaps = 正文不同的已知能力缺口；"
+                    "intent_divergences = 口径有意造成的正文差异",
             "entries": entries,
             "naming_divergences": naming,
             "capability_gaps": gaps,
@@ -444,7 +420,7 @@ def main() -> int:
         print("  正文也不同（能力缺口台账）：%d 个" % len(gaps))
         for kind, ids in sorted(kinds.items()):
             print("    %-24s %3d 个 → %s" % (kind, len(ids), ", ".join(sorted(ids)[:5])))
-        print("  正文也不同（★口径差异台账，有意与 1.x 不同）：%d 个 → %s"
+        print("  正文不同（口径差异台账，有意与参照不同）：%d 个 → %s"
               % (len(intent), ", ".join(sorted(intent)[:8])))
         print("GOLDEN-TEXT-SNIFF: PASS (write)")
         return 0
@@ -497,7 +473,7 @@ def main() -> int:
             want = intent[sample_id]["ours"]
             if same_text:
                 failures.append(sample_id)
-                print("  !! %s：这条★口径差异已消失（正文与 1.x 一致了）——"
+                print("  !! %s：这条口径差异已消失（正文与参照一致）——"
                       "请更新 docs ⑨9.8/9.9 与本台账" % sample_id)
             elif frozen != want:
                 failures.append(sample_id)
@@ -538,7 +514,7 @@ def main() -> int:
             print("  ✗ %s：(step,enc) 与基线不一致且**未登记**：基线 (%d,%s) / 候选 (%d,%s)"
                   % (sample_id, ref["step"], ref["enc"], ours["step"], ours["enc"]))
 
-    # ★ 独立于 1.x 的硬判据（用户那份西语真语料）
+    # 独立于参照实现的硬判据：西语真实语料
     n_1251 = -1
     if not args.no_spa:
         n_1251 = check_spa_corpus(cli, out_file, failures)
@@ -548,7 +524,7 @@ def main() -> int:
     print("")
     if stale:
         print("  样本内容变了 %d 个：%s" % (len(stale), ", ".join(stale[:5])))
-    print("  台账：命名差异 %d 条 / 能力缺口 %d 条 / ★口径差异 %d 条"
+    print("  台账：命名差异 %d 条 / 能力缺口 %d 条 / 口径差异 %d 条"
           % (len(naming), len(gaps), len(intent)))
     verdict = "FAIL" if failures else ("PARTIAL" if stale else "PASS")
     print("GOLDEN-TEXT-SNIFF: %s (compared=%d failed=%d stale=%d spa_as_1251=%d)"

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""判据：**扫描参照包也能出位图包**（2026-11-21 用户口径）。
+"""扫描参照包也能生成位图字库包。
 
-修前事实：`--ref <目录>` 一律走矢量（`ixr_build`），位图只能用 `--ref builtin` 的内置模板。
-对 SoC/ClS/CoP 这三个**位图**游戏，`--ref 目录` 语义就是错的；扫描对位图路径完全没用。
+--ref 目录此前一律走矢量，位图仅能使用内置模板；
+对 SoC、ClS 与 CoP 三个位图游戏不适用。
 
 修后：writer 与"段表来源"解耦 ——
   · 自动识别：ref 里 `.ttf` ⇒ 矢量；`ui_font_*.dds` ⇒ 位图；两者都有/都没有 ⇒ 报错要 `--writer`；
@@ -82,7 +82,7 @@ def main() -> int:
         text_root = work / "textrus"
         text_root.mkdir()
         (text_root / "ui_st_mm.xml").write_text(XML, encoding="utf-8", newline="\n")
-        base = ["--font-pack", "--text-root", str(text_root), "--game", "SoC", "--lang", "rus"]
+        base = ["--font-pack", "--text-root", str(text_root), "--game", "SoC", "--langs", "rus"]
 
         print("== ① 位图 ref：自动识别 + 模板原样套用 ==")
         ref = make_ref(work, "bitmap_ref", ttf=False, dds=True)
@@ -233,7 +233,7 @@ def main() -> int:
         (gd6 / "textures" / "ui").mkdir(parents=True)
         (gd6 / "textures" / "ui" / "ui_font_11.dds").write_bytes(a8_dds_header())
         text = run(["--font-pack", "--ref", str(ref_auto), "--text-root", str(text_root),
-                    "--lang", "rus", "--out", str(work / "out_auto")])
+                    "--langs", "rus", "--out", str(work / "out_auto")])
         check("game=CoP" in text, "④h A8 + configs ⇒ 判定为 CoP", text.strip()[-300:])
         check("writer=bitmap" in text and "未知游戏版本" not in text,
               "④h 不再要求用户提前填 --game", text.strip()[-300:])
@@ -296,7 +296,7 @@ def main() -> int:
 
         print("== ⑥ builtin + vector：明确拒绝 ==")
         text = run(["--font-pack", "--ref", "builtin", "--text-root", str(text_root),
-                    "--game", "SoC", "--lang", "rus", "--out", str(work / "out_bv"),
+                    "--game", "SoC", "--langs", "rus", "--out", str(work / "out_bv"),
                     "--writer", "vector"])
         check("不能配" in text and "vector" in text, "⑥ builtin 只有位图模板", text.strip()[-300:])
     finally:

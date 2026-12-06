@@ -1,35 +1,11 @@
 # -*- coding: utf-8 -*-
-"""判据 B-4：**机器消费行必须是 ASCII `KEY k=v`**（第三方只读审计 B-4）。
+"""机器消费行必须使用 ASCII 的 KEY k=v 格式。
 
-修前事实（审计原话）
---------------------
-`SHELL-SMOKE`、`PLUGIN-PAGES`、`#8 包内插件` 这几行是**机器消费**的（`package.ps1` 用
-`Select-String` 抓它们、门禁脚本用正则解析），可它们**拿中文当分隔符**：
-`PLUGIN-PAGES 可见页集合=6 页（内置=6 / 插件py=0）[…] 结束`、
-`#8 包内插件：N 个文件（D 个 dll / P 个 py）…`。
-⇒ 改一个全角括号/一个"个"字，消费侧就**静默失配**（最难查的一类：解析不到就当成"没打这行"）。
-审计建议：迁成 `KEY k=v`，并且**先在消费侧同时认新旧两种，迁完删旧**。
+SHELL-SMOKE、PLUGIN-PAGES 与包内插件行由脚本消费，固定骨架不得使用中文分隔符。
+smoke.cpp 同时输出新 ASCII 行与历史中文行；消费侧优先识别新行，识别失败再退回历史行。
 
-本批（迁移第一步）
-------------------
-1. **生产者双打**：`smoke.cpp` 在旧中文行之外，再打一行 ASCII：
-   · `PKG-PLUGINS files=N dll=N py=N errors=N names=[a,b] dir=…`
-   · `PLUGIN-PAGES pages=N builtin=N plugin_py=N owner_matches_id=0|1 names=[1=fs,2=convert,…] dir=…`
-   固定骨架**全 ASCII**（`names=`/`dir=` 的**值**可以是中文——那是插件名/路径，不是分隔符）。
-2. **消费侧认新优先、旧兜底**：`check_release_criterion.py`、`check_package_fixture_pages.py`。
-3. ★ `scripts/package.ps1` 那条**本批不动**：它现在**跑不起来**（`vcruntime140.dll` 拦着），
-   改了也没法验；等打包放行、新包产出后再切（交接里已登记）。它读的旧行**仍然在**，不受影响。
-
-断言
-----
-A `smoke.cpp` 里两条新格式都在；
-B 两条新格式的**固定骨架**里没有 CJK（值占位 `%N` 不算）；
-C 新格式能被**消费侧的正则**解析（拿合成样例行现场匹配）；
-D 两个消费侧脚本都**同时**含新、旧两种正则（迁移期"认新不丢旧"）；
-E 打印口径（新增两行都从**同一个来源**取值：`page_names`/`names` —— 反例见 D 的自证）。
-
-退出码：0=绿 / 1=红 / 2=缺输入。`--smoke-src`/`--release-checker`/`--pages-checker`
-只为取证存在（拿 `git show <修前>:…` 跑红证）。
+断言：新格式存在、骨架为 ASCII、可被消费侧正则解析、消费侧兼容两种格式、
+两行新格式使用同一数据来源。退出码 0=通过，1=失败，2=缺输入。
 """
 import argparse
 import re
@@ -110,15 +86,15 @@ def main() -> int:
          "C2 合成样例能被新 `PLUGIN-PAGES` 正则解出计数与**页名顺序**",
          ",".join(ids) if ids else "不匹配")
 
-    # D：消费侧"认新不丢旧"
+    # 消费侧优先识别新格式，同时兼容历史格式
     want("PLUGIN-PAGES pages=" in rel, "D1 `check_release_criterion.py` 认新 ASCII 行")
-    want("可见页集合=" in rel, "D2 同一个脚本仍然认旧中文行（迁移期不丢旧）")
+    want("可见页集合=" in rel, "D2 同一个脚本仍识别历史中文行")
     want("PKG-PLUGINS files=" in pages, "D3 `check_package_fixture_pages.py` 认新 `PKG-PLUGINS`")
-    want("#8 包内插件" in pages, "D4 同一个脚本仍然认旧中文行")
+    want("#8 包内插件" in pages, "D4 同一个脚本仍识别历史中文行")
 
     # D5/D6：**真把消费侧的解析函数跑一遍**（不是只 grep 源码）——
     #   `check_package_fixture_pages.parse_pages_any` 是模块级函数、可直接 import；
-    #   拿"新/旧两种行"各喂一次，断言解出来是**同一组事实**（这才是"认新不丢旧"）。
+    #   分别向两种格式各喂一次，断言解出同一组事实。
     sys.path.insert(0, str(pages_p.parent))
     try:
         import check_package_fixture_pages as cpfp  # noqa: E402
@@ -130,19 +106,19 @@ def main() -> int:
             "[1=fs= 2=convert= 3=text= 4=xml= 5=video= 6=fontpack=] 结束")) \
             if hasattr(cpfp, "parse_pages_any") else None
         want(new_parsed is not None and new_parsed[:3] == (6, 6, 0) and new_parsed[4] == "ascii",
-             "D5 真跑消费侧：**新 ASCII 行**解出 (6,6,0)（判为 ascii 形态）",
+             "D5 实跑消费侧：新 ASCII 行解出 (6,6,0)，判为 ascii 形态",
              str(new_parsed[:3]) if new_parsed else "解不出")
         want(legacy_parsed is not None and legacy_parsed[:3] == (6, 6, 0)
              and legacy_parsed[4] == "legacy"
              and legacy_parsed[3] == ["fs", "convert", "text", "xml", "video", "fontpack"],
-             "D6 真跑消费侧：**旧中文行**同样解出 (6,6,0) 与同一份页名（判为 legacy 形态）",
+             "D6 实跑消费侧：历史中文行同样解出 (6,6,0) 与同一份页名",
              str(legacy_parsed[:3]) if legacy_parsed else "解不出")
     finally:
         sys.path.pop(0)
 
     # E：两行同源（都从 `page_names`/`names` 取；防"新行自己另算一份")
-    want("page_names.isEmpty()" in smoke, "E1 新 `PLUGIN-PAGES` 行与旧行同源（都取 `page_names`）")
-    want("names.isEmpty()" in smoke, "E2 新 `PKG-PLUGINS` 行与旧行同源（都取 `names`）")
+    want("page_names.isEmpty()" in smoke, "E1 PLUGIN-PAGES 两种格式同源，均取 page_names")
+    want("names.isEmpty()" in smoke, "E2 PKG-PLUGINS 两种格式同源，均取 names")
 
     print("-" * 66)
     if PROBLEMS:
@@ -150,8 +126,7 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("MACHINE-LINES ok %d 项（新 ASCII 行在、骨架全 ASCII、消费侧认新优先且不丢旧；"
-          "★ package.ps1 那条等打包放行后再切）" % CASES)
+    print("MACHINE-LINES ok %d 项（新 ASCII 行存在、骨架为 ASCII、消费侧兼容两种格式）" % CASES)
     return 0
 
 

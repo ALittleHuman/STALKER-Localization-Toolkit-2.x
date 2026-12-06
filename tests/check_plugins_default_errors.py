@@ -1,28 +1,9 @@
 # -*- coding: utf-8 -*-
-r"""判据 C-01：**默认插件目录的加载错误不许被吞**（第三方只读审计 C-01）。
+r"""默认插件目录的加载错误不得被吞。
 
-修前事实（审计原话 + 我的实测）
-------------------------------
-`tools/cli/main.cpp` 里只有 `if (plugins_given)` 才把 `PLUGINS dir=… errors=N` 与逐条
-`PLUGINS warn …` 打到 **stdout**；**默认路径**（`exe 旁边的 plugins\`，也就是用户真会用的那条）
-加载失败**只在 `core::log` 里留一行**，而日志可以关、也会被刷走 ⇒ 用户看到的是
-"插件好像没生效"，**没有任何计数可查**（零静默失守）。
-
-修法
-----
-默认路径下把同一笔账打到 **stderr**，前缀 `PLUGINS-DEFAULT`：
-  `PLUGINS-DEFAULT dir=… errors=N` ＋ 逐条 `PLUGINS-DEFAULT warn plugin=… reason=…`
-★ 为什么走 stderr：修前那条"默认路径 stdout 与修前逐字节一致"的口径要**保住**
-（既有判据/契约比较的是 stdout）；而"加载失败"这件事必须看得见 ⇒ 换流，不换语义。
-
-断言（黑盒：把 CLI 拷出来跑，**不污染构建树**）
-----------------------------------------------
-A 默认路径 + 一枚坏 `plugins\\bogus_plugin.py` ⇒ **stderr** 出现 `PLUGINS-DEFAULT` 且 `errors=1`；
-B 同一次运行 **stdout 里没有 `PLUGINS`**（逐字节一致那条口径还在）；
-A2 stderr 逐条带 `plugin=bogus_plugin.py`（点名，不只报数）；
-C 默认目录**干净**时**不**打 `PLUGINS-DEFAULT`（不制造噪声）；
-D 显式 `--plugins` ⇒ stdout 照旧 `PLUGINS dir=… errors=1`（旧路一字不改）；
-E 静态锁：源码里那个 `else if (!plugin_errors.empty())` 分支在、且写的是 `std::cerr`。
+默认路径下将同一笔账写入 stderr，前缀 PLUGINS-DEFAULT，并逐条报告插件名与原因。
+stdout 保持原有输出，供既有判据比较。
+断言覆盖默认路径错误、干净目录不输出、显式 --plugins 路径与静态分支检查。
 
 退出码：0=绿 / 1=红 / 2=缺输入（CLI 产物或源码）。
 """
@@ -84,13 +65,10 @@ def main() -> int:
         print("PLUGINS-DEFAULT skip 缺 tools/cli/main.cpp")
         return 2
 
-    # ★ 门禁里这个临时目录常被别的步骤按着句柄（拷进去的 python3XX.dll / exe 还没被回收）
-    #   ⇒ 清理时 rmtree 会抛异常，把**判据自己**拖成 rc=1（实测：全量门禁里 A–D 全绿、
-    #   E1/E2 一行都没打出来就 FAIL）。`ignore_cleanup_errors` 只影响清理，不影响判据。
+    # 临时目录可能被其他步骤占用，清理错误不应影响判据结果
     with tempfile.TemporaryDirectory(prefix="c01_", ignore_cleanup_errors=True) as tmp:
         box = Path(tmp)
-        # ★ 拷不出一份能跑的副本（例如门禁里别的步骤还按着 python3XX.dll）⇒ **记 skip**，
-        #   不许把"判据自己没跑成"伪装成"判据失败"（实绿/实红之外只允许第三种：未覆盖）。
+        # 无法复制可运行副本时记为跳过，不得伪装成判据失败
         try:
             for name in ["xrkit_cli.exe"] + RUNTIME:
                 src = CLIDIR / name
@@ -109,7 +87,7 @@ def main() -> int:
         (plugged / "bogus_plugin.py").write_text(
         "def register(api):\n"
         "    raise RuntimeError('夹具：故意失败的插件')\n",
-        encoding="utf-8")   # ★ 决策 1：C ABI 退净后，加载失败只可能来自 .py
+        encoding="utf-8")   # C ABI 退役后，加载失败只可能来自 .py
         rc, out, err = run(box, ["--dump", str(target)])
         want("PLUGINS-DEFAULT" in err and "errors=1" in err,
              "A 默认路径下加载失败 ⇒ **stderr** 有 `PLUGINS-DEFAULT … errors=1`",
@@ -137,18 +115,18 @@ def main() -> int:
         # C3：显式指向一个**不存在的目录** ⇒ 仍然要报账（用户明确指了地方，找不到就得说）
         rc, out, err = run(box, ["--plugins", str(box / "nope_plugins"), "--dump", str(target)])
         want("PLUGINS " in out and "errors=" in out,
-             "C3 显式 `--plugins <不存在的目录>` ⇒ 照旧报账（这一档不因 C2 被吞掉）",
+             "C3 显式 --plugins 指向不存在的目录时仍须报账",
              [l.strip() for l in out.splitlines() if l.startswith("PLUGINS ")][:1])
 
-        # D：显式 --plugins 的旧路一字不改
+        # D：显式 --plugins 路径保持原有输出
         plugged.mkdir()
         (plugged / "bogus_plugin.py").write_text(
         "def register(api):\n"
         "    raise RuntimeError('夹具：故意失败的插件')\n",
-        encoding="utf-8")   # ★ 决策 1：C ABI 退净后，加载失败只可能来自 .py
+        encoding="utf-8")   # C ABI 退役后，加载失败只可能来自 .py
         rc, out, err = run(box, ["--plugins", str(plugged), "--dump", str(target)])
         want("PLUGINS dir=" in out and "errors=1" in out,
-             "D 显式 `--plugins` ⇒ stdout 照旧 `PLUGINS dir=… errors=1`",
+             "D 显式 --plugins 时 stdout 仍输出 PLUGINS dir=… errors=1",
              [l.strip() for l in out.splitlines() if l.startswith("PLUGINS ")][:1])
 
     src = SRC.read_text(encoding="utf-8", errors="replace")

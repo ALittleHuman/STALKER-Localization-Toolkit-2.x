@@ -1,20 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""文本**提取层**黄金语料：整棵产物树逐字节对拍（2.x C++ vs 1.x `text_extract_app`）。
+"""文本提取层黄金语料：整棵产物树逐字节对拍。
 
-判据：同一份源目录、同一个固定 id_prefix，双方产出的
-  ① 改写后的源文件树（每个文件的字节）② 汇总的文本 XML
-**逐字节相同**（按 rel 路径逐个比 sha256）。
+比较双方产出的改写源文件树与汇总文本 XML，按相对路径逐个比 sha256。
+逐字节比较可发现编码写回、换行转换、XML 规范化与切行造成的差异。
 
-为什么必须比"整棵树"而不是"条数"：1.x 这条链上有三件事会改字节 ——
-  · 正文按**检测到的编码**写回（utf-8-sig 会补 BOM、cp1251 严格编码）；
-  · Python 文本模式**写**会把 \n 翻成 \r\n（Windows）；
-  · XML 规范化 / 实体转义 / 1000 字符切行。
-只看条数或只看文本 XML，这三件全都照不出来。
-
-    python tests/golden_text_extract.py --write    # 用 1.x 生成基线（只记 sha256）
-    python tests/golden_text_extract.py            # 对拍（跑 2.x 的 --extract-text）
-    python tests/golden_text_extract.py --id synth # 只跑某个夹具
+    python tests/golden_text_extract.py --write    # 从参照实现生成基线
+    python tests/golden_text_extract.py            # 运行 --extract-text 对拍
+    python tests/golden_text_extract.py --id synth # 只跑指定夹具
 """
 
 from __future__ import annotations
@@ -33,15 +26,14 @@ ROOT = HERE.parent
 CLI = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
 BASELINE = HERE / "golden" / "text_extract.json"
 WORK = ROOT / "build" / "golden_text_extract"
-# ★ 2026-11-09（用户口径）：1.x 参照路径也走样本别名（工作区配置），源码不写死。
+# 参照路径通过样本别名解析，不在源码中写死
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import samples  # noqa: E402
 
 TOOLKIT_1X = samples.find_alias("toolkit.1x")
 
 # 真语料：gameplay 全取；scripts 取 `gamedata\scripts`（468 个 .script，实测 446 个能提到文本）
-#   ★ 别用 `gamedata\config\scripts`：那 3695 个里 3693 个是纯 logic 的 .ltx（一条都提不到），
-#     只有 2 个 .script 有文本 —— 拿它当语料等于只测"原样写回"（实测踩过）。
+# 不使用 gamedata\config\scripts：其中绝大多数是纯 logic 的 .ltx，无法提取文本
 REAL_GAMEPLAY = samples.find_alias("text.real_gameplay")
 REAL_SCRIPTS = samples.find_alias("text.real_scripts")
 SCRIPT_SAMPLE = 60
@@ -87,17 +79,8 @@ def synth_gameplay(root: Path) -> None:
     # 超长正文（>1000 字符）→ 走切行分支
     (root / "g.xml").write_text("<config><text>%s</text></config>\n" % ("Длинный текст. " * 200),
                                 encoding="cp1251")
-    # ★★ 2026-10-10（P17-9，审计 02 F-04 Medium）：**正文（转义后）长度恰为 1000 的整数倍**。
-    #   事实（修前）：`split_text_at_length` 在 `full = chars / n` 之后**无条件**再推一段
-    #   `text.substr(offsets[full * n])`；整倍时那一段是空串 ⇒ 调用处 `join(..., "\n")` 让
-    #   `<text>` 末尾多出一个 `\n`，与 1.x（Python `text[i:i+1000]`，整倍时不产生空尾块）
-    #   **逐字节不一致**。触发窄但完全静默，只有"整棵产物树逐字节对拍"能发现 ⇒ 这里补合成夹具。
-    #   字符串**含标点与西里尔字母**（不会被两侧"看起来像 ID/脚本"的判据丢掉 —— 实测第一版用
-    #   `("wordy text " * 100)[:1000]` 被 1.x 判成 ID 形态、整条跳过，夹具自己先红了），
-    #   且无 `&<>"'` ⇒ 转义后不变；`"Текст для проверки. "` 恰 20 码位 ⇒ ×50 = 1000。
-    #   ★★ 末尾必须**不是空格**：规范化会裁掉行尾空白（实测 `…проверки. ` 被裁成 999 ⇒ 夹具
-    #   绕开了那个"整倍"分支、修前也判绿 —— 第一版夹具就是这么自欺的）。把最后一格换成 `.`
-    #   既保持 1000 码位，又让"规范化后仍是 1000"。
+    # 正文长度为 1000 整数倍的夹具：整倍时不得产生空尾块。
+    # 字符串含标点与西里尔字母以避开 ID 判定，末尾不是空格以免规范化后长度变化。
     exact1000 = ("Текст для проверки. " * 50)[:-1] + "."
     exact2000 = ("Текст для проверки. " * 100)[:-1] + "."
     assert len(exact1000) == 1000 and len(exact2000) == 2000
@@ -106,11 +89,8 @@ def synth_gameplay(root: Path) -> None:
     # 再来一个恰 2000 码位的（跨两个整块，确认只有**末尾**那一段不许是空串）
     (root / "l_exact2000.xml").write_text("<config><text>%s</text></config>\n" % exact2000,
                                           encoding="cp1251")
-    # ★★ 2026-10-10（P17-44，审计 01 F-10 Low）：**大小写折叠的次序判据**（ASCII 折 vs Unicode 折**次序不同**）。
-    #   这两个文件名是精心挑的：`Б.xml`（西里尔大写 Б = D0 91）与 `а.xml`（西里尔小写 а = D0 B0）。
-    #     · **只看 ASCII** 折（只折 A-Z）⇒ 键还是 D0 91 与 D0 B0 ⇒ **Б 在前**；
-    #     · **Unicode** 折（Python `str.lower()` / LCMapStringEx）⇒ б(D0 B1) 与 а(D0 B0) ⇒ **а 在前**。
-    #   1.x 的排序键是 `str(path).lower()` ⇒ 真次序是"а 在前"。夹具把这一点**钉进基线**（基线由 1.x 真跑生成）。
+    # 大小写折叠次序夹具：ASCII 折与 Unicode 折会得到不同顺序。
+    # 参照实现使用 str.lower()，因此 а 排在 Б 之前，该次序写入基线。
     (root / "Б.xml").write_text("<config><text>Заглавная Бэ</text></config>\n", encoding="cp1251")
     (root / "а.xml").write_text("<config><text>Строчная а</text></config>\n", encoding="cp1251")
     # 需要转义的字符
@@ -169,7 +149,7 @@ def synth_scripts(root: Path) -> None:
 
 
 def _kept_count(f: Path) -> int:
-    """该真文件按 1.x 的规则能提到几条（用来挑"有货"的样本）。"""
+    """按参照规则计算该文件可提取的文本条数，用于挑选有内容的样本。"""
     from apps.text_extract_app import (_does_text_look_like_id, _does_text_look_like_script,
                                       _ltx_source_literal, _parse_ltx, _parse_script)
     is_ltx = f.suffix.lower() == ".ltx"
@@ -333,14 +313,10 @@ def _ids_of(path: Path) -> set:
 
 
 def superset_ok(ref_dir: Path, ours_dir: Path) -> tuple:
-    """2026-10-28 新口径：**1.x 的产物必须是我们的子集**。
+    """检查参照产物是否为本实现的子集。
 
-    事实：用户要求「符合文本的格式就全部提取出来」⇒ 中文正文也会被抽，
-    与 1.x 的"只认西里尔"必然不同字节。这条替代"逐字节相等"：
-      · 基线里每个文本都在我们这里（内容一致，id 可以不同——顺序变了但翻译表等价）；
-      · 我们多出来的文本**必须含 CJK**（否则就是乱抽/乱码被当成正文）；
-      · 改写后的文件里，基线引用的 id 必须都在我们这边能找到对应文本。
-    返回 (ok, 说明)。
+    基线文本必须全部存在；多出的文本必须包含 CJK 字符；
+    改写文件中基线引用的 id 必须能对应到文本。返回 (ok, 说明)。
     """
     ref_files = {p.relative_to(ref_dir).as_posix(): p for p in ref_dir.rglob("*") if p.is_file()}
     ours_files = {p.relative_to(ours_dir).as_posix(): p for p in ours_dir.rglob("*") if p.is_file()}
@@ -356,7 +332,7 @@ def superset_ok(ref_dir: Path, ours_dir: Path) -> tuple:
             ours_texts |= _texts_of(ours_files[rel])
     not_covered = ref_texts - ours_texts
     if not_covered:
-        return False, "1.x 有 %d 条文本我们没抽到（例 %r）" % (
+        return False, "参照基线有 %d 条文本未抽到（例 %r）" % (
             len(not_covered), sorted(not_covered)[:2])
     extra = ours_texts - ref_texts
     bad_extra = [x for x in extra if not CJK_RE.search(x)]
@@ -369,7 +345,7 @@ def superset_ok(ref_dir: Path, ours_dir: Path) -> tuple:
             continue
         if _ids_of(path) and not _ids_of(ours_files[rel]):
             return False, "改写文件 %s 里没有 translate_string（改写链断了）" % rel
-    return True, "1.x 基线是子集，多出 %d 条中文（口径增量）" % len(extra)
+    return True, "参照基线是子集，多出 %d 条中文（口径增量）" % len(extra)
 
 def main() -> int:
     try:
@@ -378,9 +354,9 @@ def main() -> int:
         pass
 
     parser = argparse.ArgumentParser(description="文本提取层逐字节对拍")
-    parser.add_argument("--write", action="store_true", help="用 1.x 生成基线")
+    parser.add_argument("--write", action="store_true", help="从参照实现生成基线")
     parser.add_argument("--write-ours", action="store_true",
-                        help="用 2.x 生成基线（仅用于 F-040 这类有意偏离 1.x 的夹具）")
+                        help="从本实现生成基线（仅用于有意偏离参照的夹具）")
     parser.add_argument("--reason", default="",
                         help="--write-ours 必填：为什么用本实现覆盖基线")
     parser.add_argument("--id", default="", help="只跑 id 含该子串的夹具")
@@ -401,7 +377,7 @@ def main() -> int:
         if args.write_ours and not args.reason.strip():
             print("!! --write-ours 必须同时给 --reason，禁止无理由用本实现覆盖基线")
             return 3
-        # ★ --write 只更新**本次跑到的**夹具，其余条目保留：否则 `--write --id synth`
+        # --write 只更新本次跑到的夹具，其余条目保留；否则 --write --id synth
         #   会把真语料条目从基线里抹掉（实测踩过）。
         records: list[dict] = []
         if BASELINE.exists():
@@ -414,11 +390,11 @@ def main() -> int:
             records.append({"id": fixture_id, "kind": kind, "source": str(src),
                             "stats": stats, "tree": tree_hashes(out)})
             print("[%s] 基线(%s)：files=%d strings=%d chars=%d，产物 %d 个文件"
-                  % (fixture_id, "2.x" if args.write_ours else "1.x", stats["files"],
+                  % (fixture_id, "2.x" if args.write_ours else "参照", stats["files"],
                      stats["strings"], stats["chars"], len(records[-1]["tree"])))
         records.sort(key=lambda e: e["id"])
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
-        note = ("基线由 1.x apps.text_extract_app 的 _extract_gameplay/_extract_scripts 生成"
+        note = ("基线由参照实现的 _extract_gameplay 与 _extract_scripts 生成"
                 if not args.write_ours else
                 "基线由 2.x 生成：" + args.reason.strip())
         BASELINE.write_bytes((json.dumps(
@@ -452,8 +428,7 @@ def main() -> int:
         got = tree_hashes(WORK / fixture_id / "ours")
         problems = diff_trees(exp["tree"], got)
         if problems:
-            # ★★ 2026-10-28（用户口径）：中文正文也算正文 ⇒ 必然与 1.x 不同字节。
-            #   退回"1.x ⊂ ours"的判据（多出来的必须是中文，基线一条都不能丢）。
+            # 中文正文也计入正文，因此改用「参照基线是本实现子集」的判据
             ok_super, why = superset_ok(WORK / fixture_id / "ref", WORK / fixture_id / "ours")
             if ok_super:
                 print("  ok 口径增量：%s" % why)
@@ -465,7 +440,7 @@ def main() -> int:
                     print("      %s" % p)
         else:
             print("  ✓ 产物树逐字节一致（%d 个文件）" % len(got))
-        # 统计口径：1.x 子集模式 ⇒ 候选必须 >= 基线（口径增量只许"多"，不许"少"）
+        # 子集模式下候选统计必须不少于基线
         base_stats = (exp["stats"]["strings"], exp["stats"]["chars"])
         got_stats = (stats["strings"], stats["chars"])
         allowance = bool(problems) and ok_super
@@ -484,8 +459,7 @@ def main() -> int:
         else:
             print("  ok strings=%d chars=%d %s" % (stats["strings"], stats["chars"], stats["tail"]))
 
-        # ⑦7.2：**同一份源跑两次必须逐字节相同**。1.x 的坑是候选遍历没排序
-        #（Python set 迭代随哈希随机化）⇒ 同一份源两次运行得到不同 ID。
+        # 同一份源运行两次必须逐字节相同，候选遍历必须稳定排序
         # 这条对拍只在候选数 >1 时有意义（一个候选的话排不排序都一样）。
         try:
             run_2x(kind, src, WORK / fixture_id / "again")

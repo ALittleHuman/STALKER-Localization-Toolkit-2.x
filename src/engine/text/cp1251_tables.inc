@@ -1,6 +1,6 @@
 // 本文件由 tools/gen_encoding_tables.py 从 Python 的 cp1251 codec 生成，请勿手改。
 // 0xFFFF = 该字节/该序列在本编码里未定义 —— **严格解码必须失败**，
-// 不能当 U+FFFD 放行（放行会让六编码链在这步错误地解成功）。
+// 不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。
 
 static const uint16_t kCp1251ToUnicode[128] = {
     0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,

@@ -1,20 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""无控制台窗口门禁（用户 2026-09-27：「不要打开cmd」）。
+"""无控制台窗口门禁。
 
-判据（产品代码里**不许**出现会弹控制台窗口的启动方式）：
-  ① `std::system(` —— 走 `cmd.exe /c`，在 WIN32 子系统的 GUI 里会闪黑窗；
-     必须改用 `CreateProcessW` + `CREATE_NO_WINDOW`（本仓库的做法见 `tools/cli/build_cmd.cpp`）。
-  ② 文件里出现 `new QProcess(` 却**没有** `setCreateProcessArgumentsModifier` ——
-     子进程若是控制台程序（ffmpeg、CLI），Qt 会新建控制台窗口；必须加 `CREATE_NO_WINDOW`。
-  ③ ★**产品 exe 自己的 PE 子系统必须是 GUI(2)** —— 用户 2026-09-28：「软件打开弹出cmd的问题，
-     也一直没修。」根因：只有构建器设了 `WIN32_EXECUTABLE`，主程序 `xrkit_app` 是 Console(3)。
-     ⇒ 这条判据**直接读 PE 头**（真实字节），不依赖源码里写了什么。`xrkit_cli` 是命令行工具，
-     按设计保持 Console(3)，**不查它**。
+产品代码不得使用 std::system，也不得创建未设置 CREATE_NO_WINDOW 的 QProcess。
+产品 exe 的 PE 子系统必须为 GUI(2)，直接读取 PE 头判断；
+xrkit_cli 按设计保持 Console(3)，不检查。
+离屏测试夹具中的 QProcess 豁免。
 
-豁免（每条写明理由，**降级要可见**）：测试夹具里的 QProcess（离屏自检用，用户看不见窗口）。
-
-输出：`NOCONSOLE ok` / `NOCONSOLE fail <详情>`；退出码 0/1。
+输出 NOCONSOLE ok 或 fail；退出码 0/1。
 """
 import re
 import struct
@@ -26,21 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 # 测试夹具：离屏自检里起的 ffmpeg/CLI，用户看不到窗口 ⇒ 允许不带标志
 ALLOW_FILES_NO_FLAG = {"src/shell/smoke.cpp"}
 
-# ★★ 2026-10-06（审计处理批·0-8）：修前这里只收 `*.cpp`。
-#   判据是"**产品代码里不许出现会弹控制台的启动方式**"，而 `std::system(` / `new QProcess(`
-#   写在头文件里一样会被编进产品（本仓大量实现在头里的 inline 就有先例）⇒ 只扫 .cpp
-#   等于判据**整类输入不可判红**（实测：`src/engine/_no_console_probe.h` 里放
-#   `std::system("whoami")` 判据照样 `NOCONSOLE ok`）。
-#   现在按"C++ 源码文件集"收：.cpp/.cc/.cxx/.h/.hpp/.hh/.hxx/.inl/.ipp。
+# 头文件同样会编入产品，因此按完整 C++ 源码文件集检查，
+# 包含 .cpp、.cc、.cxx、.h、.hpp、.hh、.hxx、.inl 与 .ipp。
 SOURCE_SUFFIXES = (".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".hxx", ".inl", ".ipp")
 
 
 def active_code(text: str) -> str:
     """只留活代码：去掉行尾 `//` 注释（与其它静态锁同口径）。
 
-    ★ 为什么块注释也一并剥掉（0-8 顺手）：文件集扩到头文件以后，头文件里的**文档注释**
-      更容易出现 `std::system(` 这种反例字样（本仓的注释即证据文化），只剥行尾注释会把
-      "注释里提到"判成"代码里用了" —— 判据要判得**准**，不然扩大文件集只会引入假红。
+    块注释同样剥离，避免头文件文档注释中的示例被误判为实际使用。
     """
     out = []
     depth = 0

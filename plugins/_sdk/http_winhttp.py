@@ -21,10 +21,8 @@ from ctypes import wintypes
 
 _winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
 
-# ★★ 2026-11-09（实测缺陷：`WinHttpConnect 失败：6`）：**不声明 restype/argtypes 时，
-#   ctypes 默认把返回值当 32 位 int** ⇒ 64 位下 HINTERNET（指针）被截断成无效句柄
-#   ⇒ WinHttpConnect 拿到坏 session 直接 ERROR_INVALID_HANDLE(6)。本机对 127.0.0.1
-#   的最小复现即此错；声明原型后同一调用返回 `HELLO-FROM-LOCAL-SERVER`。
+# 必须声明 restype 与 argtypes，否则 ctypes 按 32 位 int 处理返回值，
+# 64 位下句柄会被截断并导致 ERROR_INVALID_HANDLE。
 _HANDLE = wintypes.HANDLE
 _DWORD = wintypes.DWORD
 _LPCWSTR = wintypes.LPCWSTR

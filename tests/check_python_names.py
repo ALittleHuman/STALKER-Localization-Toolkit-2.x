@@ -1,22 +1,10 @@
 # -*- coding: utf-8 -*-
-"""P17-108 判据：**夹具页/判据脚本的 Python 名字必须先解析得住**（复审计 [Medium] #5）。
+"""夹具页与判据脚本的 Python 名字必须能够解析。
 
-来源（复审计原文的意思）：判据不看 Python 名字解析 ⇒ `plugins/toolchain_page.py` 里
-`_run_off_ui_thread` 用了**没定义的** `show_holder`（签名里只有 `show`）**一直没被发现**，
-直到**重复点长任务按钮**才 `NameError` 崩（[High]）。我自己的 `check_toolchain_worker.py`
-只查"`task_run` 这串在不在"—— 那种"某串在不在"的判据**抓不到"名字根本不存在"**。
+判据使用语法编译、symtable 全局引用检查与自由变量检查，
+以发现未定义名称与拼写错误，而不是仅匹配字符串。
 
-判据（三层，都是**名字解析**而不是字符串匹配）
---------------------------------------------
-① **语法**：`compile(src, path, "exec")` 必须过（语法错直接红）。
-② **符号表**：`symtable` 逐作用域走一遍 —— 任何"被当作**全局**引用、但既不在模块全局、
-   也不是内建"的名字 ⇒ 红（这正是 `show_holder` 的形状）。
-③ **自由变量**：函数体里"既不是参数、也没有局部绑定、也不在模块全局、也不是内建"的名字 ⇒ 红
-   （`symtable` 的 `is_free()` 覆盖闭包引用；配合 ② 把"写错变量名"这一类兜住）。
-
-★ 为什么不直接"真跑每个页"：那要起真 Hub（重、且页里全是界面调用）；
-  名字解析是**静态可达的最强近似**，而这次的 bug 恰好**只**能被它抓住。
-  ★ 它不是万能的（动态 `setattr`/`getattr` 绕得过去）—— 这一条如实写在下面的输出里。
+名称解析是静态近似，动态 setattr、getattr 与跨文件注入不在覆盖范围内。
 
 输出：`PY-NAMES ok …` / `PY-NAMES fail …`；退出码 0=绿 / 1=有断言不成立。自带反例自证。
 """
@@ -35,16 +23,15 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 ROOT = Path(__file__).resolve().parent.parent
-# ★ P17-116（复审计 P1-4）：原来的三处漏了 `tools/*.py`（10 个）与夹具目录里的 `.py`（8 个）
-#   —— 那正是"名字解析"最该覆盖的地方（生成器/夹具同样是"跑得起来的脚本"）。
-#   ★ 实测：扩面后从 85 → **91** 个脚本（复审计说 91，对上了）。
+# 检查范围包含 tools/*.py 与夹具目录中的 .py
+#   生成器与夹具同样是可执行脚本，应纳入名字解析范围。
 GLOBS = (
     "plugins/*.py",
     "plugins/_fixtures/*.py",          # 随包携带的夹具页
     "tests/*.py",
     "tests/python_plugins/*.py",       # 引擎门面夹具
     "tests/python_plugins_engine/*.py",
-    "tools/*.py",                      # 生成器/工具（复审计点名漏掉的那批）
+    "tools/*.py",                      # 生成器与工具脚本
 )
 BUILTINS = set(dir(builtins))
 
@@ -67,7 +54,7 @@ def audit_names(src: str, label: str) -> list:
     globals_ = {s.get_name() for s in table.get_symbols()}
 
     def walk(node, path, bound_by_ancestors):
-        # ★ 本作用域**绑定**的名字（参数 / 赋值 / import / def …）
+        # 本作用域绑定的名字：参数、赋值、import 与 def
         local = {s.get_name() for s in node.get_symbols()
                  if s.is_parameter() or s.is_assigned() or s.is_imported()
                  or s.is_namespace() or s.is_local()}
@@ -76,7 +63,7 @@ def audit_names(src: str, label: str) -> list:
             name = sym.get_name()
             if name in BUILTINS or name in globals_:
                 continue
-            # ★ 解释器**自己造**的名字（PEP 649 的注解求值作用域里会出现 `__classdict__`）
+            # 解释器生成的名字，例如注解求值作用域中的 __classdict__
             #   —— 那不是用户写错的名字 ⇒ 跳过（否则判据会误伤，第一版实测就误伤了
             #   `tests/check_sqfs_dos.py` 的类注解）。
             if name.startswith("__") and name.endswith("__"):
@@ -97,8 +84,8 @@ def audit_names(src: str, label: str) -> list:
 def selfcheck() -> tuple:
     cases = [
         ("好代码", 0, audit_names("def f(a, show=None):\n    if show is not None:\n        show(a)\n", "t.py")),
-        # ★ 复审计 [High] 的**最小复现**（正是它抓到的那个形状）
-        ("写错变量名（复审计 High 的形状）", 1,
+        # 写错变量名的最小复现
+        ("写错变量名", 1,
          audit_names("def f(a, show=None):\n    if show_holder['fn'] is not None:\n"
                      "        show_holder['fn'](a)\n", "t.py")),
         ("闭包自由变量没绑", 1,
@@ -117,7 +104,7 @@ def selfcheck() -> tuple:
 
 
 def main() -> int:
-    print("== P17-108 夹具页/判据脚本的 Python 名字必须解析得住（复审计 [Medium] #5）==")
+    print("== 夹具页与判据脚本的 Python 名字必须能够解析 ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()
@@ -156,10 +143,10 @@ def main() -> int:
         print("PY-NAMES fail %d 项不成立" % len(problems))
         return 1
     print("   ✓ %d 个脚本的语法与名字引用都解析得住（含 `plugins/*.py`、`tests/*.py`）" % len(files))
-    print("   ★ 边界（如实）：动态 `setattr/getattr`、`eval`、跨文件注入的名字**扫不到** ——"
+    print("   边界：动态 setattr、getattr、eval 与跨文件注入的名字无法扫描 ——"
           " 它只保证「写错变量名／名字不存在」这一类不再漏过去")
     print()
-    print("PY-NAMES ok 名字解析体检通过（复审计 [Medium] #5 的锁）")
+    print("PY-NAMES ok 名字解析检查通过")
     return 0
 
 

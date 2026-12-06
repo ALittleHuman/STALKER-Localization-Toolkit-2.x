@@ -1,18 +1,13 @@
 # -*- coding: utf-8 -*-
-"""IX-Ray 语言包生成（**真插件**，不是产品内置页）—— 路线：工具稳定 → 插件 → 合并。
+"""IX-Ray 语言包生成插件。
 
-口径（用户 2026-10-26）：
-  · 「指定」模式：用户给一个**能当模组打的整包**（例 `MODS\\~NotoSansSC`），
-    工具识别它（四档/语言/槽位），以它为基底**只换字体**，其余文件逐字节保留；
-  · 分区字体 = 汉化包生成的**高级功能**：勾选要生成的字号档位（空 = 全部）；
-  · 识别走 `api.engine.langpack_scan`（与 CLI `--langpack-scan` 同一份引擎实现）；
-  · 生成走**外部助手** `_lib/ixrgen.py`（纯 fonttools）：本页只当它是命令行工具，
-    读回它的 `IXRGEN {...}` 报告（缺字/新增字形都进界面，不静默）。
+指定模式接收可当模组使用的整包，识别语言与槽位后仅替换字体，
+其余文件逐字节保留。分区字体可选择字号档位，空表示全部。
+识别通过 api.engine.langpack_scan，生成通过外部助手 _lib/ixrgen.py，
+并读回 IXRGEN 报告显示缺字与新增字形。
 
-v0.1 的边界（写清楚，免得当成缺口反复修）：
-  · 生成目前是"**整包一个中文字体**"（逐槽位不同字体在规划的下一刀）；
-  · 助手需要带 fonttools 的 Python：用环境变量 `XRKIT_IXR_PYTHON` 指定，
-    没配就报"未配置"（**不假装能跑**）。
+当前限制：整包使用一个中文字体；助手需要带 fonttools 的 Python，
+由 XRKIT_IXR_PYTHON 指定，未配置时明确报告。
 """
 from __future__ import annotations
 
@@ -129,7 +124,7 @@ def register(api):
 
         ui.button(parent, "给选中段选字体…", on_pick_slot_font)
 
-        # ── 预览（P3）：引擎出样张 PPM → ui.image 显示；换新图先 destroy 旧控件 ──
+        # 预览：引擎生成样张 PPM，再由 ui.image 显示；替换图像前销毁先前控件
         preview = {"widget": None}
 
         def do_preview():
@@ -153,7 +148,7 @@ def register(api):
 
         ui.button(parent, "预览样张", do_preview)
 
-        # ★★ 2026-10-27：**并排对比**（原字体 vs 候选）—— 两张样张各出一张 ui.image。
+        # 并排对比原字体与候选字体，两张样张分别使用一个 ui.image
         #   "原字体" = 参照包里该段的 ttf；"候选" = 用户给该段选的字体（没选就用参照包字体）。
         compare = {"left": None, "right": None}
 
@@ -202,8 +197,7 @@ def register(api):
         multi_check = ui.checkbox(parent, "多语言：每个语言各出一份（--all-langs）", None)
         multi_check_holder = {"box": multi_check}
 
-        # ★★ 2026-10-29（交接区审计 P0-7）：插件以前**没有译文入口** ⇒ 生成的永远
-        #   是"换了字体的俄语包"。这里补「译文 XML 目录」，并作为 --text-root 传下去。
+        # 提供译文 XML 目录入口，并作为 --text-root 传给助手
         ui.label(parent, "译文 XML 目录（纯 XML + 改造产物；不填 = 只出字体包）")
         trans_entry = ui.entry(parent, host.pref_get(SECTION, "text_root", ""), 60)
 
@@ -243,7 +237,7 @@ def register(api):
                 ui.log_view_append(log, "先在表里给至少一个段选字体（v0.1 整包一个字体）")
                 return
             python = _helper_python()
-            # ★ 逐槽位计划 + 分区档位：写一份计划 JSON 给助手（段 → 字体；sizes）
+            # 逐槽位计划与分区档位写入 JSON，供助手读取段、字体与字号
             plan_path = os.path.join(api.plugin_dir, "_lib", "last_plan.json")
             with open(plan_path, "w", encoding="utf-8") as handle:
                 json.dump({"sections": dict(state["plan"]), "sizes": sizes}, handle,
@@ -259,9 +253,7 @@ def register(api):
             if multi_check_holder["box"] is not None and ui.checkbox_state(multi_check_holder["box"]):
                 args += ["--all-langs", "--split-output"]
             ui.log_view_append(log, "运行：" + " ".join([python] + args))
-            # ★★ 2026-10-29（交接区审计 P0-10）：`run_process` 只收**一个 options 字典**；
-            #   修前写成 `run_process(python, args, cb)` ⇒ 点「生成」直接 TypeError，
-            #   助手从没被真正调用过（"插件能生成"这个说法在此之前是不成立的）。
+            # run_process 只接收一个 options 字典，必须按此形状调用
             result = host.run_process({
                 "program": python,
                 "args": args,

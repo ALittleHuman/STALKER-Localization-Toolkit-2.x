@@ -4,9 +4,9 @@
 //   xrkit_updater.exe --pid <进程号> --target <安装目录> --staged <新版本目录> \
 //                     --transaction <临时事务目录> [--exe <安装目录\xrkit_app.exe>] [--wait-ms 10000]
 //
-// 流程：等旧进程退出 → 备份/替换（临时事务）→ 启动新版本 → 观察 wait-ms：
-//   · 新进程还活着 ⇒ commit（删除备份）
-//   · 启动失败/提前退出 ⇒ rollback（恢复旧目录）
+// 流程：等待原进程退出 → 备份并替换 → 启动新版本 → 观察 wait-ms：
+//   · 新进程存活 ⇒ commit（删除备份）
+//   · 启动失败或提前退出 ⇒ rollback（恢复原目录）
 //
 // 只依赖 core，不链接 Qt；退出码：0=成功 / 1=回滚 / 3=用法错误。
 
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!wait_pid(pid)) {
-        std::printf("UPDATER error reason=旧进程未退出\n");
+        std::printf("UPDATER error reason=原进程未退出\n");
         return 1;
     }
     xrkit::core::UpdatePaths paths{target, staged, transaction};

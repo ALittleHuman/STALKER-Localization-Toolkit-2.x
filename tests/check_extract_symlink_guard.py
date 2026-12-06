@@ -1,26 +1,11 @@
 # -*- coding: utf-8 -*-
-"""P17-103 判据：落盘**不许跟着软链接/重解析点走**（审计 `01 F-06`）。
+"""解包落盘不得跟随软链接或重解析点。
 
-事实（修前，`src/engine/fs/extract_tree.cpp`）
---------------------------------------------
-落点安全性只有 `safe_out_path()` 的**词法**复核（`lexically_normal()` ⇒ `is_within(root, joined)`），
-然后 `write_file_atomic(target.path, ...)`。**写盘前没有** `is_symlink` / 重解析点 /
-`weakly_canonical` 的复核 ⇒ 把输出目录里的某一段预先做成**指向别处的 junction/symlink**，
-词法复核照样通过，而写入**跟着链接落到根外**（静默覆盖无关文件）。
+判据实际创建 junction：普通输出目录正常解包；输出根或中间段为 junction 时
+必须拒绝写入，外部目录不得新增文件，并给出可见理由。
+无法创建链接时返回 2 表示跳过。
 
-判据（**真造 junction 试**，不是只读源码）
-----------------------------------------
-① **基线**：普通输出目录 ⇒ 解包成功、产物落在输出目录里；
-② **输出根是 junction**（指向一个无关的外部目录）⇒ 必须**拒写**：
-   命令行如实报失败、**外部目录里一个字节都没多出来**、输出根下也没有"绕过去"的产物；
-③ **中间段是 junction**：`<root>/gamedata` 做成 junction ⇒ 同样必须拒写（外部无产物）；
-④ **零静默**：拒写要**有理由**（行里出现"软链接"/"重解析点"/"拒绝落盘"之类的说明）。
-
-Windows 上用 `cmd /c mklink /J`（junction **不需要管理员**；符号链接才需要）。
-非 Windows（或造不出链接）⇒ 如实 **skip**（返回 2），不假装判过。
-
-用法：`python tests/check_extract_symlink_guard.py [xrkit_cli.exe]`
-输出：`EXTRACT-SYMLINK ok …` / `… fail …`；退出码 0=绿 / 1=有断言不成立 / 2=外部前提缺失。
+输出 EXTRACT-SYMLINK ok 或 fail；退出码 0/1/2。
 """
 
 from __future__ import annotations
@@ -94,7 +79,7 @@ def tree_of(root: Path) -> set:
 
 def main() -> int:
     cli = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CLI
-    print("== P17-103 落盘不许跟着软链接走（审计 `01 F-06`）==")
+    print("== 落盘不得跟随软链接 ==")
     if not cli.is_file():
         print("!! 缺构建产物 xrkit_cli.exe：%s（外部前提）" % cli)
         print("EXTRACT-SYMLINK skip 缺构建产物")
@@ -121,14 +106,8 @@ def main() -> int:
              "① 基线：普通输出目录 ⇒ 解包成功且产物落在输出目录里",
              "rc=%d 产物 %d 项" % (rc, len(got)))
 
-        # ② **真正会跟出去的那一格**：解包会在输出根下**再套一层"包壳"子目录**
-        #    （壳 = 镜像文件名的目录名形式）⇒ 落点 = `<输出根>/<壳>/…`。
-        #    要把链接放进"落点的父目录链"上，**junction 的名字必须等于那个壳名**。
-        #    ★ 本判据第一版把 junction 建在 `<根>/fx` 而夹具镜像叫 `fixture`
-        #      ⇒ 解包落在 `<根>/fixture`，**根本不是同一条路径**（症状自相矛盾：
-        #      既没拒绝、外部目录也没变）。查清后按"名＝壳名"重写。
-        # ★ 2026-11-08（用户口径：包名壳不保留）⇒ 落点父目录链上的第一段是**条目自己的顶层目录**
-        #   （夹具：`gamedata/a.xml` ⇒ junction 名必须叫 `gamedata`）。
+        # 落点父目录链的第一段是条目自身的顶层目录，
+        # 因此 junction 名称必须与该顶层目录一致。
         shell = "gamedata"
         outside = tmp / "outside"
         outside.mkdir()
@@ -150,7 +129,7 @@ def main() -> int:
         want(any(k in out for k in ("软链接", "重解析点", "拒绝落盘")),
              "② 拒写要**有理由**（行里要有 软链接/重解析点/拒绝落盘）")
         want(after == before,
-             "② 外部目录**一个字节都没多出来**（修前会跟着链接写进去）",
+             "② 外部目录不得新增任何文件",
              "外部产物 %d → %d 项" % (len(before), len(after)))
 
         # ③ **已知边界的诚实记录（不是"判过"）**：解包会在**用户给的路径**下再套一层包壳 ⇒
@@ -171,8 +150,8 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("EXTRACT-SYMLINK ok %d 项全绿（基线 + 落点父目录链上的 junction + 零静默 + 反向锁；"
-          "审计 01 F-06）★ 已知边界：链接在**用户给的路径**上时看不到（记在报告里）" % CASES)
+    print("EXTRACT-SYMLINK ok %d 项全绿（基线、落点父目录链 junction、零静默与反向锁）；"
+          "已知边界：位于用户给定路径上的链接无法观察" % CASES)
     return 0
 
 

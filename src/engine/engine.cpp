@@ -33,9 +33,7 @@ std::set<std::string>& active_subset() {
     return subset;
 }
 
-// ★ 为什么不能只用 `subset.empty()` 判"收窄过没有"：`--module-subset` 传**空清单**
-//   是一个合法的探针场景（"一块都不生效"），而"没收窄"与"收窄成空集"在
-//   `subset.empty()` 上长得一模一样 ⇒ 那个探针会静默变成"全生效"。所以另记一个标志位。
+// 使用独立标志区分未收窄和收窄为空集，避免空清单被当成全生效。
 bool& subset_set_flag() {
     static bool flag = false;
     return flag;
@@ -44,7 +42,7 @@ bool& subset_set_flag() {
 bool subset_narrowed() { return subset_set_flag(); }
 
 bool active(const ModuleEntry& entry) {
-    if (!subset_narrowed()) return true;   // 没收窄 ⇒ 全部生效（产品路径）
+    if (!subset_narrowed()) return true;   // 未收窄时全部生效
     return active_subset().count(entry.name) != 0;
 }
 
@@ -53,11 +51,7 @@ bool active(const ModuleEntry& entry) {
 const char* engine_id() { return "xrkit-engine"; }
 
 bool ready() {
-    // 2026-09-26：M0 的占位已经过时 —— fs / font / text / xml / video 五个模块都已实现，
-    // 所以这里如实返回 true。**不许再留着 ready()==false**：CLI 的 --bench 之类会据此
-    // 退 2（显式 SKIP），而门禁把 SKIP 记进「本次未覆盖」—— 一个恒 false 的占位会让
-    // 门禁长期维护一个错误状态（第三方审计 2026-09-25 提出）。
-    // ★★ 2026-10-06（审计第 4 组）：改成**由模块表推出来** —— 一块都没链上就不许说 ready。
+    // ready 由模块表推导：没有任何模块链接成功时返回 false。
     return module_count() > 0 && module_ready_count() == module_count();
 }
 
@@ -99,8 +93,7 @@ void set_module_subset(const std::vector<std::string>& names) {
 }
 
 std::string status_line() {
-    // ★★ 2026-10-06（审计第 4 组）：**一个数字都不是字面量** —— 全部从模块表算出来。
-    //   `modules=<能跑>/<当前用到>`：摘掉/收窄模块集，这一串必须跟着变（否则就是常量自报）。
+    // 状态中的模块数全部由模块表计算，不使用字面量。
     const int total = module_count();
     const int on = module_ready_count();
     return std::string("engine id=") + engine_id() + " ready=" + (ready() ? "1" : "0") +

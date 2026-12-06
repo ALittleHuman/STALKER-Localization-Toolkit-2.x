@@ -1,38 +1,12 @@
 # -*- coding: utf-8 -*-
-"""**真机样本的唯一定位器**（2026-11-09 建立；2026-11-20 改为「主目录 + 三类子目录」）。
+"""真机样本统一定位器。
 
-口径（用户 2026-11-09 / 2026-11-20）
-------------------------------------
-· 源码里只允许出现**通用别名**，不许出现真机模组名/绝对路径；
-· 配置放 `tests/samples.local.json`（gitignore）或 `XRKIT_SAMPLES_CONFIG` 指向的文件；
-· ★ 门禁**不与本机样本绑定**：样本要么给路径，要么在 `skip` 里显式声明跳过；
-· ★ 目录结构（用户 2026-11-20）：
-      <root>/
-        tmp/        每次跑**先清空**，跑完保留（日志与产物供分析）
-        samples/    样本侧（输入），按模组/主题细分
-        expected/   对照侧（正确结果），与 samples 同构
-· ★ 对照分两类：
-      deterministic = true   → **逐字节**比对（自动化 + 精准），不一致即失败；
-      deterministic = false  → **建议性**比对，不一致只告警。
+源码只使用通用别名，配置位于 tests/samples.local.json 或 XRKIT_SAMPLES_CONFIG。
+主目录包含 tmp、samples 与 expected 三个子目录；tmp 每次运行前清空。
+deterministic 为真时逐字节比对，否则仅告警。
 
-配置格式
---------
-{
-  "root": "E:/samples-root",
-  "skip": {"golden.real_corpus": "本机没有这套语料"},
-  "cases": [
-    {"id": "cop-xml", "module": "cop/chronicles",
-     "tests": [
-       {"id": "stats", "cmd": ["{python}", "tests/check_xml_stats.py", "{case}", "{tmp}"],
-        "deterministic": true},
-       {"id": "text",  "cmd": ["{python}", "tests/check_xml_text.py", "{case}", "{tmp}"]}
-     ]}
-  ],
-  "flows": [ ... ]            // 兼容旧写法：不套 samples/expected 的裸流程
-}
-
-token：`{python}` 解释器、`{root}` 主目录、`{case}` samples/<module>、
-       `{expect}` expected/<module>、`{tmp}` tmp/<case>/<test>、`{alias:名}` 旧别名。
+配置包含 root、skip、cases 与 flows；token 包括 {python}、{root}、{case}、
+{expect}、{tmp} 与 {alias:名}。
 """
 from __future__ import annotations
 
@@ -118,7 +92,7 @@ def flows() -> list[dict]:
     return list(FLOWS)
 
 
-# ── 主目录布局（2026-11-20）──────────────────────────────────────────────
+# 主目录布局
 def base_dir() -> Path:
     """主目录：配置里 `root` 优先，否则第一个根。"""
     return ROOT if ROOT is not None else ROOTS[0]

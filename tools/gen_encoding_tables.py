@@ -2,12 +2,11 @@
 # -*- coding: utf-8 -*-
 """生成 xrkit::text 的编码表（.inc）—— 表从 **Python 的同名 codec** 导出，可复现。
 
-为什么用生成器而不是手抄：2.0 的文本模块判据是"与 1.x 逐字节一致"，而 1.x 用的是
-Python 的 codecs。手抄表一定会错（GB18030 双字节表约 2.4 万项），错了就是整篇乱码。
+手抄编码表容易出错（GB18030 双字节表约 2.4 万项），因此从 Python 同名 codec 导出。
 
 生成物：
   src/engine/text/cp1251_tables.inc   cp1251 0x80..0xFF → Unicode（0xFFFF = 未定义）
-  src/engine/fs/cp1251_tables.inc     同上，但未定义映 **U+FFFD**（见下面 ★ H1-1）
+  src/engine/fs/cp1251_tables.inc     同上，但未定义字节映射为 U+FFFD
   src/engine/text/cp1252_tables.inc   同上
   src/engine/text/gb18030_tables.inc  双字节表（126×191）+ 四字节线性段 + 单字节 0x80
   src/engine/text/gbk_tables.inc      同上双字节形状（gbk 只有两字节形态）
@@ -16,9 +15,8 @@ Python 的 codecs。手抄表一定会错（GB18030 双字节表约 2.4 万项�
   src/engine/text/shift_jis_tables.inc  shift_jis 双字节表 + 单字节半角片假名表
   src/engine/text/euc_kr_tables.inc   euc-kr 双字节表（lead 0xA1..0xFD × trail 0xA1..0xFE）
 
-★ `0xFFFF = 未定义` 是**严格性**的载体：cp1251 的 0x98、cp1252 的 0x81/0x8D/0x8F/0x90/0x9D
-在 Python 里严格解码会抛 UnicodeDecodeError。若把它们当成 U+FFFD 放行，六编码链就会在
-"windows-1251"这一步**错误地解成功**，落点从 latin-1 变成 cp1251 —— 解码结果直接变。
+0xFFFF 表示未定义，用于保持严格解码语义：cp1251 的 0x98 与 cp1252 的部分字节
+严格解码会抛错，不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。
 
 用法：
     python tools/gen_encoding_tables.py            # 生成/刷新
@@ -33,23 +31,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "src" / "engine" / "text"
-# ★★ 2026-10-07（审计补充 H1-1）：`src/engine/fs/cp1251_tables.inc` 原来是一份**手写孤儿** ——
-#   生成器只写 text/、门禁只查 text/，而 `src/engine/fs/db.cpp` 用的是**引号 include**
-#   ⇒ 先命中同目录的 fs 版。把 fs 版删掉/改名，db.cpp 会**静默**改用 0xFFFF 那份且编译不报错
-#   （0x98 的语义就此改变），两份同名副本内容还不一样。
-#   两份的语义**确实不同**（fs = `decode(cp1251, replace)` 的 U+FFFD；text = 严格解码必须失败的
-#   0xFFFF），所以不是"合并成一份"，而是：**两份都由本生成器产出**（同一份 codec 数据，只差
-#   "未定义字节怎么映"），并由 `--check` 对**两份都逐字节**校验 ⇒ 谁被手改/删掉/改名立刻红。
+# fs 版与 text 版语义不同：fs 将未定义字节映射为 U+FFFD，text 映射为 0xFFFF。
+# 两份都由本生成器产出，并由 --check 分别逐字节校验。
 FS_OUT_DIR = ROOT / "src" / "engine" / "fs"
 
 HEADER = ("// 本文件由 tools/gen_encoding_tables.py 从 Python 的 {codec} codec 生成，请勿手改。\n"
           "// 0xFFFF = 该字节/该序列在本编码里未定义 —— **严格解码必须失败**，\n"
-          "// 不能当 U+FFFD 放行（放行会让六编码链在这步错误地解成功）。\n\n")
+          "// 不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。\n\n")
 
 # fs 版的头（**逐字节照抄历史文件**：这份表的用途是 DB 归档文件名，走 replace 语义）
 FS_HEADER = ("// 本文件由 Python 的 cp1251 codec 生成，请勿手改。\n"
              "// 用途：DB 归档里的文件名字节是 cp1251，转成 UTF-8 必须逐码位准确。\n"
-             "// 未定义字节（如 0x98）映到 U+FFFD —— 与 1.x 的 decode(cp1251, replace) 一致。\n\n")
+             "// 未定义字节（如 0x98）映射为 U+FFFD，对应 replace 语义。\n\n")
 FS_TABLE_COMMENT = "// 0x80..0xFF 对应的 Unicode 码点（共 128 项）\n"
 
 # ── 单字节表（0x80..0xFF）─────────────────────────────────────────────
@@ -80,7 +73,7 @@ def emit_1byte(codec: str, name: str, values: list[int]) -> str:
 
 
 def table_1byte_replace(codec: str) -> list[int]:
-    """fs 版：未定义字节映 **U+FFFD**（1.x 的 `decode(codec, errors="replace")` 语义）。"""
+    """fs 版：未定义字节映射为 U+FFFD，对应 errors="replace" 语义。"""
     out = []
     for b in range(0x80, 0x100):
         try:
@@ -128,9 +121,9 @@ def emit_two_byte(codec: str, name: str, values: list[int]) -> str:
     return "".join(lines)
 
 
-# ── big5 / shift_jis / euc-kr（2026-10-05 D3 批）────────────────────────
+# ── big5 / shift_jis / euc-kr ─────────────────────────────────────────
 #
-# 三张表的**形状不一样**，所以不能照 gb 那套 (b1-0x81)*191+(b2-0x40) 硬套：
+# 三张表形状不同，不能套用 gb 的 (b1-0x81)*191+(b2-0x40) 下标公式：
 #   · big5      lead 0xA1..0xF9（0xC8 整列空洞）、trail ∈ [0x40..0x7E] ∪ [0xA1..0xFE]
 #               —— 中间 [0x7F..0xA0] 与 0xFF **不是 trail**（实测 `A1 7F` → 替换 + 0x7F，
 #               而 `A1 80` → 两个替换，差别就在这条）。
@@ -280,8 +273,7 @@ def gb_four_byte_ranges():
 
 def emit_gb18030(two: list[int], four: list[tuple[int, int, int]]) -> str:
     lines = [HEADER.format(codec="gb18030")]
-    lines.append("// ★ 单字节只认 0x00..0x7F（直通 ASCII）。**0x80 是非法** —— Python 的\n")
-    lines.append("//   gb18030 codec 对 0x80 抛 'incomplete multibyte sequence'，不是欧元符号。\n\n")
+    lines.append("// 单字节仅接受 0x00..0x7F；0x80 非法，gb18030 解码会报不完整多字节序列。\n\n")
     lines.append("// 双字节表：下标 = (b1-0x81)*191 + (b2-0x40)，b1∈0x81..0xFE、b2∈0x40..0xFE。\n")
     lines.append("static const uint16_t kGb18030TwoByte[%d] = {\n" % GB_TWO_W)
     for i in range(0, len(two), 12):
@@ -302,7 +294,7 @@ def build() -> dict[Path, str]:
     files: dict[Path, str] = {}
     for codec, name in SINGLE_BYTE:
         files[OUT_DIR / ("%s_tables.inc" % codec)] = emit_1byte(codec, name, table_1byte(codec))
-    # ★ H1-1：fs 版（DB 归档文件名，replace 语义）——**同一个生成器的产物**，不再手写孤儿。
+    # fs 版用于 DB 归档文件名，采用 replace 语义，同样由本生成器产出
     files[FS_OUT_DIR / "cp1251_tables.inc"] = emit_1byte_replace(
         "cp1251", "kCp1251ToUnicode", table_1byte_replace("cp1251"))
     print("    fs/cp1251_tables.inc：0x98 → 0xFFFD（replace 语义，DB 文件名专用）")
@@ -316,15 +308,12 @@ def build() -> dict[Path, str]:
     gbk = gb_two_byte("gbk")
     files[OUT_DIR / "gbk_tables.inc"] = emit_two_byte("gbk", "kGbkTwoByte", gbk)
     print("    gbk：双字节有效 %d/%d" % (sum(1 for v in gbk if v != 0xFFFF), GB_TWO_W))
-    # gb2312：**只用于"XML 声明里写了 gb2312"这一条**（判定链第 4 步）。1.x 的
-    # `bytes_fit_encoding` 直接 `raw.decode("gb2312")`，所以我们必须有同一张表，
-    # 否则"声明 gb2312、字节真是 gb2312"的文件会被否掉、一路落到默认 windows-1251
-    # （实测：字符集少 6 个汉字，产物就不一致了）。
+    # gb2312 用于 XML 声明为 gb2312 时的校验；缺少此表会使合法文件被拒绝，
+    # 并回落到 windows-1251。
     gb2312 = gb_two_byte("gb2312")
     files[OUT_DIR / "gb2312_tables.inc"] = emit_two_byte("gb2312", "kGb2312TwoByte", gb2312)
     print("    gb2312：双字节有效 %d/%d" % (sum(1 for v in gb2312 if v != 0xFFFF), GB_TWO_W))
-    # ── D3 批：big5 / shift_jis / euc-kr（用户 2026-10-05：「顺手补上就是了」）──
-    # 依旧是"从 Python 同名 codec 导出"同一姿势 ⇒ 生成物与 1.x 字节级同源。
+    # big5 / shift_jis / euc-kr 同样从 Python 同名 codec 导出
     # shift_jis 还要多一张"单字节半角片假名"表（解码时的单字节回退就落在这张表上），
     # 所以它由两段拼成：先双字节表、再单字节表。
     for codec, name, lead_ranges, trail_ranges in MW_SPEC:
@@ -372,7 +361,7 @@ def main() -> int:
         return 1 if bad else 0
 
     for path, content in files.items():
-        # ★ 用 bytes 写：Windows 文本模式会把 \n 翻成 \r\n，而 .gitattributes 规定
+        # 用 bytes 写入，避免 Windows 文本模式把 LF 转成 CRLF，符合仓库换行约定
         #   源码一律 LF —— 混着来会让 --check 在"刚生成"和"刚检出"两种状态下结论不同。
         path.write_bytes(content.encode("utf-8"))
         print("  已写 %s（%d 字节）" % (path.relative_to(ROOT), len(content)))

@@ -88,7 +88,7 @@ def main() -> int:
         src = WORK / "src.raw"
         dst = WORK / "dst.raw"
         src.write_bytes(px)
-        # ★ P17-29（04 F-06）：本步在同一路径上**循环复用** dst.raw ⇒ 必须显式 `--force`
+        # 本步骤循环复用同一 dst.raw 路径，因此必须显式传入 --force
         #   （守卫口径：输出已存在即拒，除非 --force；这一处语义本来就是"要覆盖"）。
         proc = subprocess.run([str(CLI), "--resample-dump", str(src), str(sw), str(sh),
                                str(dw), str(dh), str(dst), "--force"],

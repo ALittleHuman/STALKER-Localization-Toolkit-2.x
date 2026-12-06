@@ -1,12 +1,11 @@
 #pragma once
 // xrkit_cli 的构建/打包动作（**唯一实现**：GUI 用 QProcess 调它，脚本只做薄封装）。
 //
-// 用户 2026-09-27 口径 v2：构建的具体实现**不要单独一份**，直接引用 CLI 的就行 ——
-// "这样也不会出现两者结果有差别的情况"。
+// 构建实现只有 CLI 一份，GUI 与脚本都调用它，避免结果分叉。
 //
 //   --build-package <version.json> <版本> <标记> <序号>
 //
-// 语义（照他 2026-09-24 口述的 build 工具 spec）：
+// 语义：
 //   ① 开始构建前**自动存**版本，并留上一份备份；
 //   ② 跑 build.ps1（真编译）+ package.ps1（铺 Qt / 写 README+version / 包内 --smoke 自检）；
 //   ③ **失败 ⇒ 版本逐字节回退**，日志留在 dist\build_pkg_<N>.log；

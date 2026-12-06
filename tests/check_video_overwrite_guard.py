@@ -1,28 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""视频输出目标守卫（审计 2026-10-06 补充 F1-2 / F1-3）。
+"""视频输出目标守卫：防止静默覆盖与截断源文件。
 
-**为什么要独立成步**：`plan_transcode` 照抄 1.x，argv 里**恒有 `-y`** ⇒ 覆盖是静默的。
-修前的事实（审计原文，逐条已复核）：
+判据：引擎输出四态 same-as-source、same-as-reference、exists、none，路径按归一规则比较；
+页面在 start_transcode 之前调用 check_output_conflict；
+Exists 需询问一次，Same* 直接拒绝；并以反例验证分析器会判红。
 
-  · `src/engine/video/transcode.cpp` 推 `-y`，而 `video_page.cpp` 的起跑路径
-    （`request_transcode` → `start_transcode`）**零存在性检查**（全文件对输出的
-    `QFileInfo::exists` 只在取消/析构两处）⇒ **静默覆盖既有 OGM**；
-  · 唯一的"防自毁"守卫只作用于**默认名**、且只跟**参考**比 ⇒ 源本身是 `.ogm`
-    且参考与它同目录不同名时，默认输出**＝源文件**，叠上 `-y` 就是**截断输入**；
-    手打的输出框同理没有任何校验。
-
-判据（每条都能判红）：
-  ① 引擎四态：`--video-output-check` 对 4 种输入必须分别给出
-     `same-as-source` / `same-as-reference` / `exists` / `none`
-     —— 路径按 `core::path_equals` 归一（大小写、正反斜杠、`.`/`..` 段都算同一个）；
-  ② 页面接线：`request_transcode()` 的函数体里必须在 `start_transcode(` **之前**
-     出现 `check_output_conflict(`（否则守卫根本没接上）；
-  ③ 页面口径：`Exists` 必须**问一次**（`confirm_overwrite`），两个 `Same*` 必须**直接拒**；
-  ④ 静态判据**自证**：把一段"没有守卫就开跑"的假函数体喂给 ② 用的同一个分析器，
-     必须报红（防止"删掉守卫、判据照样绿"）。
-
-退出码：0 = 全绿；1 = 有判据不成立；2 = 外部前提缺失（没构建 CLI）。
+退出码 0=通过，1=断言不成立，2=外部前提缺失。
 """
 
 from __future__ import annotations
@@ -98,7 +82,7 @@ def run_engine_cases() -> None:
         cases = [
             # label, 源, 参考（- = 没给）, 输出, 期望
             ("输出＝源（同一路径）", src_ogm, str(ref_ogm), src_ogm, "same-as-source"),
-            # ★ 路径归一：`./` 段 + 大小写差异也算"同一个文件"
+            # 路径归一：./ 段与大小写差异视为同一文件
             ("输出＝源（带 ./ 段 + 大小写差异）", src_ogm, str(ref_ogm),
              tmp / "." / "INTRO.OGM", "same-as-source"),
             ("输出＝参考（大小写不同）", src_avi, str(ref_ogm), tmp / "REF.OGM",
@@ -181,8 +165,7 @@ def null_out_problems(source: str) -> list[str]:
 def guard_wiring_problem(body: str) -> str:
     """守卫接线分析器（纯文本 → 问题描述；空串 = 没问题）。
 
-    ★ 同一个分析器在下面被**喂一段坏样本**，所以它不是"文件里字符串出现过没有"
-    那种一删就绿的形态 —— 分析器自己会被自证。
+    分析器会在下方用坏样本自证，避免退化为简单字符串检查。
     """
     if not body:
         return "找不到函数体"
@@ -215,7 +198,7 @@ def run_page_wiring() -> None:
           "页面：按引擎的三态分支（Same*/Exists/None）",
           brief(body, 3))
 
-    # ★ 自证：同一分析器吃"删掉守卫"的假函数体必须报红
+    # 自证：删除守卫的假函数体必须判红
     bad = ("void VideoPage::request_transcode() { log_to_host(\"开始\"); "
            "QString error; if (!start_transcode(build_request(paths), &error)) {} }")
     check(guard_wiring_problem(bad) != "",
@@ -223,15 +206,12 @@ def run_page_wiring() -> None:
           guard_wiring_problem(bad))
 
     # ── F1-1：进程对象置空之前**必须先 disconnect** ──────────────────────────
-    #   事实（修前）：`cancel_transcode` 的取消超时支走 `deleteLater(); process_ = nullptr;`
-    #   却**没有断开**，而 finished 回调读的是**成员** `process_`（此刻 nullptr）⇒
-    #     ① 对 nullptr 调 `deleteLater()`；② 取消超时后立刻再点转换 ⇒ 旧对象的回调
-    #        把**新**的进程对象删掉。同形还有 `probe_process_` / `encoder_process_`
-    #        （`waitForStarted` 失败支）与 python 自动安装的 `install_process_`。
+    # 放弃进程对象前必须先 disconnect：finished 回调读取成员指针，
+    # 否则会对空指针调用 deleteLater，或用先前对象删除新进程。
     problems = null_out_problems(source)
     check(not problems, "页面：放弃子进程对象的路径唯一（先置空 → disconnect → deleteLater）",
           "\n      ".join(problems))
-    # ★ 自证：置空却不断开的假实现必须被判红
+    # 自证：置空但未断开的假实现必须判红
     bad_src = ("void VideoPage::discard_process(QProcess*& slot) {\n"
                "    slot = nullptr;\n    // 忘了 disconnect\n}\n"
                "void VideoPage::cancel_transcode() {\n    process_->deleteLater();\n"

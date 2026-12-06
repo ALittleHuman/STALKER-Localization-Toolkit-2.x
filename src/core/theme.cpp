@@ -29,9 +29,8 @@ constexpr int kBgRoleCount = static_cast<int>(sizeof(kBgRoles) / sizeof(kBgRoles
 
 ThemeMode g_mode = ThemeMode::Dark;
 
-// ★ 2.x 配色覆盖（2026-09-27 用户："配色也改一下"）—— **有意与 1.x 不同**：
-//   配色属**表现层**，与行为口径无关；改这里**不动** 1.x 源、也**不手改**生成的
-//   `theme_tables.inc`（手改会让 `gen_theme_tables.py --check` 变红）。
+// 2.x 配色覆盖，只影响界面表现。
+// 不要直接修改生成的 theme_tables.inc；覆盖值集中在这里。
 struct ColorOverride {
     const char* role;
     const char* dark;
@@ -92,8 +91,8 @@ const char* theme_role(int index) {
 
 const char* theme_color(ThemeMode mode, const char* role) {
     if (role == nullptr) return nullptr;
-        // ★ 先查 2.x 覆盖（kOverrides）；没覆盖才回到生成表
-        if (const char* over = override_color(mode, role); over != nullptr) return over;
+    // 先查覆盖表，未覆盖时再使用生成表。
+    if (const char* over = override_color(mode, role); over != nullptr) return over;
     for (int i = 0; i < kRoleCount; ++i) {
         if (std::strcmp(kThemeRoles[i], role) != 0) continue;
         return (mode == ThemeMode::Light) ? kThemeLight[i] : kThemeDark[i];
@@ -150,7 +149,7 @@ void set_ui_scale(double value) { g_ui_scale = (value > 0.0) ? value : 1.0; }
 double ui_scale() { return g_ui_scale; }
 
 int px(int value) {
-    // 1.x `px()`：`int(round(value * _UI_SCALE))`（四舍六入五成双，与 Python round 同口径）
+    // 按界面缩放转换像素，使用四舍六入五成双。
     const double scaled = static_cast<double>(value) * g_ui_scale;
     return static_cast<int>(std::nearbyint(scaled));
 }
@@ -224,16 +223,7 @@ std::string render_ltx(const LtxData& data) {
 
 std::string app_dir() {
 #if defined(_WIN32)
-    // ★★ 2026-10-10（P17-16，审计 01 F-12 Low）：**两步法**取 exe 路径。
-    //   事实（修前）：`wchar_t buffer[MAX_PATH]` + 一次 `GetModuleFileNameW(nullptr, buffer, MAX_PATH)`，
-    //   后面用 `n < MAX_PATH` 判成功 —— 路径长于 260 时该函数**静默截断**并返回**缓冲大小**
-    //   （不是失败码）⇒ 那个判断不成立 ⇒ 直接 `return "."`：**app 目录变成当前工作目录**
-    //   （日志/`user.ltx`/插件目录全找错地方，而且没有任何提示）。这正是审计说的"用两步法"。
-    //   ★ 第一次改法（`GetModuleFileNameW(nullptr, nullptr, 0)` 问所需长度）**在这台机器上返回 0**
-    //     ⇒ 直接掉进 `return "."`，被 `xrkit_smoke.exe` 当场抓住（"默认落盘目录 … 实得 ./logs"、
-    //     "user.ltx 与 exe 同目录"两条同时红）。所以改成**逐次翻倍重试**：
-    //     返回 0、或"返回长度 == 缓冲大小"都当作"可能被截断"⇒ 缓冲翻倍再来；
-    //     上限 32768 字符（够任何现实路径，不会无限翻）。`n < size` 才算拿到完整路径。
+    // 获取 exe 路径时逐步扩大缓冲区；返回长度为 0 或等于缓冲区大小都可能表示被截断。
     DWORD size = MAX_PATH;
     while (size <= 32768) {
         std::wstring buffer(static_cast<size_t>(size), L'\0');
@@ -257,14 +247,9 @@ std::string user_ltx_path() {
     return "xrkit_user.ltx";
 }
 
-// ★★ H-02（第三方只读审计 2026-10-18）：**别再用 `user.ltx` 这个名字**。
-//   修前设置写在 `app_dir()/user.ltx` —— 与**游戏自己的** `user.ltx` 同名：工具放进游戏根目录时，
-//   `save_user_values()` 会把整份文件重新渲染一遍（键还在，但**注释与空行全丢**）⇒ 对游戏配置
-//   就是破坏，且用户不会立刻发现（README 里一句警示躲不掉这件事）。
-//   现在：设置写 `xrkit_user.ltx`；旧 `user.ltx` **只在硬条件下**读一次做迁移：
-//     · 新文件不存在；· 旧文件存在；· 旧文件里有**我们写过的键**（`[theme] mode|scale` /
-//       `[ffmpeg] path|probe`）—— 游戏配置里不会有 `[theme]`，其余情况**一个字节都不碰**。
-//   迁移 = 旧内容**原子写**到新路径，然后只读新文件；**旧文件不删、不改、不再写**。
+// 设置文件使用 xrkit_user.ltx，避免覆盖游戏自己的 user.ltx。
+// 历史 user.ltx 只在新文件不存在且包含本工具写入的键时迁移一次；
+// 迁移使用原子写，历史文件不删除也不修改。
 std::string legacy_user_ltx_path() {
 #if defined(_WIN32)
     const std::string dir = app_dir();
@@ -280,7 +265,7 @@ bool user_file_exists(const std::string& path) {
     return std::filesystem::is_regular_file(path_from_utf8(path), ec);
 }
 
-// 旧文件里**有我们写过的键**才算我们的（硬条件）
+// 历史文件包含本工具写入的键时才视为可迁移配置。
 bool has_our_keys(const LtxData& data) {
     for (size_t i = 0; i < data.sections.size(); ++i) {
         const std::string& section = data.sections[i];
@@ -297,30 +282,30 @@ bool has_our_keys(const LtxData& data) {
 int migrate_legacy_user_config() {
     const std::string target = user_ltx_path();
     const std::string legacy = legacy_user_ltx_path();
-    if (user_file_exists(target)) return 0;      // 新文件在 ⇒ 什么都不做
-    if (!user_file_exists(legacy)) return 0;     // 没有旧文件 ⇒ 什么都不做
-    // ★ 2026-11-20（H5）：整文件读走统一上限（512 MB）；读不了就当没有旧文件。
+    if (user_file_exists(target)) return 0;      // 新文件已存在
+    if (!user_file_exists(legacy)) return 0;     // 没有历史文件
+    // 读取历史文件时使用统一上限，读取失败按没有该文件处理。
     std::string text;
     std::string read_error;
     if (!read_file_capped(legacy, text, read_error)) {
-        log(Level::Warn, "旧 user.ltx 未迁移：" + read_error);
+        log(Level::Warn, "历史 user.ltx 未迁移：" + read_error);
         return 0;
     }
     const LtxData data = parse_ltx(text);
-    if (!has_our_keys(data)) return 0;   // ★ 硬条件：没有我们写过的键 ⇒ 一个字节都不碰
+    if (!has_our_keys(data)) return 0;   // 不含本工具写入的键时不迁移
     std::string error;
     const std::vector<uint8_t> bytes(text.begin(), text.end());
-    // ★ H9（全量审计）：第三个参数是 **atomic**，不是 overwrite（注释修正，语义不变）。
+    // 第三个参数是 atomic，不是 overwrite。
     if (!write_file_atomic(target, bytes, /*atomic=*/true, error)) {
-        log(Level::Warn, "旧 user.ltx 未能迁移到 " + target + "：" + error);
+        log(Level::Warn, "历史 user.ltx 未能迁移到 " + target + "：" + error);
         return -1;
     }
     int sections = 0;
     for (const std::string& section : data.sections) {
         if (section == kPrefSection || section == "ffmpeg") ++sections;
     }
-    log(Level::Info, "从旧 user.ltx 迁移了 " + std::to_string(sections) +
-                         " 个段到 " + target + "（旧文件未改动）");
+    log(Level::Info, "从历史 user.ltx 迁移了 " + std::to_string(sections) +
+                         " 个段到 " + target + "（原文件未改动）");
     return sections;
 }
 
@@ -359,20 +344,18 @@ void invalidate_user_config_cache() {
 }  // namespace
 
 LtxData load_user_config() {
-    // ★ H-02：**第一次**读设置时给旧文件一次迁移机会（每进程一次；条件不满足/失败都返回 0/-1）
+    // 每个进程首次读取设置时尝试迁移历史 user.ltx。
     static const int kMigrated = migrate_legacy_user_config();
     (void)kMigrated;
     const std::string path = user_ltx_path();
     const std::string key = user_config_key(path);
-    // ★ 2026-11-23（BETA.256）：原先每次调用都重读+重解析整份 xrkit_user.ltx。
-    //   network_enabled() 走的就是这条链 ⇒ 每次检查更新/下载都白读一次盘。
-    //   这里按 (path, size, mtime) 缓存；写设置时显式失效（见 save_user_values）。
+    // 按路径、大小和修改时间缓存设置，写设置时显式失效。
     {
         UserConfigCache& cache = user_config_cache();
         std::lock_guard<std::mutex> lock(cache.mutex);
         if (cache.valid && cache.key == key) return cache.data;
     }
-    // ★ 2026-11-20（H5）：同上限；读失败/超限 ⇒ 回落默认，并把原因记日志。
+    // 读取设置文件使用统一上限；失败时回落默认并记录原因。
     std::string text;
     std::string read_error;
     LtxData parsed;
@@ -424,12 +407,8 @@ bool save_user_values(const std::string& section,
         }
         if (!replaced) bucket.push_back(kv);
     }
-    // ★★ 2026-10-06（M-shell-2）：**裸 `ofstream(trunc)` → `core::write_file_atomic`**。
-    //   修前写到一半失败/断电就留下半截 user.ltx，而它是"下次启动继承主题与界面大小"的
-    //   唯一载体（半截文件 ⇒ 偏好静默丢失，而且下次启动读出来是垃圾值）。改走公共原子写：
-    //   同目录 `.part` → 写后自校验 → 同盘 rename；任一环失败先 unlink 并返回 false
-    //   （**零静默**：调用方拿 false 去报错，不留"看起来存在"的坏文件）。
-    //   注：**丢注释/空行是既定口径**（与 1.x 一致，审计里也写明"别改"）——这里只换写法。
+    // 设置使用原子写：同目录 .part、写后校验、同盘 rename；失败时返回 false。
+    // 写回会丢失原文件中的注释和空行，这是既定行为。
     const std::string text = to_windows_newlines(render_ltx(data));
     const std::vector<uint8_t> bytes(text.begin(), text.end());
     std::string error;
@@ -465,13 +444,7 @@ double load_ui_scale(double fallback) {
     const double value = std::strtod(raw.c_str(), &end);
     if (end == nullptr || *end != '\0') return fallback;
     if (!(value > 0.0)) return fallback;
-    // ★★ 2026-10-06（审计处理批·2-4 / §5.8 / A2-9）：修前这里只挡了"非正数"，
-    //   而 `strtod("1e400")` 返回 **+∞** 且 `*end == '\0'` ⇒ 一路通过 ⇒
-    //   `set_ui_scale(∞)` ⇒ `px()` 里 `static_cast<int>(nearbyint(value * ∞))`
-    //   是 **double→int 越界转换（UB）**；`shell/theme.cpp:568` 的 `(基准+2.0)*ui_scale()`
-    //   也把字号算成 ∞。`theme.h:95` 的口径本来就写着"**越界**/垃圾值一律当作用户没选过
-    //   ⇒ 回落屏幕自适应" —— 这是**漏写**，不是有意。
-    //   上界 4.0：正常人不可能的倍率（DPI 档位封顶也在个位数），超过即按垃圾值处理。
+    // 界面缩放必须是有限正数且不超过 4.0，否则按无效值回落到默认。
     constexpr double kMaxUiScale = 4.0;
     if (!std::isfinite(value) || value > kMaxUiScale) return fallback;
     return value;

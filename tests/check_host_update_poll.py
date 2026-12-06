@@ -71,7 +71,7 @@ def main() -> int:
         print(out[-800:])
         return 1
 
-    # ★ 2026-11-22：**一个 Release 多个 zip** —— 必须按版本 build 选，且 digest 跟着同一个资产。
+    # 一个 Release 包含多个 zip 时，按版本 build 选择，digest 必须对应同一资产
     multi = {
         "tag_name": "2.0.0.254",
         "prerelease": True,

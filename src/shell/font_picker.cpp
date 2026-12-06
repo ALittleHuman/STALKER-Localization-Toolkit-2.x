@@ -1,9 +1,5 @@
-// xrkit::shell —— **字库选择器**的唯一实现（2026-10-08 P8a 从 `fontpack_page.cpp` 抽出来）。
-// 口径与"为什么抽"见 `font_picker.h`。本文件的代码**逐条照搬**原实现（含那条真缺陷的修法与注释），
-// 改动只有三处：
-//   ① 原来靠页面成员（`font_mark_cache_` / `preview_zoom_`）的地方改成**文件内静态**/对话框局部；
-//   ② "选中的落点"从页面的 `apply_font_choice` 改成**注入的回调** `on_picked`；
-//   ③ 浏览起点用共用的 `resolve_dialog_start` / `font_dialog_start`（原来在页面里也是走它）。
+// 字库选择器的唯一实现，口径见 font_picker.h。
+// 字体状态缓存使用文件内静态数据，选中结果通过回调返回。
 
 #include "font_picker.h"
 #include "i18n.h"
@@ -48,7 +44,7 @@ namespace efont = xrkit::engine::font;
 
 QString utf8(const std::string& text) { return QString::fromStdString(text); }
 
-// 字体后缀白名单（1.x `:501-503`：**小写比较**，逐个 fnmatch）
+// 字体后缀白名单，比较时统一转小写
 const char* kFontExts[] = {".ttf", ".ttc", ".otf"};
 
 bool font_ext_ok(const QString& name) {
@@ -59,7 +55,7 @@ bool font_ext_ok(const QString& name) {
     return false;
 }
 
-// 四态标记的缓存：**跨对话框复用**（第二次打开几乎是立刻的）
+// 四态标记缓存，跨对话框复用。
 std::map<QString, QString>& mark_cache() {
     static std::map<QString, QString> instance;
     return instance;
@@ -69,32 +65,31 @@ std::map<QString, QString>& mark_cache() {
 
 QStringList font_candidates(const QString& keyword, const QString& current_font) {
     QStringList dirs;
-    // ★ 系统字体目录**从引擎拿**（唯一一份：与 `api.host.system_font_dirs()` 共用）
+    // 系统字体目录由引擎提供，与 api.host.system_font_dirs 共用。
     for (const std::string& raw_dir : efont::system_font_dirs()) {
         const QString qdir = utf8(raw_dir);
         if (!dirs.contains(qdir)) dirs << qdir;
     }
-    // 1.x `:489-493`：**当前已选字体所在目录**也加进候选（用户自带的字体就在那儿）
+    // 当前已选字体所在目录也加入候选
     if (!current_font.trimmed().isEmpty()) {
         const QString parent = QFileInfo(current_font.trimmed()).absolutePath();
         if (!parent.isEmpty() && !dirs.contains(parent)) dirs << parent;
     }
-    // 存在的排前面（1.x 只返回存在的目录；这里把存在的提前 —— 目录不存在时列表为空而不是
-    // "看起来没找到字体"，"为什么不列出来"这件事仍然可解释）
+    // 存在的目录排在前面，缺失目录仍保留在候选中以便解释。
     QStringList existing;
     QStringList missing;
     for (const QString& dir : dirs) (QFileInfo(dir).isDir() ? existing : missing) << dir;
 
     QStringList out;
-    QSet<QString> seen;   // **完整路径**去重（1.x `seen` 集合，`:494`/`:507`）
+    QSet<QString> seen;   // 按完整路径去重
     const QString word = keyword.trimmed().toLower();
     for (const QString& dir : existing + missing) {
         QDir d(dir);
         if (!d.exists()) continue;
         const QStringList names = d.entryList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
         for (const QString& name : names) {
-            if (!font_ext_ok(name)) continue;                       // 白名单后缀
-            if (!word.isEmpty() && !name.toLower().contains(word)) continue;  // 子串过滤
+            if (!font_ext_ok(name)) continue;                       // 仅接受白名单后缀
+            if (!word.isEmpty() && !name.toLower().contains(word)) continue;  // 按子串过滤
             const QString full = QDir::toNativeSeparators(d.filePath(name));
             if (seen.contains(full)) continue;
             seen.insert(full);
@@ -169,10 +164,9 @@ QPixmap font_preview_pixmap(const QString& font_path, const QString& line1,
 }
 
 QString font_preview_line(const QString& font_path, int which) {
-    // 1.x `:570`：两行样本（第二行带西里尔与数字）
+    // 生成两行字体预览样本
     QString line = which == 0 ? xrkit::shell::tr_zh("汉化测试你好ABC") : xrkit::shell::tr_zh("Привет 世界 123");
-    // 用户口径 2026-09-14：「日语的，标明是日语字体，然后那些缺简体的就上繁体」——
-    // 预览里直接把缺的简体字换成繁体字形（否则那几格是空白，用户看到的还是"缺字"）。
+    // 日语字体预览时将缺失的简体字替换为繁体字形。
     const efont::CjkFontCheck& check = font_check_of(font_path);
     if (check.state == efont::CjkFontState::Japanese) {
         QString replaced;
@@ -187,11 +181,9 @@ QString font_preview_line(const QString& font_path, int which) {
 }
 
 QString default_font_path(const QString& saved) {
-    // ① 上次用过的（user.ltx 的 `[font] path`，**文件仍存在**才算）
+    // ① 上次使用且仍然存在的字体
     if (!saved.isEmpty() && QFileInfo::exists(saved)) return QDir::toNativeSeparators(saved);
-    // ★★ 2026-10-25（用户裁定）：**默认字体从微软雅黑改成 NotoSansSC**。
-    //   雅黑**保留为兜底**（用户明确要"留作兜底"，不是删掉）。
-    //   候选名取 Noto Sans SC 官方发行与 Windows 自带可变体的常见文件名。
+    // ② 优先 NotoSansSC，微软雅黑作为兜底。
     static const char* kNotoNames[] = {"NotoSansSC-Regular.otf", "NotoSansSC-Regular.ttf",
                                        "NotoSansSC-VF.otf", "NotoSansSC-VF.ttf",
                                        "NotoSansSC.ttf", "NotoSansSC.otf"};
@@ -202,7 +194,7 @@ QString default_font_path(const QString& saved) {
         }
         return QString();
     };
-    // ② 系统目录：先 NotoSansSC，再微软雅黑（按名字优先级逐个目录找）
+    // 系统目录中先找 NotoSansSC，再找微软雅黑
     for (const std::string& raw_dir : efont::system_font_dirs()) {
         const QString dir = utf8(raw_dir);
         const QString noto = first_in(dir, kNotoNames, std::size(kNotoNames));
@@ -212,7 +204,7 @@ QString default_font_path(const QString& saved) {
             if (QFileInfo::exists(cand)) return QDir::toNativeSeparators(cand);
         }
     }
-    // ③ exe 旁：先 NotoSansSC.*，再 msyh.ttf（1.x 的预留分支；源码版通常没有）
+    // ③ 程序目录中查找 NotoSansSC 或 msyh.ttf
     const QString local_dir = QString::fromStdString(xrkit::core::app_dir());
     const QString local_noto = first_in(local_dir, kNotoNames, std::size(kNotoNames));
     if (!local_noto.isEmpty()) return QDir::toNativeSeparators(local_noto);
@@ -254,16 +246,16 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
     };
     const auto zoom_preview = [zoom](double delta) {
         double next = *zoom + delta;
-        next = std::round(next * 10.0) / 10.0;   // 1.x `set_zoom`
+        next = std::round(next * 10.0) / 10.0;   // 缩放档位取一位小数
         *zoom = next < 0.5 ? 0.5 : (next > 4.0 ? 4.0 : next);
     };
     const auto preview_pixel_size = [preview_zoom] {
-        // 1.x `:568`：`size = max(12, int(40 * zoom))`
+        // 预览字号为 40 乘缩放，最小 12
         const int size = static_cast<int>(40.0 * preview_zoom());
         return size < 12 ? 12 : size;
     };
 
-    // 过滤框（1.x `:293-296`：`kw_var.trace_add("write", refresh)`）
+    // 过滤框：输入时刷新字体列表
     auto* bar = new QHBoxLayout;
     bar->addWidget(new QLabel(xrkit::shell::tr_zh("过滤："), dialog), 0);
     auto* keyword = new QLineEdit(dialog);
@@ -291,11 +283,10 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
     zoom_row->addWidget(zoom_label, 0);
     zoom_row->addWidget(zoom_in, 0);
     right->addLayout(zoom_row);
-    // ★ 1.x `:532-545` 那次修正（用户实测 2026-09-14）：预览是**图随内容增长**的，
-    //   缩放得能真的看全 —— 放大后整张图变大，画布**滚动条随之可用**。
+    // 预览图随内容增长，放大后启用滚动条。
     auto* preview_scroll = new QScrollArea(dialog);
     preview_scroll->setObjectName(QStringLiteral("font_picker_preview_scroll"));
-    // 图随内容定高；不要让 QLabel 被拉满视口（否则预览区高度与图片/缩放无关）。
+    // 预览标签按内容确定大小，不随视口拉伸。
     preview_scroll->setWidgetResizable(false);
     auto* preview = new QLabel;
     preview->setObjectName(QStringLiteral("font_picker_preview"));
@@ -309,7 +300,7 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
     body->addLayout(right, 2);
     outer->addLayout(body, 1);
 
-    // 图例（1.x `:301-302`：只留"符号 = 什么意思"，实现细节不摆在界面上）
+    // 状态符号图例
     auto* legend = new QLabel(dialog);
     legend->setObjectName(QStringLiteral("font_picker_legend"));
     legend->setText(xrkit::shell::tr_zh("图例: %1 · %2 · %3")
@@ -332,12 +323,12 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
     buttons->addWidget(cancel, 0);
     outer->addLayout(buttons);
 
-    // 行文本：`basename [目录] 标记`（1.x `:476`）—— 标记先留空，检测按批回填。
+    // 列表行显示文件名、目录和状态标记。
     const QStringList items = font_candidates(keyword->text(), current);
     const auto refill = [list, current](const QStringList& paths) {
         list->clear();
         for (const QString& path : paths) {
-            const QString mark = font_mark_cached(path);   // 只取缓存；后台分批算
+            const QString mark = font_mark_cached(path);   // 只读取缓存，后台分批计算
             auto* item = new QListWidgetItem(
                 QStringLiteral("%1  [%2]  %3")
                     .arg(QFileInfo(path).fileName(), QFileInfo(path).absolutePath(), mark));
@@ -348,10 +339,8 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
     };
     refill(items);
 
-    // 不在打开时批量识别全部字体：一次四态判定要读整份字体（实测 ~64ms/字体），
-    // 几百个字体在 UI 线程排队就是"打开选择器即卡死"。列表先只显示缓存标记；
-    // 当前选中项的标记/预览在下面按需算（同一份引擎判据，不另写）。
-    // 预览（1.x `show_preview` `:532-596`）：字号 = max(12, int(40*zoom))，图随内容增长。
+    // 打开时不批量识别所有字体，只显示缓存标记，选中项按需计算。
+    // 预览字号随缩放变化，图像随内容增长。
     const auto render_preview = [list, preview, caption, zoom_label, dialog, preview_zoom,
                                  preview_pixel_size] {
         QListWidgetItem* item = list->currentItem();
@@ -362,7 +351,7 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
             return;
         }
         const QString path = item->data(Qt::UserRole).toString();
-        // 字体名 + 四态标记（**与列表标记同源**：`font_mark_of` → 引擎 `cjk_state_mark`）
+        // 字体名和四态标记，与列表标记使用同一引擎判据
         int font_id = preview_font_id(path);
         QStringList families;
         QString family = xrkit::shell::tr_zh("(解析失败)");
@@ -376,7 +365,7 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
             font_preview_pixmap(path, line1, line2, preview_pixel_size(), 0);
         preview->setPixmap(pixmap);
         preview->adjustSize();
-        // 标题：`basename  [字体名]` + 四态标记（1.x `:593`）
+        // 标题显示文件名、字体名和四态标记
         QString text =
             QStringLiteral("%1  [%2]  %3").arg(QFileInfo(path).fileName(), family,
                                                font_mark_of(path));
@@ -406,7 +395,7 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
                      });
     QObject::connect(list, &QListWidget::currentItemChanged, dialog,
                      [render_preview](QListWidgetItem*, QListWidgetItem*) { render_preview(); });
-    // ★ **双击＝选择**（1.x `:641`）
+    // 双击列表项等同于选择
     QObject::connect(list, &QListWidget::itemDoubleClicked, dialog,
                      [pick](QListWidgetItem*) { pick->click(); });
     QObject::connect(zoom_out, &QPushButton::clicked, dialog, [zoom_preview, render_preview] {
@@ -424,9 +413,7 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
     });
     QObject::connect(browse_other, &QPushButton::clicked, dialog,
                      [dialog, accept_path, start_judge, current] {
-                         // 1.x `:619-632`：起点取自"当前字体/XML 目录/工具目录"——
-                         // **不写死 C:\Windows\Fonts**（走共用的起点判据）。
-                         // 页面传自己那份判据；没有页面（插件那条路）⇒ 按当前字体路径算一份。
+                         // 起点由页面判据或当前字体路径计算，不写死系统字体目录。
                          const DialogStart spec = start_judge != nullptr
                                                       ? start_judge()
                                                       : dialog_start_for_input_file(
@@ -435,11 +422,11 @@ QDialog* make_font_picker(QWidget* parent, const QString& current,
                          const QString picked = QFileDialog::getOpenFileName(
                              dialog, xrkit::shell::tr_zh("选择字体文件"), start,
                              xrkit::shell::tr_zh("字体文件 (*.ttf *.ttc *.otf)"));
-                         accept_path(picked);   // 「浏览其他目录」也是用户的选择
+                         accept_path(picked);   // 浏览其他目录同样视为选择
                      });
     QObject::connect(cancel, &QPushButton::clicked, dialog, [dialog] { dialog->reject(); });
 
-    // 预览与分类都排到事件循环：先让对话框出来，避免构造期同步解析字体。
+    // 预览延后到事件循环执行，避免构造期同步解析字体。
     QTimer::singleShot(0, dialog, render_preview);
     return dialog;
 }

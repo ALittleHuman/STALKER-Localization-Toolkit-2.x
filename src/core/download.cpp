@@ -121,8 +121,7 @@ bool state_matches(const std::string& target, const std::string& url, const std:
             try { saved_segments = std::stoi(line.substr(9)); } catch (...) { return false; }
         }
     }
-    // ★ BETA.270：断点键不再绑定 url —— 镜像换源时同一份文件（sha/total 相同）
-    //   应当能接着下，而不是从 0 重来。没有 sha 时无法证明"同一份文件"，仍按 url 保守判。
+    // 断点续传优先校验 sha、总大小和分片数；没有 sha 时才退回 url 比较。
     if (saved_sha.empty() || sha.empty()) {
         return !saved_url.empty() && saved_url == url && saved_sha == sha &&
                saved_total == total && saved_segments == segments;
@@ -274,8 +273,7 @@ void run_job(const std::shared_ptr<Job>& job) {
     std::error_code ec;
     const auto parent = std::filesystem::path(job->options.target).parent_path();
     if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-    // ★ 没有期望 sha 时，目标文件存在不代表内容完整（可能是上次手工留下的半文件）；
-    //   不能把“存在且非空”当成下载完成，必须重新下载。
+    // 只有提供 sha 且文件匹配时才直接完成；没有 sha 时不能仅凭文件存在判断完整。
     if (!job->options.sha256.empty() &&
         file_matches_sha(job->options.target, job->options.sha256)) {
         const std::uint64_t size = file_size(job->options.target);

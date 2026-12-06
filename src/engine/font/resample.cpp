@@ -59,7 +59,7 @@ Coeffs precompute_coeffs(int in_size, float in0, float in1, int out_size) {
     for (int xx = 0; xx < out_size; ++xx) {
         const double center = static_cast<double>(in0) + (xx + 0.5) * scale;
         double ww = 0.0;
-        // ★ 这两行是向零截断的 `(int)` 转换，**不是** floor（Pillow 源码就是这么写的）
+        // 这两行使用向零截断的 (int) 转换，而不是 floor
         int xmin = static_cast<int>(center - support + 0.5);
         if (xmin < 0) xmin = 0;
         int xmax = static_cast<int>(center + support + 0.5);

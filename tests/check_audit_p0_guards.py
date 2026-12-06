@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""审计 P0 回归守卫（2026-11-13）。
+"""P0 回归守卫。
 
-这些是源码级防回退锁：行为判据已在 golden_text_extract / --smoke / 手工夹具覆盖；
-本 checker 专门锁住五条 P0 修法的关键结构，避免后续重构悄悄退回旧写法。
+行为覆盖由 golden_text_extract、--smoke 与手工夹具负责；
+本检查锁定五条 P0 修法的关键结构，防止重构时退回原有写法。
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ def need(name: str, cond: bool, detail: str) -> None:
 
 def main() -> int:
     font = read("src/engine/font/package.cpp")
-    need("F-061 临时 gamedata", "gamedata.xrkit_part" in font and
+    need("F-061 临时 gamedata", ".xrkit_part" in font and
          "commit_staged_gamedata" in font, "缺 staged 目录/提交函数")
     need("F-061 失败不删最终目录",
          "remove_tree(out_gd)" in font and

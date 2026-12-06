@@ -1,24 +1,11 @@
 # -*- coding: utf-8 -*-
-"""**XML 目录对比：mod 覆盖树对齐** ＋ **只在一侧的文件也要报真实计数**（2026-10-26 用户实测）。
+"""XML 目录对比：mod 覆盖树对齐与仅一侧文件的真实计数。
 
-两个 bug（都在真实语料上撞到的）
-------------------------------------------------
-1. **零交集**：B 侧是 mod 覆盖树（`<mod>/configs/...`），A 侧是 `configs/...` ⇒ 按相对路径配对
-   得到 **186 行全判「仅一侧」**（实测），整份报告无信息。修法：`--align-mod-dirs`
-   （两侧都"剥到已知根 configs/scripts/…"，按根之后的 key 配对，**每个 mod 各出一行**）。
-2. **ID 个数恒为 0**：只在一侧的行直接短路，`lines_*/ids_*` 全是 0 ⇒ 报告看起来"这些文件是空的"。
-   修法：仍标 `only_one_side`，但把**存在那一侧**的行数/ID 数如实读出来。
+--align-mod-dirs 将两侧剥离到已知根后按 key 配对，每个 mod 各出一行；
+仅一侧的行仍标记 only_one_side，但需读出存在一侧的行数与 ID 数。
+判据使用现造语料，覆盖不对齐、对齐与真实计数三种情况。
 
-判据（不依赖真实语料，全部现造）
---------------------------------
-A: `configs/text/rus/a.xml`（3 个 id）
-B: `mod1/configs/text/rus/a.xml`（同内容）/ `mod2/configs/text/rus/a.xml`（多一个 id）
-   / `mod1/configs/text/rus/only.xml`（只在 B）
-① 不对齐 ⇒ 行数 = 3，全部 only_a/only_b（证明 bug 的前提成立）；
-② 对齐 ⇒ `mod1/a.xml` 一致、`mod2/a.xml` 不一致、`mod1/only.xml` 仅 B，且 A 的 a.xml **不再是 only_a**；
-③ 只在一侧的行 `ids_b > 0`（ID 个数修好了；修前恒为 0）。
-
-退出码：0=绿 / 1=红 / 2=缺 CLI。
+退出码 0=通过，1=失败，2=缺 CLI。
 """
 from __future__ import annotations
 
@@ -100,7 +87,7 @@ def main() -> int:
               "① 不对齐：4 行（A/a.xml、B/mod1/a.xml、B/mod2/a.xml、B/mod1/only.xml 各算一个）",
               "rc=%d 行数=%d" % (rc, len(plain)))
         check(all(r.get("kind") in ("only_a", "only_b") for r in plain),
-              "① 不对齐：全部判「仅一侧」（证明修前那个前提真的成立）",
+              "① 不对齐时全部判为仅一侧",
               "；".join(r.get("kind", "?") for r in plain))
 
         rc2, out2 = run(["--xml-compare-dirs", str(tmp / "A"), str(tmp / "B"), "--align-mod-dirs"])
@@ -112,7 +99,7 @@ def main() -> int:
         m2 = by_rel.get("mod2/configs/text/rus/a.xml")
         only = by_rel.get("mod1/configs/text/rus/only.xml")
         check(m1 is not None and m1.get("kind") == "same",
-              "② `mod1/a.xml` 与 A 的 a.xml 配成一对且**一致**（修前这里只可能是 only_b）",
+              "② mod1/a.xml 与 A 的 a.xml 配成一对且内容一致",
               str(m1))
         check(m2 is not None and m2.get("kind") == "diff",
               "② `mod2/a.xml` 配成一对且**不一致**（id 多一个）", str(m2))
@@ -120,12 +107,11 @@ def main() -> int:
               "② A 的 a.xml 不再被判「仅一侧」", "；".join(f"{r.get('rel')}={r.get('kind')}" for r in align))
         check(only is not None and only.get("kind") == "only_b",
               "② 只在 B 的文件仍是「仅一侧」", str(only))
-        # ③ ID 个数：只在一侧的行要报真实计数（修前恒为 0）
+        # 仅一侧的行必须报告真实 ID 计数
         check(only is not None and int(only.get("ids_b", "0")) == 1,
-              "③ 仅 B 的行：ids_b=1（真实计数，修前是 0）", str(only))
+              "③ 仅 B 的行应报告 ids_b=1", str(only))
 
-        # ★ 2026-11-10（用户实测）：注释体里含 `--` 的 XML 不许被整份判 untrusted。
-        #   真实语料 23/81 个文件使用 `<!-- ---------------------------- -->`。
+        # 注释中包含 -- 的 XML 不得被整份判为 untrusted
         da = tmp / "D" / "configs" / "text" / "rus"
         db = tmp / "E" / "configs" / "text" / "rus"
         da.mkdir(parents=True)
@@ -146,8 +132,8 @@ def main() -> int:
               int(drow.get("ids_a", "0")) == 2 and int(drow.get("ids_b", "0")) == 2,
               "④ 注释含 --：untrusted=0、ids_a=ids_b=2", str(drow))
 
-        # ★ 2026-11-10（用户：结构校验并入“行数/ID 统计”，不单独入口）：
-        #   行数/ID 全对、但译文删了声明/根标签 ⇒ 必须 structure=1、consistent=0。
+        # 结构校验并入行数与 ID 统计：行数一致但缺失声明或根标签时
+        # 必须结构异常且不一致
         fa = tmp / "F" / "configs" / "text" / "rus"
         fb = tmp / "G" / "configs" / "text" / "rus"
         fa.mkdir(parents=True)

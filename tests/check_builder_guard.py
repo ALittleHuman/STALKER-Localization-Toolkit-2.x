@@ -1,24 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据 S-02：**插件页 builder 必须有 C++ 异常护栏**（第三方只读审计 S-02）。
+"""插件页 builder 必须带 C++ 异常护栏。
 
-修前事实（审计原话 + 代码核）
-----------------------------
-`src/shell/hub.cpp::render_plugin_slots` 里是一句裸的 `built = reg->builder(container);`
-—— C++ 插件（或任何会抛的实现）在 builder 里抛异常时，异常会**穿进 Qt 的页面构造路径**，
-一路冒到 `QApplication::exec`；Qt 不接异常 ⇒ **进程终止**（与 S-03 的 `init()` 同一族）。
+builder 抛异常时需捕获、记录插件名与 what()，并走未创建控件的善后路径。
+抛出过异常的页面即使已放入部分控件也视为失败。
+仅拦截 C++ 异常，不拦截 SEH。
+本判据为静态锁，检查护栏结构存在且未退化为裸调用。
 
-修法（与 S-03 同一套口径）
---------------------------
-拦下 → **留痕（点名插件与 `what()`）→ 走"没造出控件"那条善后**（占位页顶替）。
-★ **抛过异常就一票否决**：抛在半途的 builder 可能已经往根里塞了几个控件
-（`placed->count() > 0`），但那张页面**半残** —— 拿它当真比占位页更糟。
-★ 只拦 **C++ 异常**；**不拦 SEH**（访问违例要 /EHa 或 `__try`，会把"插件里崩了"变成
-"静默吞掉"，属口径变更，单独裁定）。
-
-本判据是**静态锁**（行为锁需要一个"panel builder 会抛"的 DLL 夹具 ＋ 在 smoke 里造 Hub，
-已登记为下一步）：断言护栏的**结构**在场，且**不许**退化成裸调用 —— 红证就是把它退回去。
-
-退出码：0=绿 / 1=红 / 2=缺输入。`--hub-src` 只为取证（拿 `git show <修前>:src/shell/hub.cpp` 跑红证）。
+退出码 0=通过，1=失败，2=缺输入。--hub-src 仅用于取证。
 """
 
 from __future__ import annotations
@@ -37,7 +25,7 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent.parent
 HUB = ROOT / "src" / "shell" / "hub.cpp"
 
-# ★★ 用户 2026-10-19/20 要求固化：**找调用点用正则**，别写字面片段。
+# 查找调用点使用正则，不依赖字面片段
 #   我第一版写 `.builder(container)` 命中 0 处（实际是 `->builder(`）⇒ 判据直接红，
 #   白跑一轮。这条也适用于其它"找调用点"的静态锁。
 CALL_RE = re.compile(r"(->|\.)builder\s*\(")
@@ -69,12 +57,10 @@ def main() -> int:
         return 2
     lines = src_path.read_text(encoding="utf-8", errors="replace").splitlines()
 
-    # ★ 注释行里"引用旧代码"不算调用点（H-01/H-04 的教训：文档/注释引用代码不该锁住自己）
+    # 注释中引用的代码不算调用点
     hits = [i for i, l in enumerate(lines)
             if CALL_RE.search(l) and not l.lstrip().startswith("//")]
-    # ★★ 决策 2（用户 2026-10-18/19）：**两个** builder 调用点都要有护栏 ——
-    #   页（`reg->builder`）与**面板**（`panel->builder`）。修前只锁了页那一个，
-    #   面板是裸调用：插件面板 builder 抛异常会直接穿出 Hub（整页崩，且不留痕）。
+    # 页与面板两个 builder 调用点都必须有护栏
     want(len(hits) == 2, "A1 恰好**两处** builder 调用点（页 ＋ 面板；少一处＝护栏只包了一半）",
          "命中 %d 处：%s" % (len(hits), [lines[i].strip()[:40] for i in hits]))
     if len(hits) != 2:

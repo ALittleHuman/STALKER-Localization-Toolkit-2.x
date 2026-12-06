@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 r"""**块级字节探针**（T-07 写侧，只比字节、不碰产品代码）：gzip 到底能不能逐字节对齐？
 
-背景（用户 2026-10-19 的分析）
------------------------------
+背景
+----
 参照实现 squashfs-tools-ng 1.3.2 的 gzip 参数已钉死：
 `deflateInit2(level=9, Z_DEFLATED, windowBits=15, memLevel=8, Z_DEFAULT_STRATEGY)` 然后 `deflate(Z_FINISH)`。
 而 zlib 版本两边不同：**参照 `zlib1.dll` = 1.2.12**，**我们的 zlib = 1.3.1**。

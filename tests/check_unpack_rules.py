@@ -1,29 +1,12 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""真机判红锁：解包**落点**（包名壳判定）与**报数口径**（最终产物 vs 包内记录数）。
+r"""解包落点与报数口径的真机回归锁。
 
-本批（2026-10-04）修的两条**已查实**缺陷，证据在：
-  · 壳规则审计报告（原版反编译行号 + 258 包形态全量表）
-  · 地图包 逐包对比报告（`dup_evidence.txt` / `independent_lzhuf_verify.tsv`）
+落点不保留包名壳，所有包的输出路径等于输出根。
+报数使用最终产物口径；--dump 保持包内记录数，二者分工见 CLI 注释。
+反向锁通过 --only 指向不存在条目，利用 plan 行断言落点而无需实际解包。
 
-① 落点：**壳不保留**（2026-11-08 用户口径；2026-11-09 按解包内核参照
-   `E:\Software\Tools\Ghidra\Projects\Converter\converter.exe` 实测复证：`-unpack -xdb -dir <out>`
-   对条目 `levels/a.txt` 落 `<out>\levels\a.txt`，把包改名 `gamedata.db_levels` 结果相同 ⇒ **不建包名壳**）。
-   ⇒ 所有包的落点都必须**等于输出根**（不得再叠 `<包名>/`）；多根包 `configs\ai.db` 的
-   `<根>/ai/alife/` 有、`<根>/ai/ai/` 没有；`gamedata.db_levels` / `jupiter.db` 等也一律落根。
-   修前这里写的是"无关顶段必须仍然叠壳"，与内核参照相反，已按实测改正。
-
-② 报数：32 个 `地图包\database\maps\*.db` 的**包内条目表把除根记录外的每条记录登记了两遍**
-   （同路径/同 offset ⇒ 同一份数据，独立解码已证实重复在包内，不是 dump 的 bug）⇒ 报数曾是
-   盘上真相的 2 倍 −1。现在 `--unpack-package` 的 `entries=/files=/dirs=/bytes=` 走**最终产物**
-   口径；**`--dump` 保持"忠实报包内记录数"**（协议层，另有用途）——两者分工见 CLI 源码注释。
-
-"只看计划、不落盘"那两条（反向锁）怎么做到：`--only <清单>` 给一个**包内不存在**的条目 ⇒ 每个
-  包都被跳过（`done=0`），而 `plan … target=` 行在跳过**之前**就打印了 ⇒ 拿它断言落点，不必去
-  解开 1.9 GB 的 `gamedata.db_levels`。
-
-输出（供门禁抓取）：`UNPACK-LOCK ok …` / `UNPACK-LOCK fail …` / `!! 缺真机样本`；
-退出码：0=全绿，1=有断言不成立，2=真机样本缺失（外部前提，交门禁按档位判定）。
+输出 UNPACK-LOCK ok 或 fail；退出码 0=通过，1=断言不成立，2=真机样本缺失。
 """
 import argparse
 import os
@@ -37,22 +20,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
 
-# 真机样本（与 tests/collect_golden.py 同一口径：写死绝对路径，缺件按外部前提处理）
-# ★★ 2026-10-24：样本已搬家（`Transition\DB双向验证套件\samples\原件\`）⇒ 统一走
-#   `tests/samples.py` 的多根解析；脚本只写相对片段。
+# 真机样本通过 tests/samples.py 的多根解析定位，缺件按外部前提处理
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import samples  # noqa: E402
 
 GAMES = samples.ROOTS[0]
-# ★ 2026-11-09（用户口径）：源码只用**通用别名**；真机模组名/路径在
-#   `tests/samples.local.json`（工作区，gitignore）或 `XRKIT_SAMPLES_CONFIG`。
+# 源码仅使用通用别名，真机路径由 samples.local.json 或 XRKIT_SAMPLES_CONFIG 提供
 MULTI_AI = samples.find_alias("unpack.vessel_ai")
 MAPS_DIR = samples.find_alias("unpack.iwp_maps")
 MAPS_FAKE_START = MAPS_DIR / "fake_start.db"
 MAPS_JUPITER = MAPS_DIR / "jupiter.db"
 GS_LEVELS = samples.find_alias("unpack.golden_levels")
 
-# 真机上**查实过**的硬数字（改回旧口径立刻对不上）
+# 真机查证过的固定数字，口径变化会立即不匹配
 MULTI_README_BYTES = 8148
 MULTI_FILES = 25
 MULTI_BYTES = 22308
@@ -207,8 +187,7 @@ def check_fake_start(tmp):
 def check_reverse(tmp):
     """反向锁：**所有**包（含条目顶段与包名无关的）落点都必须＝输出根（壳不保留）。
 
-    2026-11-09（F2740）：修前这里要求"仍然叠壳 out/<包名>"，与解包内核参照
-    （converter.exe 实测：`-unpack -xdb` 直接落 `-dir` 根）相反；现已按参照改正。
+    落点必须等于输出根，不叠加包名壳，与参照解包行为一致。
     """
     phantom = tmp / "phantom_only.txt"
     phantom.write_text("__no_such_entry__\n", encoding="utf-8")
@@ -221,7 +200,7 @@ def check_reverse(tmp):
         want(same_path(target, out),
              "%s ⇒ 落点＝输出根（**不**叠 <根>/%s；target=%s out=%s）"
              % (pkg.name, shell, target, out))
-        # ★ 2026-11-09：`--only` 一条都不命中 ⇒ 明确拒绝（rc=1），不再"假装成功"。
+        # --only 未命中任何条目时必须明确拒绝并返回 1
         want(rc == 1 and "一条都没命中" in text,
              "%s ⇒ 不存在的 --only ⇒ 明确拒绝（rc=%s）" % (pkg.name, rc))
         # 反向锁只看计划 ⇒ 一个文件都不许落盘（`--only` 只给了包内不存在的条目）

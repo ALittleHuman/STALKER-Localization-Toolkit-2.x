@@ -1,22 +1,18 @@
 #include "xrkit/engine/text/extract.h"
-#include "xrkit/engine/text/case_fold.h"   // ★ P17-112（01 F-10 收尾）：小写折叠跟 CPython 导出的表
+#include "xrkit/engine/text/case_fold.h"   // Unicode 小写折叠
 
 #include "xrkit/core/log.h"
 #include "xrkit/core/io.h"
 #include "xrkit/core/path.h"
-#include "xrkit/engine/fs/overlay.h"   // ★ P17-102（02 F-14）：遍历转调 fs::collect_tree()
+#include "xrkit/engine/fs/overlay.h"   // fs::collect_tree 统一遍历
 #include "xrkit/engine/text/encoding.h"
 
-// ★ PCRE2 要求先定义代码单元宽度（我们只用 8-bit），否则 pcre2.h 直接 #error
+// PCRE2 需要在包含头文件前定义代码单元宽度。
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 
 #include <algorithm>
-// ★ P17-112：不再需要 <windows.h> —— 小写折叠已改为 CPython 导出的表（见 case_fold.h），
-//   `LCMapStringEx` 那条「模仿 Python」的路已实测跟不上（全域 131276 个码位分歧）。
-// ★★ P17-125（复审计 `P2-8`）：这里原来是一个**空的 `#if defined(_WIN32)` 块**
-//   （区间内只有注释、没有代码）—— 空的平台宏是**误导**：看上去像"这里有平台分支"，
-//   而实际上它什么都不控制。⇒ 删掉宏，**保留说明**（原因比形式重要）。
+// 小写折叠使用 CPython 导出的表，不需要 Windows API 或平台宏。
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -112,7 +108,7 @@ const Regex& re_config_tag() {
     static const Regex& r = *[] {
         auto* x = new Regex();
         std::string err;
-        // 1.x: <(?:text|bio|title|name)(?:| [ \S]*?[^/]) *?>([^<>]*?)</(?:text|bio|title|name)>
+        // 配置标签中的 text、bio、title 或 name 内容。
         x->compile("<(?:text|bio|title|name)(?:| [ \\S]*?[^/]) *?>([^<>]*?)"
                    "</(?:text|bio|title|name)>",
                    0, err);
@@ -125,7 +121,7 @@ const Regex& re_config_attr() {
     static const Regex& r = *[] {
         auto* x = new Regex();
         std::string err;
-        // 1.x: (?:hint|name)\s*=\s*((?:"[^"]*")|(?:'[^']*'))
+        // hint 或 name 属性值。
         x->compile("(?:hint|name)\\s*=\\s*((?:\"[^\"]*\")|(?:'[^']*'))", 0, err);
         return x;
     }();
@@ -136,7 +132,7 @@ const Regex& re_script_permit() {
     static const Regex& r = *[] {
         auto* x = new Regex();
         std::string err;
-        // 1.x: ([Mm]essage|[Tt]ext(?!ure)|(?<![a-z])[Nn]ews(?![a-z]))
+        // Message、Text（排除 Texture）和 News 标记。
         x->compile("([Mm]essage|[Tt]ext(?!ure)|(?<![a-z])[Nn]ews(?![a-z]))", 0, err);
         return x;
     }();
@@ -147,8 +143,7 @@ const Regex& re_script_sensitive() {
     static const Regex& r = *[] {
         auto* x = new Regex();
         std::string err;
-        // 1.x: (exec|write|parse_names|load|(?<!de)script(?!ion)|call|set(?![Tt]ext)|
-        //       open|sound|effect|abort|print|console|cmd|return)
+        // 脚本敏感调用标记：exec、write、load、script、call、set 等。
         x->compile("(exec|write|parse_names|load|(?<!de)script(?!ion)|call|set(?![Tt]ext)|"
                    "open|sound|effect|abort|print|console|cmd|return)",
                    0, err);
@@ -252,9 +247,7 @@ const Regex& re_tag_start() {
     static const Regex& r = *[] {
         auto* x = new Regex();
         std::string err;
-        // 1.x 的 tc = A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF
-        //                \u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF
-        //                \uFDF0-\uFFFD
+        // XML 名称起始字符范围。
         x->compile("<(?![A-Z_a-z\\x{00C0}-\\x{00D6}\\x{00D8}-\\x{00F6}\\x{00F8}-\\x{02FF}"
                    "\\x{0370}-\\x{037D}\\x{037F}-\\x{1FFF}\\x{200C}-\\x{200D}"
                    "\\x{2070}-\\x{218F}\\x{2C00}-\\x{2FEF}\\x{3001}-\\x{D7FF}"
@@ -274,9 +267,7 @@ bool is_ascii_letter(uint32_t cp) {
     return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z');
 }
 
-// ★★★ 2026-10-28（用户口径）：「符合文本的格式就全部提取出来」——
-//   1.x 的启发式是"含西里尔/ASCII 字母才算正文"，中文正文（你好）**一条都进不来**。
-//   这里补一个"自然语言字母"判定：CJK / 假名 / 谚文 / 希腊 / 拉丁扩展 都算。
+// 判断自然语言字母：拉丁、西里尔、CJK、假名、谚文和希腊字母都算正文。
 bool is_text_letter(uint32_t cp) {
     return is_rus_letter(cp) || is_ascii_letter(cp) ||
            (cp >= 0x4E00 && cp <= 0x9FFF) ||    // CJK 统一表意
@@ -289,9 +280,7 @@ bool is_text_letter(uint32_t cp) {
            (cp >= 0x00C0 && cp <= 0x024F);      // 拉丁扩展
 }
 
-// 只有"非 ASCII 的自然语言字母"才算"这肯定是人写的正文"（CJK/西里尔/希腊/拉丁扩展）。
-// 为什么单列一个：ASCII 单token（`actor_bandit`、`hello`）在语料里绝大多数是**标识符**，
-// 不能因为"含 ASCII 字母"就当正文提取——那会把 id 全抽出来（本批实测踩过）。
+// 只有包含非 ASCII 自然语言字母时，才视为确定的正文，避免把 ASCII 标识符当成文本。
 bool has_non_ascii_text_letter(const std::string& s) {
     size_t i = 0;
     const uint8_t* p = reinterpret_cast<const uint8_t*>(s.data());
@@ -402,12 +391,8 @@ std::string ascii_lower(const std::string& s) {
 }
 
 
-// ★★ 2026-10-28（用户口径）：长文本告警。
-//   2026-11-27（用户）改口径：引擎按「单个字段」计量，工具也必须**按换行切分后逐段**
-//   计码位；带换行的长文总长可以正常上去，只有单段超限才报警。
-//   换行既可能是字面转义 `\n` / `\r\n`，也可能是真实换行符。
-//   ★ 2026-10-28 用户追加：「>512 不需要告警」⇒ 上限从 512 抬到 1024。
-constexpr size_t kLongTextLimit = 1024;   // 用户 2026-10-28：>512 不算超限
+// 长文本按单个字段计量：按换行切分后逐段统计码位，只有单段超限才告警。
+constexpr size_t kLongTextLimit = 1024;
 
 // 按换行把文本切成「单个字段」（字面 `\n`/`\r\n` 与真实 CR/LF 都算分隔）。
 std::vector<std::string> split_text_fields(const std::string& body) {
@@ -455,10 +440,8 @@ std::string field_head_preview(const std::string& seg, size_t max_cp = 40) {
     return out;
 }
 
-// ── 候选判定（1.x 同名函数）──────────────────────────────────────────
+// 候选判定：包含非 ASCII 正文时不是 id；ASCII 单 token 中带 _ 或没有空格时视为 id。
 bool looks_like_id(const std::string& text) {
-    // ★ 2026-10-28：含**非 ASCII 自然语言字母**（含 CJK）就不是 id。
-    //   ASCII 单 token 仍按 1.x 的判据（含 `_` 或无空格 ⇒ id）。
     if (has_non_ascii_text_letter(text)) return false;
     if (text.find('_') != std::string::npos) return true;
     return text.find(' ') == std::string::npos;
@@ -476,20 +459,10 @@ std::vector<std::string> sorted_unique(std::vector<std::string> v) {
     return v;
 }
 
-// ── ★ 2026-11-21（用户口径 B）：Lua 片段词法 —— **先看引号，再认注释** ────────────
-//
-// 修前的形状（bug 来源）：`line = py_strip(re_script_comment().sub_literal(line, ""))`
-// —— 正则先把 `--` 到行尾砍掉，**再**扫引号。于是 `local s = "a -- b"` 被砍成
-// `local s = "a`，引号未闭合、整条字面量丢失。
-//
-// 本词法的规则（用户 2026-11-21 裁定）：
-//   · `--` **只有在引号外**才是注释；引号里的 `--` 是普通内容；
-//   · 注释里的引号是普通字符（`-- don't` 不许开串）——所以"未闭合引号"只可能出现在
-//     注释里，代码区不以此为由丢内容；
-//   · 支持 `--[[ ]]` / `--[=[ ]=]` 块注释与 `[[ ]]` / `[=[ ]=]` 长字符串（**可跨行**）。
-//
-// 扫描是**逐行 + 跨行状态**：块注释/长字符串的状态带到下一行；引号串不跨行
-// （Lua 的普通字符串本就不能跨行，跨行必须用长字符串）。
+// Lua 片段词法：先识别引号，再识别注释。
+// 引号内的 -- 不是注释；注释内的引号不开启字符串。
+// 支持 --[[ ]] / --[=[ ]=] 块注释和 [[ ]] / [=[ ]=] 长字符串。
+// 块注释和长字符串可以跨行，普通引号字符串不跨行。
 struct LuaScanState {
     enum class Kind { Code, LineComment, BlockComment, LongString };
     Kind kind = Kind::Code;
@@ -551,7 +524,7 @@ LuaLineScan scan_lua_line(const std::string& line, LuaScanState& st) {
                 break;
             }
             case LuaScanState::Kind::LongString: {
-                // 长字符串内容既不进代码区也不当字面量提取（保持 1.x 行为）
+                // 长字符串内容不进入代码区，也不作为字面量提取。
                 bool closed = false;
                 while (i < line.size()) {
                     if (long_bracket_close(line, i, st.level)) { closed = true; break; }
@@ -596,8 +569,7 @@ LuaLineScan scan_lua_line(const std::string& line, LuaScanState& st) {
                     std::string literal(1, c);
                     ++i;
                     bool closed = false;
-                    // 审计 F-040：脚本字面量必须**原样保留**（反斜杠不解码、不改写；
-                    // needle 直接取源码切片）。这里只把反斜杠当作"下一个字符不结束串"。
+                    // 脚本字面量原样保留，反斜杠只用于跳过下一个字符。
                     bool is_escape = false;
                     while (i < line.size()) {
                         const char ch = line[i];
@@ -653,11 +625,7 @@ std::vector<LuaLineScan> scan_lua_lines(const std::string& text) {
     return lines;
 }
 
-// ── ★ 2026-11-21（用户口径 B）：**只在引号字面量里替换** ──────────────────────
-//
-// 修前 `.script`/gameplay 走裸 `replace_all`：注释里的同名文本也会被替换（用户实测）。
-// 现在按行词法找出字面量区间，只在这些区间内做"整条字面量"替换 —— 注释、代码、
-// 长字符串 `[[ ]]` 一个字节都不动。整条替换而不是子串替换：`old_text` 本来就带引号。
+// 只在引号字面量区间内替换整条字符串，注释、代码和长字符串保持不变。
 std::string rewrite_literals_only(const std::string& text,
                                   const std::vector<std::pair<std::string, std::string>>& repls,
                                   std::vector<std::string>* ledger, const std::string& rel) {
@@ -704,7 +672,7 @@ std::string rewrite_literals_only(const std::string& text,
     return out;
 }
 
-// ── 三分支的候选提取（1.x 同名函数）──────────────────────────────────
+// 脚本分支的候选文本提取。
 std::vector<std::string> script_texts(const std::string& text) {
     std::vector<std::string> result;
     const std::vector<LuaLineScan> scanned = scan_lua_lines(text);
@@ -724,7 +692,7 @@ std::vector<std::string> script_texts(const std::string& text) {
         }
 
         std::vector<std::string> sorted_lm(line_matches.begin(), line_matches.end());
-        // 1.x: sorted(line_matches, key=len, reverse=True)（稳定：等长保持集合迭代序）
+        // 按长度从长到短稳定排序，长度相同时保持集合顺序。
         std::stable_sort(sorted_lm.begin(), sorted_lm.end(),
                          [](const std::string& a, const std::string& b) {
                              return a.size() > b.size();
@@ -732,7 +700,7 @@ std::vector<std::string> script_texts(const std::string& text) {
 
         std::string sac_line = line;
         for (const std::string& lm : sorted_lm) {
-            // F-227：解析器保留原始反斜杠，needle 必须用**原始字面量**
+            // 使用原始字面量作为查找串，保留反斜杠。
             const std::string needle = lm;
             std::string replaced;
             size_t from = 0;
@@ -926,12 +894,12 @@ std::string escape_xml_content(const std::string& text) {
         }
     }
     s = py_strip(s);
-    if (s.empty()) s = "\xC2\xA0";  // U+00A0（1.x 的 '\xa0'）
+    if (s.empty()) s = "\xC2\xA0";  // 空文本补 NBSP
     return s;
 }
 
 std::vector<std::string> split_text_at_length(const std::string& text, size_t n) {
-    // ★ 逐字节切（Python 切的是字符）。这里按**码位**切，与 Python 一致。
+    // 按码位切分，而不是按字节。
     std::vector<size_t> offsets;
     {
         size_t i = 0;
@@ -953,18 +921,7 @@ std::vector<std::string> split_text_at_length(const std::string& text, size_t n)
     for (size_t k = 0; k < full; ++k) {
         out.push_back(text.substr(offsets[k * n], offsets[(k + 1) * n] - offsets[k * n]));
     }
-    // ★★ 2026-10-10（P17-9 **先查结论**：审计 02 F-04 是**误判**，这里**不许**"修"）────────
-    //   审计原文：本函数在 `full = chars / n` 之后无条件再推一段 `text.substr(offsets[full*n])`，
-    //   整倍时是空串 ⇒ 与 1.x（"`text[i:i+1000]` 分块，边界整倍时不产生空尾块"）**不一致**。
-    //   实测取证（`build/logs/probe_f04_decisive.py` ＋ 1.x 源码 `apps/text_extract_app.py:173`）：
-    //     · 1.x 的真实现是
-    //       `return [text[i*n:(i+1)*n] for i in range(len(text)//n)] + [text[(len(text)//n)*n:]]`
-    //       —— **尾段也是无条件追加**，整倍时同样得到空串；
-    //     · 同一份"正文恰 1000 码位"的夹具喂两边：1.x 产物 `<text>` 内层 **1002 字节、
-    //       段数 2（含行尾空段）**，我们（现状）**逐字节相同**；照审计建议"修掉空尾段"之后
-    //       我们变成 **1000 字节、段数 1** ⇒ `GOLDEN-TEXT-EXTRACT` 立刻判红（与 1.x 不再一致）。
-    //   ⇒ 结论：**现状是对的**（与 1.x 一致），"修掉空尾段"会**打破**"产物与 1.x 逐字节一致"
-    //     这条红线。本行保留"无条件推"是**有意**的。
+    // 尾段始终追加，即使长度正好整除也会产生一个空尾段；产物需要保持这一格式。
     out.push_back(text.substr(offsets[full * n]));
     return out;
 }
@@ -978,7 +935,7 @@ std::string join(const std::vector<std::string>& parts, const std::string& sep) 
     return out;
 }
 
-// 1.x `_escape_literal_text(text, quote)`
+// 转义脚本文本中的反斜杠、换行和引号。
 std::string escape_literal_text(const std::string& text, char quote) {
     std::string out;
     out.reserve(text.size());
@@ -998,7 +955,7 @@ std::string escape_literal_text(const std::string& text, char quote) {
     return out;
 }
 
-// 1.x `_ltx_source_literal`：定位应被整体替掉的源片段（含引号）；定位不到返回 false
+// 定位需要整体替换的 ltx 源片段（含引号）；找不到时返回 false。
 bool ltx_source_literal(const std::string& text, const std::string& value, std::string& out) {
     for (char qc : {'"', '\''}) {
         const std::string needle = std::string(1, qc) + value + std::string(1, qc);
@@ -1035,9 +992,7 @@ std::string replace_all(std::string subject, const std::string& needle,
     return out;
 }
 
-// Python 文本模式**写**：把 \n 翻成 os.linesep（Windows = \r\n）。
-// 1.x 的 `_generate_output_file` 与 `_generate_text_xml` 都是文本模式写，
-// 所以产物里是 CRLF —— 不对拍就发现不了（看代码只会以为写的是 \n）。
+// 将 LF 转换为 CRLF，保持产物使用 Windows 换行。
 std::string to_windows_newlines(const std::string& text) {
     std::string out;
     out.reserve(text.size() + text.size() / 16);
@@ -1074,32 +1029,12 @@ std::string to_utf8(const std::filesystem::path& p) {
 
 struct Found {
     std::string rel;         // UTF-8，'/' 分隔（相对 root）
-    std::string source_utf8; // ★★ P17-102：**本机路径的 UTF-8 原样**（来自 `TreeItem::source_path`）
-                             //   —— 非 ASCII 路径**只许转换一次**，所以这里存的就是"那一次"的结果，
-                             //   下游**不许**再用 `path_to_utf8(path_from_utf8(...))` 绕一圈
-                             //   （那对非 ASCII 不是恒等，见 `collect` 里那段路标注释）。
+    std::string source_utf8; // 本机路径的 UTF-8 表示，来自 TreeItem::source_path
 };
 
-// 1.x：`sorted(sp.rglob(pattern))`；PurePath 在 Windows 上按 **str(path).lower()** 比较。
-// 我们按 (ASCII 小写 rel, rel 字节) 排序 —— 与 1.x 一致的前提是"路径里没有大小写折叠
-// 会改变相对次序的字符"，黄金语料在测试里显式校验这一点。
-// ★★ 2026-10-10（P17-10，审计 02 F-02 Medium）：**遍历出错必须上报，不许静默 break**。
-//   事实（修前）：`for (...; it.increment(ec)) { if (ec) break; ... }` —— 遍历中途出错
-//   （权限/被独占/路径过长/符号链接环）就**直接跳出**：不计数、不报错、`st.ok` 仍为 true，
-//   调用方按 `ok` 报"完成"，而候选文件已被静默截断（`files/strings/chars` 偏小、`skipped` 也不记）。
-//   这与本仓在 `charset.cpp`、`package.cpp` 已确立的「枚举出错必须报错返 false」纪律自相矛盾。
-//   现在：`error` 出参带出**第一条**出错理由（含出错路径），并**整体失败**（返回空集）——
-//   宁可报"这批没做"，也不给一份"看着完成、其实少了一半"的台账。
-//
-// ★★ P17-102（审计 `02 F-14`）：**不再自己造第三份遍历** —— 转调
-//   `engine::fs::collect_tree()`（那份自带 `WalkReport` 台账，`text/batch.cpp` 已经这么做）。
-//   为什么必须收口（不只是"少写几行"）：
-//     · 本文件原来**又**写了一遍 `recursive_directory_iterator`（审计原话说这是"第 5 份"）；
-//     · 两份实现的**出错语义**会各自漂 —— `batch.cpp` 转调之后，编码转换那条路按台账报错，
-//       而本文件这条**自己那一套**：同一个"扫不动"在不同页面上给出不同形状的说法；
-//     · 排序也各自实现（这里是"ASCII 小写 rel + rel 字节"，`collect_tree` 是"相对路径 UTF-8 字节序"）
-//       ⇒ 候选顺序能在两条路上不一致，而"候选顺序"直接决定 `files/strings/chars/skipped` 的台账。
-//   现在：**遍历与排序都只有一份**；本文件只保留"后缀白名单"这一层自己的语义。
+// 收集候选文件：遍历统一使用 fs::collect_tree，遍历错误必须上报并使整批失败。
+// 结果按 Unicode 小写路径排序，长度相同时按原始字节序排序。
+// 本函数只保留后缀白名单这一层筛选。
 std::vector<Found> collect(const std::filesystem::path& root, const std::vector<std::string>& exts,
                            std::string* error = nullptr) {
     std::vector<Found> out;
@@ -1115,7 +1050,7 @@ std::vector<Found> collect(const std::filesystem::path& root, const std::vector<
         return {};
     }
     for (const xrkit::engine::fs::TreeItem& item : items) {
-        if (item.is_dir) continue;                       // 只要文件（与原来 `is_regular_file` 同）
+        if (item.is_dir) continue;                       // 只处理文件
         const size_t dot = item.path.find_last_of('.');
         std::string ext = (dot == std::string::npos) ? std::string() : item.path.substr(dot);
         std::transform(ext.begin(), ext.end(), ext.begin(),
@@ -1130,17 +1065,11 @@ std::vector<Found> collect(const std::filesystem::path& root, const std::vector<
         if (!wanted) continue;
         Found found;
         found.rel = item.path;          // 已经是相对 root、'/' 分隔
-        // ★ `collect_tree` 对**文件**条目总会给本机路径（`TreeItem::source_path` 只有目录为空）
-        //   ⇒ 直接把它**原样**存下（它就是"那一次" UTF-8 转换的结果）。
-        //   ★ 这里**不许**自己 `root / rel` 拼一遍（`rel` 是相对路径 ⇒ 会拼出"根套根"的假路径）。
+        // 文件条目总带有本机路径，直接保存，不再用 root/rel 重新拼接。
         found.source_utf8 = item.source_path;
         out.push_back(std::move(found));
     }
-    // ★★ **顺序仍要按本页的口径排**（P17-102 一度把这段删了 ⇒ 黄金语料立刻抓到）：
-    //   `collect_tree` 的顺序是"相对路径 UTF-8 字节序"，而本页（P17-44，审计 01 F-10）的口径是
-    //   **Unicode 小写折叠**后比较（1.x 的 `str(path).lower()`）—— 两者在 `Б.xml`(D0 91) 与
-    //   `а.xml`(D0 B0) 上**次序不同**（字节序：Б 在前；Unicode 折：а 在前）。
-    //   候选顺序决定 `files/strings/chars/skipped` 台账与 XML 里的条目次序 ⇒ 不能少这一排。
+    // 按 Unicode 小写路径排序，确保候选顺序稳定；路径相同时按原始字节序排序。
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) {
         const std::string la = path_lower(a.rel);
         const std::string lb = path_lower(b.rel);
@@ -1165,22 +1094,11 @@ bool path_has_segment(const std::string& rel, const std::string& segment_or_pref
     return false;
 }
 
-// ── 本批新增：.ltx 替换的**两重保护**（注释 / 词边界）────────────────────
-//
-// 为什么要有（逐条对照 1.x 实测，别想当然）：
-//   1.x 的替换是 `text.replace(old, new)` 的**裸全局替换**（`_replace_from_text`）。
-//   实测（拿 1.x `_extract_scripts` 跑合成夹具）它会把两处**不该动**的地方一起改：
-//     · 注释：`; Пистолет тут в комментарии` → `; game.translate_string("…") тут …`
-//       —— .ltx 的注释是给编辑器/后续维护看的，改写它只破坏语料、没有任何收益；
-//     · 更长标识符的**子串**：源里 `inv_name = точто` 与 `unknown_key = точто_больше`
-//       两条同时存在时，`точто` 那一次替换会把 key 切成
-//       `game.translate_string("…")_больше = что-то` —— **产物已经不是合法 .ltx**。
-//       （注意这不是"正文永不翻译"：命中的短值本身照样翻译，只是不再切进别人的名字里。）
-//   两件事 1.x 都是**静默**做的。本批按"零静默 + 不切碎语料"处理：**跳过 + 逐条登记**。
+// ltx 替换的两重保护：不修改注释，不替换更长标识符内部的子串。
+// 被跳过的命中会记入台账，保持可追溯。
 
-// .ltx 里算"标识符字符"的那些：ASCII 字母数字 / '_' / Latin-1 补充区 / UTF-8 续字节。
-// 判据取的是"**不是**标识符字符"当边界 —— 只有前后都是边界才允许替换，
-// 这样任何没预料到的字符（CJK、标点、'^' …）都退化成"更保守"，而不是"更激进"。
+// 标识符字符包括 ASCII 字母数字、下划线和所有非 ASCII 字节。
+// 只有前后都不是标识符字符时才允许替换。
 bool looks_like_identifier_char(unsigned char c) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return true;
     if (c == '_') return true;
@@ -1188,8 +1106,7 @@ bool looks_like_identifier_char(unsigned char c) {
     return false;
 }
 
-// `pos` 处是否在**行注释**里：同一行、`pos` 之前出现过 ';'。
-// （.ltx 只有行注释这一种；与 `ltx_candidates` 的 `line.split(";", 1)[0]` 同口径。）
+// 判断位置是否位于 ltx 行注释中：同一行、位置之前出现过分号。
 bool in_ltx_comment(const std::string& text, size_t pos) {
     if (pos > text.size()) return false;
     const size_t line_start = (pos == 0) ? std::string::npos : text.rfind('\n', pos - 1);
@@ -1197,8 +1114,7 @@ bool in_ltx_comment(const std::string& text, size_t pos) {
     return text.find(';', from) < pos;
 }
 
-// `text[pos .. pos+len)` 是否**紧贴**标识符字符（即它是某个更长标识符的一部分）。
-// 调用方只对**裸值**用这条：带引号的字面量自带边界（引号本身就不是标识符字符）。
+// 判断片段前后是否紧贴标识符字符。
 bool touches_identifier(const std::string& text, size_t pos, size_t len) {
     const unsigned char before = (pos > 0) ? static_cast<unsigned char>(text[pos - 1]) : 0;
     const size_t after_i = pos + len;
@@ -1216,14 +1132,8 @@ size_t line_number_at(const std::string& text, size_t pos) {
     return line;
 }
 
-// ── 本批新增：.ltx 的**保护性替换** ─────────────────────────────────────
-//
-// 与 `replace_all` 的关系：**同一个替换，但跳过受保护的那些命中**（注释 / 更长标识符内部）。
-// 形状刻意与 `replace_all` 逐处 find → append 保持一致，差别只有"受保护 ⇒ 原样抄过去"。
-// `quoted` = 被替的源片段是带引号的字面量（自带边界，只需要防注释）。
-//
-// ★ 跳过的位置按**当前串**算行号，且行号必须用**替换前**的起点 —— 替换会改变长度，
-//   拿替换后的坐标去算行号会指向错误的那一行（实测：第 3 行的命中被报成第 2 行）。
+// ltx 的保护性替换：跳过注释和更长标识符内部的命中。
+// 行号基于替换前的原始文本计算，避免长度变化导致定位偏移。
 std::string replace_all_protected(const std::string& subject, const std::string& needle,
                                   const std::string& replacement, bool quoted,
                                   const std::string& line_ref,
@@ -1298,11 +1208,9 @@ std::string validate_request(const ExtractRequest& request) {
     std::error_code ec;
     const std::filesystem::path source = core::path_from_utf8(request.source_dir);
     if (request.source_dir.empty() || !std::filesystem::is_directory(source, ec)) {
-        // 1.x 在 `run_extraction` 里 `os.path.isdir` 失败抛 FileNotFoundError
         return "源目录不存在（或不是目录）：" + request.source_dir;
     }
     if (request.target_dir.empty()) {
-        // 文案逐字照 1.x：这也是"源目录始终只读"这条口径的用户可见表述
         return "请指定输出目录：改写后的源文件与文本 XML 都写入输出目录，"
                "源目录中的原文件不会被覆盖（原地覆盖后原文不可恢复，故不支持）";
     }
@@ -1310,11 +1218,8 @@ std::string validate_request(const ExtractRequest& request) {
     std::string err;
     if (!kind_from_dir_name(request.source_dir, kind, err)) return err;
 
-    // 7.5（照 `_plan_output_dirs` 的代码，不是照文档措辞）：
-    // 真正被拒的是"**目标子目录撞上源子目录**" —— 因为 types 恒等于源目录自己的名字，
-    // 所以等价于 `target/源目录名 == 源目录`，即**输出目录是源目录的父目录**。
-    //（对照表 7.5 把它写成"输出目录 == 源目录"，那是简化说法：target == source 时
-    //  产物落在 source/gameplay|scripts 子目录里，并不覆盖源文件，1.x 并不拒绝。）
+    // 拒绝输出目录是源目录的父目录，否则产物会覆盖源目录中的原文件。
+    // 输出目录等于源目录时，产物落在其子目录中，允许执行。
     const std::filesystem::path target_sub =
         core::path_from_utf8(request.target_dir) / source.filename();
     if (core::path_equals(core::path_to_utf8(source), core::path_to_utf8(target_sub))) {
@@ -1323,12 +1228,10 @@ std::string validate_request(const ExtractRequest& request) {
     return {};
 }
 
-// ★ 2026-11-10（用户实测：同一句俄文出现 ќпытный / Ћпытный / ѓетальна¤ 等残渣）：
-//   `read_text_file` 的六编码链不读 XML 声明，cp1251 的字节可能先被 GB18030 解成别的
-//   字符（C++ 侧与 Python 的严格性有差异）。提取 XML 时**先尊重文件自己的 encoding 声明**，
-//   声明解不了再退回原来的六编码链；脚本/ltx 没有声明，仍走原链。
+// 读取提取用文本：XML 先尝试 UTF-8 和自身声明，失败后回退六编码链；
+// 脚本和 ltx 直接走六编码链。
 DecodeResult read_extract_text(const std::string& path) {
-    // 2026-11-20（H5）：整文件读走上限（512 MB）
+    // 整文件读取使用统一上限。
     std::string raw_text;
     std::string read_error;
     if (!core::read_file_capped(path, raw_text, read_error)) {
@@ -1341,9 +1244,7 @@ DecodeResult read_extract_text(const std::string& path) {
     const std::string head(reinterpret_cast<const char*>(raw.data()), head_len);
     const size_t bom_skip =
         (raw.size() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) ? 3 : 0;
-    // ★ 2026-11-10（用户实测）：有的 gameplay XML 声明写 windows-1251，字节其实是 UTF-8
-    //   （严格 UTF-8 能解）⇒ 先按 UTF-8 解，避免把正确 UTF-8 再按 cp1251 解成
-    //   `РћРїС‹С‚...` 这种二次残渣；UTF-8 解不了才看声明。
+    // 先尝试 UTF-8，失败后再按 XML 声明解码，避免正确 UTF-8 被误按单字节解码。
     {
         std::string utf8_text;
         std::string utf8_err;
@@ -1423,21 +1324,9 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         return st;
     }
 
-    // ★★ S1-1（2026-10-06 只读审计）：**入口自己验一次** 7.1/7.5 守卫。
-    //
-    // 修前这条路**不调** `validate_request`：守卫只在 GUI 页面（`TextPage::validate`）与
-    // `--text-plan`（干跑）那两条路上 ⇒ 真跑的 `--extract-text` 直透传（plan 说"会被拒"、
-    // 真跑却不拒 = 口径分叉）。后果（用户点得出来的：输出目录选成源目录的**父目录**）：
-    //   · 不带 `--clean`：`dst` 恰等于源目录 ⇒ 改写产物**逐字节覆盖源文件**（原文不可恢复）；
-    //   · 带 `--clean`：先 `remove_all(dst)` ⇒ **整棵源目录消失**，之后 `files=0` 还退 0。
-    //
-    // 位置：**任何 `remove_all` / 写盘之前**（下面 `options.clean` 那一段之前）。
-    // ★ 语义只有这一份实现 —— 这里不重写比较逻辑，只把参数拼成 `ExtractRequest` 交回
-    //   `validate_request`（GUI 页面 / `--text-plan` 调的也是同一个它）⇒ 三处判定同源。
-    // ★ 输出根取 `xml_out_dir`（契约上就是"out 的根"）：三个前端都是
-    //   `dst == xml_out_dir/(gameplay|scripts)` ⇒ 与它们各自那一次调用是**同一个判据**。
-    // ★ 反向锁：`target == source`（即 `dst == source/(gameplay|scripts)`）**不许**被拒 ——
-    //   1.x 口径下产物落在源目录的**子目录**里、不覆盖源文件（见 `validate_request` 的 7.5 注释）。
+    // 入口自己也执行一次输入/输出守卫，且必须在任何 remove_all 或写盘之前。
+    // 直接调用 validate_request，保证 GUI、CLI 和干跑使用同一套判定。
+    // 输出目录等于源目录时允许，因为产物落在源目录的子目录中。
     {
         ExtractRequest request;
         request.source_dir = source_dir;
@@ -1451,19 +1340,18 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
     }
 
     if (options.clean) {
-        // ★ S1-1（零静默）：`--clean` 是**破坏性**动作，落点必须留痕（修前一声不响就 remove_all）
+        // --clean 是破坏性操作，清理前记录落点。
         core::log(core::Level::Info, "文本提取 --clean：清理输出落点 " + to_utf8(dst) +
                                          "（及 " + xml_out_dir + "/" + prefix + "_" + type_dir +
                                          "_texts.xml）");
         std::filesystem::remove_all(dst, ec);
-        // ★ 别再经 `Path::string()` 中转：它按 **CP_ACP** 转窄串，ACP 表示不了的字符会变 `?`
-        //   （与 atomic_write 那个【中】同类）。这里直接把 path 交给 remove 的 path 重载。
+        // 直接把 path 交给 remove 的 path 重载，避免 CP_ACP 窄化。
         std::filesystem::remove(std::filesystem::path(core::path_from_utf8(xml_out_dir)) /
                                     (prefix + "_" + type_dir + "_texts.xml"),
                                 ec);
     }
 
-    // ★★ P17-10（02 F-02）：遍历出错 ⇒ 明确失败（理由经 `st.error` 带回调用方/CLI/页面）
+    // 遍历出错时使整次提取失败，并返回具体理由。
     std::string scan_error;
     const std::vector<Found> files =
         collect(src, gameplay ? std::vector<std::string>{".xml"}
@@ -1480,30 +1368,22 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
     uint64_t done_files = 0;
     const uint64_t total_files = files.size();
     for (const Found& f : files) {
-        // ★ 2026-11-07（用户：进度条一直不动）：**每个文件边界报一次**（含跳过/取消）
+        // 每处理一个文件更新一次进度。
         ++done_files;
         if (options.progress) options.progress(done_files, total_files);
-        // ★ 2026-10-06（用户红线：取消要真停 + 留痕 + 理由可见）：**只在文件边界停** ——
-        //   停下来时已写出的每个文件都是完整的（绝不写半个文件）；计数如实反映"停下前
-        //   已经落盘的那部分"，由前端把 `cancelled` + 计数一起报出来（不许报成"完成"）。
+        // 取消只在文件边界生效，已写出的文件保持完整。
         if (options.should_stop && options.should_stop()) {
             st.cancelled = true;
             break;
         }
-        // 1.x 的排除：translated_* 路径段 / gameplay 额外排除 text/ 与自己的产物
+        // 排除 translated_* 路径段；gameplay 还排除 text 目录和自身产物。
         if (path_has_segment(f.rel, "translated_", true)) continue;
         if (gameplay && (path_has_segment(f.rel, "text", false) ||
                          re_self_output().search(f.rel))) {
             continue;
         }
 
-        // ★★ P17-102（审计 `02 F-14`）踩到的坑（**留下当路标**）：
-        //   `TreeItem::source_path` 是 `path_to_utf8(it->path())` 的**结果**；若再把它
-        //   转回 `path` 又经 `path_to_utf8` 转出去（**多转两次**），对非 ASCII 文件名**不是恒等**
-        //   —— 黄金语料的 `Б.xml`/`а.xml` 会变成 `袘.xml`/`邪.xml` ⇒ 打不开 ⇒ 每个文件都被
-        //   记成 `skipped`（实测 hex：`E8 A2 98` / `E9 82 AA`）。
-        //   ⇒ 非 ASCII 路径**只许转换一次**：直接用 `Found::rel_utf8`（下面那个字段），
-        //     或直接用 `item.source_path`，**不再经过任何 `path_to_utf8`**。
+        // 非 ASCII 路径只转换一次，直接使用 source_utf8，不再往返转换。
         const std::string src_path = f.source_utf8;
         const DecodeResult dec = read_extract_text(src_path);
         if (!dec.ok) {
@@ -1514,9 +1394,8 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         std::vector<std::string> cands;
         std::string out_text;
         if (gameplay) {
-            // 根节点为 <xml> 的 gameplay 配置不是文本表（不是 string_table）：
-            // 1.x 会把它当“含 text 的 XML”改写并复制，污染输出树。
-            // 这里按根节点判，不按具体文件名/项目名；其它非 string_table 夹具仍按原口径处理。
+            // 根节点为 <xml> 的 gameplay 配置不是文本表，直接跳过；
+            // 其它非 string_table 根节点仍按普通配置处理。
             if (xml_root_name(dec.text) == "xml") {
                 ++st.no_text_files;
                 continue;
@@ -1530,7 +1409,7 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
             out_text = dec.text;
         }
 
-        // 替换表：按（长度降序，插入序）—— 1.x `sorted(replacement, key=len, reverse=True)`
+        // 替换表按长度降序、同长度按插入顺序排列。
         struct Repl {
             std::string old_text;
             std::string id;
@@ -1539,9 +1418,8 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         std::vector<Repl> repls;
         const bool is_ltx = !gameplay && ascii_lower(f.rel.substr(f.rel.find_last_of('.'))) == ".ltx";
         for (const std::string& raw : cands) {
-            // ★ 三分支的"内层文本"各不相同（1.x 原文）：
-            //   gameplay：候选即内容；script：候选是**带引号字面量**，判定/入库/计数都用去引号后的；
-            //   ltx：候选本来就是裸值。
+            // gameplay 候选就是内容；脚本候选是带引号字面量，需要去掉首尾引号；
+            // ltx 候选是裸值。
             const std::string inner =
                 (!gameplay && !is_ltx && raw.size() >= 2) ? raw.substr(1, raw.size() - 2) : raw;
             if (gameplay || is_ltx) {
@@ -1559,8 +1437,7 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
                     continue;
                 }
             } else {
-                // F-040：直接用源码切片（含引号、含反斜杠原样），不要再
-                // escape_literal_text() 二次转义；否则 old_text 与源码对不上。
+                // 直接使用源码切片，保留引号和反斜杠，避免二次转义。
                 old_text = raw;
             }
             const std::string eid = id_prefix + "_" + std::to_string(counter);
@@ -1568,8 +1445,7 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
             st.chars += utf8_codepoint_count(inner);
             extracted.emplace_back(eid, inner);
             {
-                // 长文本记账（零静默：弹警告 + 落日志都要能指到"哪个文件、哪条 id"）
-                // 2026-11-27（用户）：按换行切分后逐段计码位，总长度不限。
+                // 长文本按字段统计，记录文件、id 和码位数。
                 for (const std::string& fld : split_text_fields(inner)) {
                     const size_t cp = utf8_codepoint_count(fld);
                     if (cp > kLongTextLimit) {
@@ -1587,16 +1463,13 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
             return a.order < b.order;
         });
         if (repls.empty()) {
-            // ★ 2026-11-10（用户）：这个文件没有抽到任何文本 ⇒ **不复制/不改写**。
-            //   1.x/旧实现会把 `body = out_text` 原样写进输出（真机样例 2189 个 .ltx 里
-            //   1220 个逐字节没变，却全被记成"改写"）。
+            // 没有提取到任何文本时不复制也不改写该文件。
             ++st.no_text_files;
             continue;
         }
 
         std::string body = out_text;
-        // ★ 2026-11-21（用户口径 B）：**脚本**只在引号字面量里替换（注释/长字符串不动）。
-        //   gameplay 是 XML（裸文本替换，保持原路径）；ltx 走 replace_all_protected。
+        // 脚本只在引号字面量内替换；gameplay 保持裸文本替换，ltx 走保护性替换。
         if (!gameplay && !is_ltx) {
             std::vector<std::pair<std::string, std::string>> pairs;
             pairs.reserve(repls.size());
@@ -1608,10 +1481,7 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         }
         for (const Repl& r : repls) {
             if (!gameplay && !is_ltx) break;   // 脚本已经整份处理过，别再来一遍裸替换
-            // ★ 本批：`.ltx` 不再走裸全局替换 —— 见 `replace_all_protected`：
-            //   注释里的命中、以及落在**更长标识符内部**的命中会被**跳过并逐条登记**
-            //   （零静默）。判据作用在 `body`（已经过前面几轮替换的当前文本）上，
-            //   与裸替换逐轮推进的语义一致。
+            // ltx 使用保护性替换：跳过注释和更长标识符内部的命中，并记录到台账。
             if (is_ltx) {
                 const bool quoted = r.old_text.size() >= 2 && r.old_text.front() == '"' &&
                                     r.old_text.back() == '"';
@@ -1625,15 +1495,11 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         }
         if (repls.empty()) body = out_text;
 
-        // ★ 两个分支的**写回编码不一样**（1.x 源码就是这么写的，别"统一"）：
-        //   · gameplay：`_generate_output_file(out, text, encoding=enc)` —— 用检测到的编码；
-        //   · scripts/ltx：同一个函数但**没传 encoding** ⇒ 走默认 `utf-8`。
-        //   后果：scripts 侧即使源是 cp1251，产物也是 UTF-8（字节数与源不同）。
-        //   这是被"整棵产物树逐字节对拍"抓出来的，只看条数/文本 XML 永远发现不了。
+        // gameplay 使用检测到的编码写回；脚本和 ltx 始终写 UTF-8。
         const std::string out_encoding = gameplay ? dec.encoding : std::string(kUtf8);
         std::vector<uint8_t> encoded;
         if (!encode_strict(out_encoding, to_windows_newlines(body), encoded, err)) {
-            // ★ S1-1（零静默）：产物做不出来也算**失败**，不许只记一条跳过就报成功
+            // 产物编码失败计入失败，不能只跳过并报告成功。
             st.skipped.push_back(f.rel + "：" + err);
             ++st.write_failures;
             if (st.error.empty()) st.error = "产物写不出去（" + f.rel + "）：" + err;
@@ -1657,9 +1523,9 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         std::string body = to_windows_newlines(generate_text_xml_body(extracted));
         const std::filesystem::path xml_path =
             std::filesystem::path(core::path_from_utf8(xml_out_dir)) / core::path_from_utf8(name);
-        // ★ 2026-11-10：多源（scripts/ + configs/scripts/）合并到同一份文本表。
+        // 多个来源（scripts 与 configs/scripts）合并到同一份文本表。
         if (options.append_texts) {
-            // 2026-11-20（H5）：合并旧文本表也走上限（512 MB）
+            // 合并已有文本表同样使用统一读取上限。
             std::string existing;
             std::string merge_error;
             if (core::read_file_capped(core::path_to_utf8(xml_path), existing, merge_error)) {
@@ -1687,16 +1553,15 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
 
     const auto t1 = std::chrono::steady_clock::now();
     st.elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    // ★ S1-1（零静默）：有**产物写不出去**（encode/write 失败）就**不是**成功 ——
-    //   修前这里无条件 `st.ok = true`，调用方按 ok 判退码 ⇒ "产物缺失却退 0"。
+    // 只要有编码或写入失败，本次提取就不算成功。
     st.ok = st.error.empty() && st.write_failures == 0;
     return st;
 }
 
 
 
-// ── 2026-11-25（用户实测）：游戏根/addons 根的文本提取编排 ─────────────────────
-// 低层 extract_dir 只接受 scripts/gameplay 本身；这里先发现所有子树，再逐棵调用它。
+// 游戏根/addons 根的文本提取编排。
+// 低层 extract_dir 只接受 scripts/gameplay 本身；这里先发现子树，再逐棵调用。
 std::string text_table_dir(const std::string& game_root, const std::string& cfg_name,
                            const std::string& lang) {
     const std::string safe_lang = lang.empty() ? "rus" : lang;
@@ -1741,9 +1606,7 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         ExtractKind kind{};
     };
     std::vector<Job> jobs;
-    // ★ D2：目录发现也转调 fs::collect_tree()（全仓库唯一遍历件）。
-    //   原来这里又写了一份 recursive_directory_iterator，D2 清单立刻抓到；
-    //   而且它会与 collect_tree 的错误/顺序语义各自漂。
+    // 目录发现统一使用 fs::collect_tree。
     xrkit::engine::fs::WalkReport walk;
     const std::vector<xrkit::engine::fs::TreeItem> items =
         xrkit::engine::fs::collect_tree(source_root, &walk);
@@ -1762,7 +1625,7 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
             const fs::path rel_test = core::path_from_utf8(item.path);
             if (fs::is_directory(root / rel_test.parent_path() / "scripts", ec)) continue;
         }
-        // 已选 scripts/gameplay 的子树不再向下发现（与旧 disable_recursion_pending 等价）。
+        // 已选中的 scripts/gameplay 子树不再继续向下发现。
         bool nested = false;
         for (const std::string& parent : chosen) {
             if (item.path.size() > parent.size() &&
@@ -1898,24 +1761,7 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
     return out;
 }
 
-// ★★ P17-112：把 path_lower 移出匿名命名空间 —— 判据要能直接考在用的那个函数。
-//   （第一版判据只考 case_fold_lower，于是把 path_lower 退回 ascii_lower 照样绿。）
-
-// ★★ 2026-10-10（P17-44，审计 01 F-10 Low）：**路径排序的大小写折叠要走 Unicode，不是只看 ASCII**。
-//   事实：1.x 的排序键是 `str(path).lower()`（Python 的 Unicode 小写映射），而这里原来用
-//   `ascii_lower` —— 只折 A-Z。含**西里尔大写**的路径（STALKER 语料里很常见，如 `А.xml` / `а.xml`）
-//   在两条实现下**相对次序会不同** ⇒ 抽取顺序（进而生成的 ID 编号）与 1.x 不一致。
-//
-// ★★ 2026-10-13（P17-112，复审计 `01 F-10` 的**收尾**）：P17-44 当时用 Windows
-//   `LCMapStringEx`（invariant ＋ `LCMAP_LOWERCASE`）"模仿" Python，并留了一句
-//   "与 Python 的 simple lowercase 对西里尔/拉丁/希腊一致"。**本批把这句话放到全域复核**
-//   （`0x20..0x2FFFF`）后**不成立**：
-//     · 单字符内分歧 **131276** 个码位（`U+01C5 ǅ` / `U+0524 Ԥ` / `U+03F4 ϴ` …）；
-//     · `U+0130 İ` 在 Python 下折成**两个**码位（`"i"` ＋ `U+0307`），Windows 保持不动。
-//   ⇒ 模仿这条路的根因是"两边各自一套 Unicode 版本/口径"，本来就跟不上。
-//   ⇒ 改为**从本机 CPython 导出表**（`tools/gen_case_fold_table.py` → `case_fold_table.inc`，
-//     与 `tools/gen_encoding_tables.py` 的先例同一套做法），查找见
-//     `include/xrkit/engine/text/case_fold.h`；门禁 `case-fold-table` 步**逐字节**守着表没漂。
+// 路径排序使用 Unicode 小写折叠，而不只是 ASCII，确保西里尔等路径的排序稳定。
 std::string path_lower(const std::string& s) {
     return case_fold_lower(s);
 }

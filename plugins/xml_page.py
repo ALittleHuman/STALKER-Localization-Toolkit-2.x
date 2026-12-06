@@ -2,19 +2,16 @@
 # NON-PRODUCT-FIXTURE: 本文件是**插件 API 能力验证夹具**（非产品）——产品实现是 C++ 内置六页；不许当第二真源（P17-81）
 """**第四页迁移：XML 对比**（原 C++ `xml_page` 的插件版）。
 
-口径逐条照 C++ 页（别自己加戏）：
-  · 两个文件夹 + 各自编码下拉；**模式下拉**（显示名/内部键都来自 `api.engine.xml_modes()`，
-    内部键才是取值 —— 显示名不许当键）；**筛选下拉**（来自模式的 filters 声明）；
-  · 结果表**多列**（列声明来自模式：`rel`/`status`/`lines_a`… 与页面同一份声明）——
-    多列走门面的 `tree`（列要点：`tree_set_columns` 换列、`tree_set_root` 填行）；
-  · 每行"状态"文案与 C++ 页同一套（一致 / 不一致 / 仅 A / 仅 B + 不可信后缀）；
-  · 明细**由引擎渲染**（`xml_inline_detail` / `full_detail` / `full_text_detail`）——
-    插件不自己拼一份，免得两处口径分叉；
-  · 统计行（一致/不一致/仅 A/仅 B）+ CSV 导出（`xml_render_csv` / `xml_write_csv`，BOM + CRLF）+
-    「复制 ID」（`ui.copy_text`）；
-  · 任务壳**有取消**：取消在**文件边界**生效（引擎那一份实现里轮询），停下时表里都是完整行。
+界面与 C++ 页保持一致：
+  · 两个文件夹及各自的编码下拉；模式下拉的显示名与内部键来自 xml_modes，取值使用内部键；
+    筛选下拉来自模式的 filters 声明。
+  · 结果表使用模式声明的多列，通过门面的 tree 设置列与行。
+  · 状态文案与 C++ 页一致，包括一致、不一致、仅 A、仅 B 及不可信后缀。
+  · 明细由引擎渲染，插件不另行拼接。
+  · 提供统计行、CSV 导出与复制 ID。
+  · 任务壳支持取消，取消在文件边界生效，停止时表中均为完整行。
 
-注册方式：**新 id `xml_py` + 显式 `replaces="xml"`**，标题仍旧名。
+注册方式：新 id xml_py 并显式 replaces="xml"。
 """
 
 PLUGIN_INFO = {"name": "XML 校对（插件版）", "version": "1.0"}
@@ -91,10 +88,9 @@ def headless(api, args):
                         len(row["text_diff"]),
                         len(row["only_a"]), len(row["only_b"]), 1 if row["consistent"] else 0,
                         1 if (row["untrusted_a"] or row["untrusted_b"]) else 0))
-    # ★★ P17-10（审计 02 F-05）：收尾行与 CLI **逐字同形**（含 `errors=N`）——
-    #   引擎把 `DirDiffReport::errors` 透了上来，这里只排版；两侧必须同形，门禁逐行对拍。
+    # 收尾行与 CLI 逐字同形，包含 errors 计数，供门禁逐行对拍
     errors = list(report.get("errors") or [])
-    # ★ 2026-11-05（封测防漏）：stats 只比 ID 集合/文件数 ⇒ 必须明说（与 CLI 逐行同形）
+    # stats 模式只比较 ID 集合与文件数，必须在输出中说明
     mode = "stats"
     for i, a in enumerate(args):
         if a == "--mode" and i + 1 < len(args):
@@ -181,9 +177,7 @@ def register(api):
             text = ("共 %d 个文件：一致 %d / 不一致 %d / 仅 %s %d / 仅 %s %d"
                     "%s" % (total, same, diff, name_a(), only_a, name_b(), only_b,
                             "（其中不可信 %d）" % untrusted if untrusted else ""))
-            # ★★ P17-10（审计 02 F-05）：**目录遍历出错必须在插件页上也可见** ——
-            #   修前引擎把遍历中断 `break` 吞掉，页面看到的可能就是"虚假的一致/缺失"；
-            #   现在引擎把 `report["errors"]` 透了上来，这里贴到统计行（零静默 + 明说结论不可信）。
+            # 目录遍历出错时贴到统计行，并说明本次比较结论不可信
             errs = list(rows_state.get("errors") or [])
             if errs:
                 text += "\n⚠ 目录遍历出错 %d 处 ⇒ **本次比较结论不可信**：%s" % (len(errs), errs[0])
@@ -196,7 +190,7 @@ def register(api):
             state["mode"] = mode
             ui.tree_set_columns(tree, columns_of(mode))
             labels = [spec["label"] for spec in mode["filters"]] or ["全部"]
-            ui.combo_set_items(filter_combo, labels)   # ★ 换选项（第 0 项成为当前项）
+            ui.combo_set_items(filter_combo, labels)   # 替换选项，第 0 项成为当前项
             rows_state["rows"] = []
             refresh_table()
             refresh_stats()
@@ -222,21 +216,18 @@ def register(api):
                 ui.set_text(stats, "请先选两个文件夹")
                 return
 
-            # ★★ P17-1：明细标题用的两个名字在**主线程冻结成值**（worker 里 `name_a()` 是
-            #   `ui.get_text(...)` ⇒ 跨线程读控件，被闸门静默拒 ⇒ 明细标题退化成默认 "A"/"B"）。
+            # 明细标题所需的名称在主线程取值，避免 worker 跨线程读取控件
             frozen_names = (name_a(), name_b())
 
             def worker(progress, message):
-                # ★★ 线程契约：worker 在**工作线程**里跑 ⇒ **只许**调 progress/message 两个 sink，
-                #   绝不碰控件（碰了就是偶发崩溃；界面刷新交给下面的回主线程回调）。
+                # worker 只调用 progress 与 message，不访问控件
                 progress(0)
                 args_with_cancel = dict(args)
-                # ★ P17-1：`ui.task_cancel_requested` 要**带 panel** 调（修前传的是裸绑定方法，
-                #   调用时少一个实参 ⇒ 每次都抛 TypeError，取消永远读不到）。
+                # 查询取消状态必须传入 panel
                 args_with_cancel["cancel"] = lambda: ui.task_cancel_requested(panel)
                 report = run_compare(api, args_with_cancel)
                 rows_state["rows"] = report["rows"]
-                # ★★ P17-10（02 F-05）：遍历错误随报告带回来（`refresh_stats` 负责显示）
+                # 遍历错误随报告带回，由 refresh_stats 显示
                 rows_state["errors"] = list(report.get("errors") or [])
                 # 明细由**引擎**渲染（插件只负责摆上界面；这一步是纯数据，可以在工作线程里做）
                 na, nb = frozen_names
@@ -325,9 +316,7 @@ def register(api):
             if not ids:
                 ui.set_text(stats, "这一行没有可复制的 ID（一致的行没有差异 ID）")
                 return
-            # ★★ P16-0：**必须看返回值**。修前不看、紧接着显示"已复制 ID：…"——
-            #   而 `copy_text` 那时恒返回 False（门面登记缺口）⇒ 界面对用户**谎报成功**。
-            #   零静默红线：失败要说出来，并且把 ID 原文留给用户手动复制。
+            # 必须检查 copy_text 返回值，失败时报告并保留 ID 原文
             if ui.copy_text(ids[0]):
                 ui.set_text(stats, "已复制 ID：" + ids[0])
             else:
@@ -342,7 +331,7 @@ def register(api):
         ui.button(None, "清除", clear_all)
         ui.button(None, "复制 ID", copy_selected_id)
         ui.button(None, "导出统计", export_csv)
-        # ★★ P12c-2：任务壳的**回主线程**消息回调 —— 界面刷新只在这里做（worker 里不碰控件）
+        # 任务壳消息回调在主线程执行，界面刷新只在此处进行
         def on_task_message(text):
             if text.startswith("已取消") or text.startswith("对比完成"):
                 refresh_table()
@@ -350,7 +339,7 @@ def register(api):
             ui.set_text(stats, ui.get_text(stats) + " ｜ " + text)
 
         ui.task_on_message(panel, on_task_message)
-        # ★ 选中一行 ⇒ 明细（**引擎渲染**）；回调要在控件都造好之后挂
+        # 选中行显示引擎渲染的明细，回调在控件创建后挂载
         ui.tree_on_activate(tree, on_select)
         refresh_stats()
 

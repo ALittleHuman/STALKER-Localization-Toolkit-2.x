@@ -1,31 +1,11 @@
 # -*- coding: utf-8 -*-
-"""**诊断模式不许改仓库状态**：`xrkit_build_gui --layout-report` 前后，版本三件套的 sha256 必须不变。
+"""诊断模式不得修改仓库状态。
 
-为什么要有它（2026-10-23 实测抓到的真凶）
-----------------------------------------
-`--layout-report` 本来是**纯诊断**（离屏构造窗口 → 量排版 → 打结论）。但 `BuildWindow` 构造尾部
-调 `refresh_derived()` → `sync_store_and_read_next()` → `xrkit_cli --version-store set`
-⇒ **把 `version.json` 的 `current` 覆盖成下拉框选中项**。实测：
+xrkit_build_gui --layout-report 前后，version.json、version.h 与 winres.rc
+的 sha256 必须逐项不变；同一可执行文件连续运行两次也不得改变。
+另以临时副本写入验证比较逻辑能检测变化。
 
-    before 8a94c36b140e66fc
-    --layout-report  →  36b1824f494b31f        （git diff：BETA/1 → ALPHA/258）
-    --smoke          →  36b1824f494b31f
-
-门禁里唯一跑 `--layout-report` 的步骤是 `shell-smoke` ⇒ 这就是那条
-"`shell-smoke` 改了 version.json"（P17-133）的**唯一写入者**。
-而且修前它"绿"是靠**写盘掩盖了不一致**（界面按 ALPHA 算 next、CLI 按 current 算 next）。
-
-修法（`tools/build_gui/main.cpp`）：① 诊断模式 `read_only`（只算不写）；② prerelease 默认选 `current`。
-**本判据锁的是"以后不许再有人在诊断路径上写盘"** —— 比只修一次值。
-
-判据
-----
-A1 三件套（`version.json` / `include/xrkit/core/version.h` / `assets/xrkit_winres.rc`）
-   在 `--layout-report` 前后 **sha256 逐个不变**。
-A2 同一个可执行文件**连跑两次**也不变（防"第一次写、第二次不写"这种半修）。
-A3 反例自证：对**临时副本**做一次"写盘"，本脚本的比对逻辑必须报"变了"（否则它恒绿）。
-
-退出码：0=绿 / 1=红（诊断模式改了状态） / 2=缺前提（exe 没编出来）。
+退出码 0=通过，1=诊断模式修改了状态，2=缺前提。
 """
 from __future__ import annotations
 

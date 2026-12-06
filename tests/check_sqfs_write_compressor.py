@@ -1,24 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据 T-07：SquashFS **写侧压缩器可选**（第三只读审计 T-07；用户 2026-10-19 选项 1）。
+"""SquashFS 写侧压缩器可选判据。
 
-背景
-----
-参照实现 squashfs-tools-ng 1.3.2 的 gzip 参数（用户钉死）：
-`deflateInit2(level=9, Z_DEFLATED, window=15, memLevel=8, Z_DEFAULT_STRATEGY)` ＋ `deflate(Z_FINISH)`，
-默认参数**不写** options 块。块级字节探针（`tests/probe_zlib_deflate_bytes.py`）实测
-**zlib 1.2.12 与 1.3.2 输出逐字节一致（3/3）** ⇒ gzip 这一支可以按"逐字节"验收。
+gzip 参数与参照实现一致，可按逐字节验收。
+判据：xz 与默认路径产物一致；gzip 超块标记与往返一致；
+未知压缩器必须报错且不产出文件；源码中压缩器必须统一取自 opt_.compressor，
+fragment 解压与写入使用同一压缩器。
 
-本判据（黑盒，跑真 CLI）
-------------------------
-A `--compressor xz` 与**不带 `--compressor`** 产出的镜像**逐字节相同**，且超块 `compression==4`
-  —— **默认路径一个字节都不许变**（`golden_sqfs_pack.py` 那条黄金判据依赖它）；
-B `--compressor gzip` ⇒ 超块 `compression==1`；`--dump` 能读；**解包往返逐字节一致**；
-C 不认识的压缩器名 ⇒ 非零退出 ＋ 有明确理由，且**不产出文件**（不许静默回落成 xz）；
-D 静态锁：`squashfs_write.cpp` 里**没有**残留的 `Compression::Xz`（8 处都必须跟着 `opt_.compressor`），
-  且 `opt_.compressor` 至少出现 8 次 —— 特别是 `load_frag_block` 的**解压**必须与写同一个压缩器
-  （漏了它，去重会读到错数据：产物看起来能生成、内容是坏的）。
-
-退出码：0=绿 / 1=红 / 2=缺输入（CLI 产物或源码）。
+退出码 0=通过，1=失败，2=缺输入。
 """
 
 from __future__ import annotations
@@ -84,10 +72,8 @@ def main() -> int:
     want(src.count("opt_.compressor") >= 8,
          "D2 `opt_.compressor` 至少 8 处（超块 id ＋ 数据块 ＋ 元数据块 ＋ 两张表 ＋ fragment ＋ 解压回读）",
          "实测 %d" % src.count("opt_.compressor"))
-    # ★ 用户 2026-10-19 点名：`load_frag_block` 是**去重时的解压路径**，必须与写入用同一个压缩器。
-    #   漏了这一处，去重会拿错解压器去解已写下去的 fragment ⇒ 产物看起来能生成、内容是坏的。
-    # ★ 必须找**定义**（`Packer::load_frag_block`），不是某个调用点 —— 我第一次就是找
-    #   `load_frag_block(` 的第一个出现（调用点），把别人的函数体切出来判，结果假红。
+    # load_frag_block 是去重时的解压路径，必须与写入使用同一压缩器。
+    # 定位需取 Packer::load_frag_block 的定义，而非首个调用点。
     i = src.find("Packer::load_frag_block(")
     if i < 0:
         i = src.find("load_frag_block(")
@@ -124,7 +110,7 @@ def main() -> int:
             want(rc == 0 and "DUMP ok" in out, "B2 gzip 镜像 `--dump` 能读", "rc=%s" % rc)
             outdir = tmp / "extracted"
             rc, out = run(["--unpack-package", str(img_gz), str(outdir)])
-            # ★ 2026-11-09（F2740）：落点**不再**按包名建一层（壳不保留；解包内核参照 converter.exe
+            # 落点不再按包名增加一层，与解包参照行为一致
     #   实测也是直接落 `-dir` 根）⇒ 产物就在 outdir 下，按需递归找即可，别写死层级。
             found = sorted(outdir.rglob("a.txt")) if outdir.is_dir() else []
             ok_rt = rc == 0 and bool(found) and found[0].read_bytes() == (tree / "a.txt").read_bytes()

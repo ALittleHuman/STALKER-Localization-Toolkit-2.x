@@ -1,10 +1,10 @@
-﻿// ★ 生成物，不许手改：由 tools/gen_winres.py 从 include/xrkit/core/version.h 生成。
+﻿// 生成物，请勿手改：由 tools/gen_winres.py 从 include/xrkit/core/version.h 生成。
 //   门禁 tests/run_ci.py 跑 `gen_winres.py --check` 逐字节比对（不一致＝FAIL，不是 SKIP）。
 //   版本唯一事实来源＝version.h（也就是 core::version_string() 那一份）——
 //   本文件里**没有一个手写的版本数字**：FileVersion/ProductVersion/FILEVERSION
 //   以及描述里的 "2.0" 全是生成时从 version.h 算出来的。
 //
-//   ★★ 本文件是 **UTF-8 带 BOM + LF**，那个 BOM **不能删**（2026-10-04 实测）：
+//   本文件为 UTF-8 带 BOM 与 LF，BOM 不能删除：
 //   CMake 的 RC 规则中间夹着 cmcldeps/cl.exe，而 cl.exe 不认 #pragma code_page(65001) ——
 //   无 BOM 时中文注释按系统 ANSI(936/GBK) 解码，双字节把行尾换行/引号吃掉，报
 //   C2001「常量中有换行符」/ C1018「意外的 #elif」（报在别的注释行上，极具误导）。
@@ -16,8 +16,7 @@
 //   xrkit_app.exe          ⇒ /d XRKIT_WINRES_APP
 //   xrkit_build_gui.exe    ⇒ /d XRKIT_WINRES_GUI
 //   xrkit_smoke.exe        ⇒ /d XRKIT_WINRES_SMOKE
-// ★ 一个都没定义 ⇒ 直接 #error（CMake 的 target_compile_definitions 没传到 rc.exe 时，
-//   必须**编不过**，不许静默挂上一份别的目标的资源）。
+// 未定义任何目标宏时直接 #error，避免静默使用其他目标的资源
 #if defined(XRKIT_WINRES_CLI)
 #define XRKIT_WINRES_DESC "STALKER 汉化工具集 2.0 引擎命令行"
 #define XRKIT_WINRES_FILE "xrkit_cli.exe"

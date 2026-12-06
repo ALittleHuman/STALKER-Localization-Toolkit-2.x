@@ -1,46 +1,13 @@
 # -*- coding: utf-8 -*-
-"""**线程与取消契约**的静态判据（P17-1；审计 §一·1 / 03 F-01 / 03 F-02 / 05 PLG-01 / 05 PLG-07）。
+"""线程与取消契约静态判据。
 
-为什么要有它（待办总表 §一·1「★先立判据（先证红，再修）」）
-----------------------------------------------------------
-一条判据覆盖三条缺陷，两条契约：
+C++ 内置页：worker 体不得直接访问控件成员，也不得调用会碰控件的页面函数，
+除非该函数以 ui_thread_guard 开头。
+Python 插件：worker 体内的 ui.* 调用必须位于跨线程只读白名单中，
+该白名单从 widget_facade.cpp 读取。
+取消必须可读并能停止任务。
 
-  ① **worker 不许碰 UI**（1.x `TaskRunner` 13.2 / `task_shell.h` 的 13.2 注释）；
-  ② **取消必须真能读到并停**（用户红线：真停 + 留痕 + 理由可见）。
-
-修前事实（门禁全绿，但两条契约一条都没有判据兜住 —— Hana 05 PLG-07 原话
-「对比作者对『旧二进制假绿』『showIncludes 前缀假绿』的高度警觉，这一块是空白」）：
-
-  · `src/shell/pages/fontpack_page.cpp`：`task_->run` 的 worker **直接**调 `build()`，
-    而 `build()` 读下拉框、写 `result_label_`/`state_label_`、裸 `++refused_count_`
-    ⇒ 跨线程碰 QWidget + 数据竞争；页析构时 `result_label_` 先于 `task_` 被删 ⇒ 访问违例
-    （03 F-01，**Critical**）；
-  · `plugins/{convert,text,fontpack,xml,video}_page.py`：worker 里出现 `ui.set_text` /
-    `ui.log_view_append` / `ui.get_text`（都会碰控件），而门面的线程闸门把它们**静默**变成
-    no-op ⇒ 页内状态与日志在 worker 阶段永远空白；
-  · `ui.task_cancel_requested` 在 worker 里被闸门一刀切拒掉 ⇒ 取消关不掉、还谎报"已取消"
-    （05 PLG-01，High）。
-
-判据（两边各一条，都是**静态**的，跑门禁时不需要真机）
-------------------------------------------------------
-**A. C++ 内置页（`src/shell/pages/*.cpp`）**
-  把传给任务壳的 worker 体（`task_->run(...)` 的第二个实参）抽出来，然后：
-    A1. worker 体里**不许**直接出现控件成员（`xxx_label_` / `xxx_combo_` / `xxx_edit_` …）
-        或控件写读方法（`->setText(` / `->currentData(` / `->isChecked(` / `->text()` …）；
-    A2. worker 体里**不许**调用"会碰控件的页面成员函数" —— 逐个在同一个 .cpp 里查这些函数的
-        定义体，体内出现控件成员/控件方法 ⇒ 该函数是"碰控件入口"（修前的 `build()`、
-        `options_for()` 正落在这条上）。**除非**该函数体第一句就是 `ui_thread_guard(...)`
-        （那是"可判形态"：碰控件的那条路自己会拒绝 + 记账 + smoke 里有运行期断言）。
-
-**B. 官方 `.py` 插件（`plugins/*.py`）**
-  用 AST 找出所有 `ui.task_run(panel, title, <worker>)` 的 worker 实参（函数名 / lambda），
-  在 **worker 体内（含嵌套函数与 lambda）** 收集 `ui.<method>(...)` 调用：
-    B1. 逐个必须落在**跨线程只读白名单**里（权威在 `src/engine/plugin/widget_facade.cpp` 的
-        `kWorkerSafeMethods[]`，本脚本**读它**而不是抄它 —— 免得两处口径分叉）；
-    B2. 其余 `ui.*` 一律红（要刷新界面就走 `ui.task_on_message`，它在主线程回调）。
-
-输出：`THREAD-CONTRACT ok …` / `THREAD-CONTRACT fail …`；退出码 0=绿 / 1=有断言不成立。
-自带反例自证（`selfcheck()`）：每条判据各喂一个反例必须报红，干净样本必须报绿。
+输出 THREAD-CONTRACT ok 或 fail；退出码 0=通过，1=断言不成立。自带反例自证。
 """
 
 import ast
@@ -141,10 +108,8 @@ def split_top_level(inner: str) -> list:
 def strip_queued_dispatches(text: str) -> str:
     """把 `QMetaObject::invokeMethod(...)` **整段**换成等长空白。
 
-    ★ 为什么必须有这一步：`invokeMethod(this, lambda, Qt::QueuedConnection)` 里的 lambda
-    **在主线程跑** —— 这是本仓"worker 不碰控件"的**合法通道**（`convert_page.cpp:464-471`
-    就是这么写的：worker 只算，收尾排队回主线程画）。不剥掉它，判据会把"排队回主线程"
-    误判成"worker 碰控件"（**假红**）；假红比不判更坏 —— 它会把正确写法逼着改坏。
+    invokeMethod 的 lambda 在主线程执行，是 worker 刷新界面的合法通道。
+    剥离该段可避免把排队回主线程误判为 worker 访问控件。
     """
     out = text
     while True:
@@ -158,7 +123,7 @@ def strip_queued_dispatches(text: str) -> str:
 def worker_bodies_cpp(source: str):
     """C++：抽出所有"传给任务壳 run() 的 worker 体"。返回 [(行号, 真正的 worker 代码)]。
 
-    ★ 返回的是**剥掉排队回主线程那段之后**的代码（见 `strip_queued_dispatches`）。
+    返回剥离排队回主线程代码后的 worker 体。
     """
     out = []
     for match in _RUN_CALL_RE.finditer(source):
@@ -174,8 +139,7 @@ def worker_bodies_cpp(source: str):
 def cpp_member_functions(source: str) -> dict:
     """粗粒度地收集 `返回类型 类名::函数名(...)` 的定义体（本仓页面是这一种写法）。
 
-    ★ 函数体同样剥掉排队回主线程那段：这样一个"自己把 UI 工作排队回去"的成员函数
-    （`XmlPage::compare_dirs` 就是）不会被误判成"worker 碰控件"。
+    函数体同样剥离排队回主线程段，避免自行排队的成员函数被误判。
     """
     functions = {}
     for match in re.finditer(r"^[\w:<>,&\*\s]*?(\w+)::(\w+)\s*\([^;{]*\)\s*(?:const\s*)?\{",
@@ -190,9 +154,7 @@ def cpp_member_functions(source: str) -> dict:
 def touches_widgets(text: str) -> str:
     """返回"碰控件"的证据（空串 ⇒ 不碰）。
 
-    ★ 成员名后面紧跟 `(` 的**当函数调用**处理，不算"控件成员"—— 否则
-    `refresh_rows()`（一个会碰树的方法）会被当成控件成员名匹配，把
-    "调了个自己会判线程的方法"错判成"直接碰控件"。
+    成员名后紧跟括号时按函数调用处理，不算控件成员。
     """
     for hit in _WIDGET_MEMBER_RE.finditer(text):
         tail = text[hit.end():].lstrip()
@@ -230,7 +192,7 @@ def seam_before_widgets(body: str) -> bool:
 
 
 def guard_before_widgets(body: str) -> bool:
-    """旧名（保留给自检/阅读）：= `seam_before_widgets`。"""
+    """历史名称，等价于 seam_before_widgets。"""
     return seam_before_widgets(body)
 
 
@@ -361,12 +323,7 @@ def collect_ui_calls(node: ast.AST, out: list) -> None:
 def worker_functions(tree: ast.AST) -> list:
     """找 `ui.task_run(panel, title, <worker>)` 的 worker **定义节点**。
 
-    ★ 两个坑都在这里堵：
-      ① 插件里几乎都是 `ui.task_run(panel, "t", worker)` —— 传的是**名字**；只往回走实参
-         节点是不够的（名字节点里没有函数体）⇒ 先建"函数名 → 定义"表，把名字解析成
-         `FunctionDef`/`Lambda` 再遍历它的体内；
-      ② 同一个文件里往往有**多个同名 `worker`**（convert_page.py 三个任务各一个）⇒
-         按"行号最靠近调用点的那个定义"解析，否则一处违规会被重复报 N 次。
+    先建立函数名到定义的映射，再解析 worker 名字；同名函数取行号最接近调用点的定义。
     """
     defs = {}
     for node in ast.walk(tree):
@@ -598,7 +555,7 @@ def selfcheck():
 
 
 def main() -> int:
-    print("== 线程与取消契约（静态判据；P17-1 / 审计 §一·1） ==")
+    print("== 线程与取消契约（静态判据） ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()

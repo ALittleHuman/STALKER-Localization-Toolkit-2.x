@@ -6,7 +6,7 @@
   · `api.ui.log_view` —— 插件**自己**的日志区（一次一行追加、可清空）；
   · `api.ui.drop_zone` —— 拖入区域（宿主判定"本地文件才接"）；
   · `api.ui.task_panel` + `task_run` —— 宿主任务壳：worker 在**工作线程**里跑，收
-    `progress(0~100)` / `message(text)` 两个 sink；★worker 里**不许**调别的 `ui.*`
+    progress(0~100) 与 message(text) 两个 sink；worker 中不得调用其他 ui.*
     （会被 `on_ui_thread` 拒掉，`ui.label(...) is None` 就是判据）。
 
 标记落点：`<api.plugin_dir>/l2_marker.txt`（自检用临时目录 ⇒ 不污染仓库）。

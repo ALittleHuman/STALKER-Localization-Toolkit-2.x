@@ -1,27 +1,11 @@
 # -*- coding: utf-8 -*-
-"""P17-94 判据：**注释/标注必须与实现同源**（不许各说各话）。
+"""注释与实现同源：注释中的数值、档位说明与接口标注必须与代码一致。
 
-背景（本批修的审计四条，都是"文档/注释漂了"这一类）
---------------------------------------------------
-| 审计 | 事实 | 处置 |
-| --- | --- | --- |
-| `02 F-10` | `encoding.cpp` 的 `kBig5Cols = 0xFE - 0x40 + 1;  // 190` —— **算出来是 191**（`big5_tables.inc` 的 `[16999]=89×191` 也证实） | 注释改 191 |
-| `03 F-10` | `theme.h` 写"scale: 0.85/1.0/1.25/1.5"，实现 `theme.cpp` 的 `kChoices` 是 **0.9/1.0/1.1/1.2** | 注释改成**指向唯一事实来源**（不再抄一遍） |
-| `03 F-11` | `hub.h` 的 `Q_INVOKABLE void log_line(...)` —— 本类**不用 `Q_OBJECT`** ⇒ 那是**空标**（`invokeMethod` 只会静默 false）；功能坑早已用**回调**绕开 | 删掉空标，把口径留在注释里 |
-| `03 F-09` | `screen_scale.h` 注释宣称"用**逻辑 DPI**"，而实现用 `devicePixelRatio()` ＋ `physicalDotsPerInch()`（真机实测 `logicalDotsPerInch()` 恒 96） | 删掉/改掉那句（`★ 口径更正` 早就写明正确规则） |
+判据：kBig5Cols 注释值需现场计算核对；theme.h 不得重复抄写档位数值，
+必须指向 ui_size_choices()；hub.h 的 log_line 不得带 Q_INVOKABLE，
+并需注明改用回调；screen_scale.h 文件头不得再声称使用逻辑 DPI。
 
-判据（四组，都要有牙）
-----------------------
-① `kBig5Cols` 那行的注释值必须 **等于算出来的值**（不信注释、也不信我，**现场算**）；
-② `theme.h` 里**不许再抄**档位数值（`0.85`/`1.25`/`1.5` 都不许出现），必须指向 `ui_size_choices()`；
-③ `hub.h` 的 `log_line` 声明上**不许有 `Q_INVOKABLE`**（本类没有 `Q_OBJECT`），且必须留下
-   "改用回调"的口径（`services.log` / `log_to_host` 任一提及即可）；
-④ `screen_scale.h` 的**文件头注释**里不许再出现"用逻辑 DPI"这种主张（"不是逻辑 DPI"这类**否定句**允许）。
-
-★ 为什么值得一条判据：这四条全是"改实现时忘了改旁边那句字"的产物 —— 而**判据里没有一条读它们** ⇒
-漂了几个月没人发现（本轮审计实查才发现）。清零不够，得**上锁**。
-
-输出：`COMMENT-PARITY ok …` / `COMMENT-PARITY fail …`；退出码 0=绿 / 1=有断言不成立。自带反例自证。
+输出 COMMENT-PARITY ok 或 fail；退出码 0=通过，1=断言不成立。自带反例自证。
 """
 
 from __future__ import annotations
@@ -108,12 +92,9 @@ def audit_screen_scale(header: str) -> list:
 
 
 def audit_sniff_thresholds(sniff_cpp: str, spec: str) -> list:
-    """⑤ ★★ P17-96（审计 `02 F-13`）：**sniff 的门槛常量与规格必须同值**。
+    """sniff 门槛常量必须与规格一致。
 
-    事实（审计原文）：门槛「只靠注释互指」—— `sniff.cpp` 里 `kStatMinEvidence = 2` / `kStatMargin = 0.15`，
-    规格 `docs/内部契约.md` §4 写 `决定性 = 证据 >= 2 且 |score| >= 0.15`。
-    ⇒ **改任一边都不会红**（门禁只锁零静默标记，不锁这两个数）—— 本判据把两处**对起来**：
-    源码里那两个常量的值 == 规格里那两个数；任一边改了而另一边没跟上 ⇒ 红。
+    kStatMinEvidence 与 kStatMargin 的值需与内部契约中的证据和 score 门槛相同。
     """
     problems = []
     m_ev = re.search(r"kStatMinEvidence\s*=\s*(\d+)", sniff_cpp)
@@ -135,16 +116,10 @@ def audit_sniff_thresholds(sniff_cpp: str, spec: str) -> list:
 
 
 def audit_atomic_verify_claims(atomic_h: str) -> list:
-    """⑥ ★★ T-03（第三方只读审计 2026-10-18）：**写后校验的能力口径必须写准**。
+    """写后校验的能力说明必须准确。
 
-    事实（审计原话）：`Streamed` 档的期望哈希与实际哈希**同源**、`written` 数的是喂给
-    `ofstream` 的字节数 ⇒ 它抓不到磁盘层短写，而注释把能力写成了"抓得住写错内容"。
-    修法（用户 2026-10-16 裁决「A ＋ 限定语」）：补一次 `file_size(temp)` 比对，并把口径写成
-    「防进程内短写 ＋ 写后检测落点大小；**不承诺断电场景**（未 flush）」。
-    本组钉住**口径本身**（实现的行为锁在 CLI `--selftest` 里）：
-      · 必须写明「不承诺 … 断电」与「flush」（缺一样 ⇒ 后人可能再把话说满）；
-      · 必须点出机制是 `file_size`（说清"检测的是什么"）；
-      · **不许**再出现审计点名的那句「抓得住写错内容」（那是修前把话说满的来源）。
+    文档需写明不承诺断电场景、要求 flush，并说明检测机制为 file_size；
+    不得再宣称能够抓住写错内容。
     """
     problems = []
     head = atomic_h[:atomic_h.find("namespace xrkit::core")]
@@ -156,7 +131,7 @@ def audit_atomic_verify_claims(atomic_h: str) -> list:
     if "file_size" not in head:
         problems.append("atomic_write.h：没点出「检测落点大小」用的是 `file_size` —— 读者会以为在逐字节复核")
     if "抓得住写错内容" in head:
-        problems.append("atomic_write.h：又写回「抓得住写错内容」了（审计点名的那句；"
+        problems.append("atomic_write.h：又出现「抓得住写错内容」这一过度声明；"
                         "Streamed 档不逐字节复核，逐字节要 `Readback`）")
     return problems
 
@@ -174,7 +149,7 @@ def selfcheck() -> tuple:
          audit_big5_cols(good_enc) + audit_theme_scale(good_theme_h, good_theme_cpp)
          + audit_hub_invokable(good_hub) + audit_screen_scale(good_scale)
          + audit_atomic_verify_claims(good_atomic)),
-        ("注释值算错（修前形状）", 1,
+        ("注释值算错", 1,
          audit_big5_cols("constexpr uint16_t kBig5Cols = 0xFE - 0x40 + 1;      // 190\n")),
         ("头文件里抄了一份档位值", 1,
          audit_theme_scale("//   scale: 0.85 小 / 1.0 默认 / 1.25 大 / 1.5 特大\nstruct UiSizeChoice {",
@@ -196,7 +171,7 @@ def selfcheck() -> tuple:
         ("规格被改而常量没跟上", 1,
          audit_sniff_thresholds("constexpr size_t kStatMinEvidence = 2;\nconstexpr double kStatMargin = 0.20;\n",
                                 "决定性 = 证据(高位字节数) >= 2  且  |score| >= 0.15")),
-        ("写后校验口径把话说满（T-03 修前形状）", 1,
+        ("写后校验口径过度声明", 1,
          audit_atomic_verify_claims("// 流式档：边写边算哈希，**抓得住写错内容**。\nnamespace xrkit::core {")),
         ("写后校验口径丢了「不承诺断电」", 1,
          audit_atomic_verify_claims(good_atomic.replace("不承诺", "覆盖"))),
@@ -210,7 +185,7 @@ def selfcheck() -> tuple:
 
 
 def main() -> int:
-    print("== P17-94：注释/标注 ↔ 实现 同源核对（审计 02 F-10 / 03 F-09 / 03 F-10 / 03 F-11）==")
+    print("== 注释与实现同源核对 ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()

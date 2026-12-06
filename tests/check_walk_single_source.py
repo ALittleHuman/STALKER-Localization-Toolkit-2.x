@@ -1,41 +1,12 @@
 # -*- coding: utf-8 -*-
-"""P17-102 判据：**目录遍历只许有一份实现**（审计 `02 F-14`）。
+"""目录遍历只允许一份实现。
 
-事实
-----
-`02 F-14` 的原话是"让 extract 复用 collect_tree"。审计把 `text/extract.cpp` 里那份
-`recursive_directory_iterator` 记成"第 5 份"遍历。实查（P17-102 动手前）：
+候选收集必须转调 fs::collect_tree 并携带 WalkReport；
+extract.cpp 的错误路径必须带出台账理由。
+仓库中所有 recursive_directory_iterator 必须位于显式登记清单中，
+新增未登记的实现会判红。清单中每一项需说明不能复用的原因。
 
-| 文件 | 修前 |
-| --- | --- |
-| `src/engine/fs/overlay.cpp` | `collect_tree()` —— **唯一一份实现**（自带 `WalkReport` 台账） |
-| `src/engine/text/batch.cpp` | 已转调 `fs::collect_tree(root, &walk)` ✅ |
-| `src/engine/text/extract.cpp` | ❌ **又写了**一份 `recursive_directory_iterator`，且**自己一套错误文案** |
-
-为什么必须收口（不只是"少写几行"）：两套遍历的**出错语义**会各自漂 —— `batch.cpp` 按 `WalkReport`
-逐条记账，`extract.cpp` 自己拼一句 `ec.message()` ⇒ 同一个"扫不动"在两个页面上**说法不同**；
-排序也各自实现（`collect_tree` 是相对路径 UTF-8 字节序，`extract.cpp` 是 Unicode 小写折叠序），
-而候选顺序直接决定 `files/strings/chars/skipped` 台账与产物 XML 的条目次序。
-
-判据（三条都要有牙）
---------------------
-① **候选收集必须转调**：`src/engine/text/extract.cpp` 与 `src/engine/text/batch.cpp`
-   必须用 `collect_tree` ＋ `WalkReport`（这两处是同一个语义"收集候选文件再逐个处理"）；
-② `extract.cpp` 的出错路径必须把台账里的理由**带出去**（`walk.errors`）；
-③ **全仓库**出现 `recursive_directory_iterator` 的文件必须在**点名清单**里 ——
-   任何**新**写一份的地方都要在这里登记并写清"为什么不能复用"（顺手把"忘登记"变成红灯）。
-   ★ `src/engine/text/extract.cpp` **不在**清单里：它已经转调了（这一条就是本批的成果）。
-
-历史上出现过遍历的地方（登记，不是"允许永远不收敛"）
-----------------------------------------------------
-| 文件 | 为什么现在可以留 |
-| --- | --- |
-| `src/engine/fs/overlay.cpp` | `collect_tree` 本体（唯一实现） |
-| `src/engine/font/charset.cpp` | 它要"**按文件名升序**的 `*.xml`"给字库页；`collect_tree` 的口径是相对路径 UTF-8 字节序 ⇒ 少了排序会改语料次序（**过渡**，见记档） |
-| `src/engine/xml/dirdiff.cpp` | 目录对比要**两侧各自的错误集合**（出错后继续收集，不是"整批不做"）；`WalkReport` 是**单一** errors 列表 ⇒ 语义不同（**过渡**，见记档） |
-| `tools/cli/main.cpp` | 只用来**挑包文件**（不产出候选台账）（**过渡**，见记档） |
-
-输出：`WALK-ONE ok …` / `WALK-ONE fail …`；退出码 0=绿 / 1=有断言不成立。自带反例自证。
+输出 WALK-ONE ok 或 fail；退出码 0=通过，1=断言不成立。自带反例自证。
 """
 
 from __future__ import annotations
@@ -53,17 +24,17 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent.parent
 SCAN_DIRS = ("src", "tools")
 ONLY_OWNER = "src/engine/fs/overlay.cpp"
-# ★ 允许**暂时**自己写遍历的文件（每个都要能说出"为什么不能复用"，见文件头那张表）
+# 暂时允许自行实现遍历的文件，每一项需说明不能复用的原因
 ALLOWED = (
     "src/engine/fs/overlay.cpp",
     "src/engine/font/charset.cpp",
     "src/engine/xml/dirdiff.cpp",
     "tools/cli/main.cpp",
-    # 2026-11-04：打包失败归档的**磁盘占用统计**（只读、只用于"FAIL 太大请清理"提示），
-    # 不是候选收集；它遍历 dist/FAIL 而不是用户数据，出错语义不影响任何页面的台账。
+    # 打包失败归档的磁盘占用统计，只读且不参与候选收集。
+    # 它遍历 dist/FAIL，不影响任何页面的台账。
     "tools/cli/build_cmd.cpp",
-    # 2026-11-15：font-pack 的 `copy_tree_files` / 产线的 `extract_pack` 是"整树复制/解包"的
-    # 落盘实现，遍历本身不参与候选收集；出错语义各自在 writer 里给（不是第二套候选收集）。
+    # font-pack 的 copy_tree_files 与 extract_pack 属于整树复制或解包，
+    # 不参与候选收集，错误语义由各自的 writer 提供。
     "src/engine/font/package.cpp",
     "src/engine/text/extract_pack.cpp",
 )
@@ -126,9 +97,8 @@ def audit_extract_error_path(path: Path) -> list:
 def audit_error_path_text(body: str) -> list:
     """对**一段文本**判断"遍历出错有没有把台账理由带出去"（反例自证要能喂假文本）。
 
-    ★ 口径（本判据第一版太松、**出过一次假绿**）：光出现 `walk.errors` 不算 ——
-      必须**真的取台账里的那一条理由**（`walk.errors.front()`）拼进给用户看的那句话里。
-      只写 `walk.errors.size()` 或只写 `walk.errors.empty()` 都**不算**（那样用户还是看不到原因）。
+    必须取出台账中的具体理由 walk.errors.front() 并写入用户可见文案；
+    仅检查 errors.size() 或 errors.empty() 不算通过。
     """
     body = strip_comments(body)
     if "walk.errors.front()" not in body:
@@ -144,11 +114,11 @@ def selfcheck() -> tuple:
     cases = [
         ("只有 overlay 有遍历", 0,
          owners_problems(owners_of({"src/engine/fs/overlay.cpp": overlay_only}))),
-        # ★ 反例：**新写一份且没登记** ⇒ 必须红（用与实测**同一个** owners_problems）
+        # 反例：新写一份但未登记，必须判红
         ("新写一份却没登记", 1,
          owners_problems(owners_of({"src/engine/fs/overlay.cpp": overlay_only,
                                     "src/engine/text/rogue.cpp": overlay_only}))),
-        # ★ 正例：登记清单里的例外（charset/dirdiff/main）**不算**问题
+        # 正例：登记清单中的例外不算问题
         ("登记过的例外不算问题", 0,
          owners_problems(owners_of({"src/engine/fs/overlay.cpp": overlay_only,
                                     "src/engine/font/charset.cpp": overlay_only,
@@ -162,10 +132,10 @@ def selfcheck() -> tuple:
              "src/engine/text/extract.cpp": "// 别再用 recursive_directory_iterator\n" + extract_ok}))),
         ("extract 没转调", 1, audit_reexport_text("std::ifstream in;", "extract.cpp")),
         ("batch 没转调", 1, audit_reexport_text("std::ifstream in;", "batch.cpp")),
-        # ★ 真喂一段"转调了、但没把台账理由带出去"的文本
+        # 已转调但未带出台账理由的文本
         ("extract 出错不带台账", 1,
          audit_error_path_text("if (false) { }")),
-        # ★ 反例：**只数条数**、不取那一条理由 ⇒ 仍要红（本判据第一版就是栽在这，假绿过）
+        # 反例：只统计条数而不取出理由，仍须判红
         ("extract 只数条数不算", 1,
          audit_error_path_text("return std::to_string(walk.errors.size());")),
         ("extract 出错带台账（正例）", 0,
@@ -197,7 +167,7 @@ def owners_of(files: dict) -> list:
 
 
 def main() -> int:
-    print("== P17-102：目录遍历只许有一份实现（审计 `02 F-14`）==")
+    print("== 目录遍历只允许一份实现 ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()
@@ -238,7 +208,7 @@ def main() -> int:
     print("   ✓ `text/extract.cpp` 转调 `collect_tree` ＋ `WalkReport`，出错把 `walk.errors` 带出去")
     print("   ✓ `text/batch.cpp` 仍在转调（没有「修一个退一个」）")
     print()
-    print("WALK-ONE ok 目录遍历只有一份实现（审计 02 F-14）")
+    print("WALK-ONE ok 目录遍历只有一份实现")
     return 0
 
 

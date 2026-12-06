@@ -1,24 +1,11 @@
 # -*- coding: utf-8 -*-
-"""判据 H-04：打包规格的**正文**必须与实现同源（第三方只读审计 H-04）。
+"""打包规格正文必须与实现一致。
 
-修前事实（审计原话）
---------------------
-`docs/构建与发版.md` 的正文 §2/§4 仍写「把 `qoffscreen.dll` **临时**铺进舞台…**跑完
-删掉那个插件**再压包」，而实现早已是「**只出目录、不压 zip**」「`platforms\\` 同时带
-`qwindows.dll` 与 `qoffscreen.dll`，**随包常驻**」（用户 2026-10-07 裁决 + 2026-09-29 产物形态）。
-靠文件头的 banner 打补丁 —— 读者读正文会读到与实现相反的做法。
+检查 docs/构建与发版.md 正文：qoffscreen 随包常驻、只输出目录不压 zip、
+落点仅保留序号；正文不得保留过期做法的断言句。
+HTML 注释视为历史更正记录，检查前先剥离。
 
-口径
-----
-* **banner（`<!-- … -->`）算"历史更正记录"，不算正文**：本判据先把注释块剥掉再查，
-  否则文件头那段"修前是 X、现在以本节为准"的更正自己就会被判成违规；
-* 正文必须写清三件事实，且都不是从横幅抄来的：① qoffscreen **随包常驻**；② **只出目录、不压 zip**；
-  ③ 落点形状 `dist\\<主版本>\\<标记>\\<序号>\\`（**只留序号**）；
-* **同源锁**：这三件事实在 `scripts/package.ps1` 里必须有对应物（`platform_plugins=…`、
-  没有 `Compress-Archive`、`$pkgName` 只取序号），文档说的事实现场可查；
-* 正文**不许**再出现旧做法的断言句（四条，见 `STALE`）。
-
-退出码：0=绿 / 1=红 / 2=缺输入。`--spec` 只为取证存在（拿 `git show <修前>:<文件>` 的旧版跑红证）。
+退出码 0=通过，1=失败，2=缺输入。
 """
 import argparse
 import re
@@ -29,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "docs" / "构建与发版.md"
 PS1 = ROOT / "scripts" / "package.ps1"
 
-# 旧做法的**断言句**（正文里一条都不许留；banner 里提到它们属于历史，不算）
+# 过期做法的断言句，正文中不得出现；注释横幅中的历史引用不算
 STALE = ["铺进舞台", "跑完删掉", "再压包", "STALKER_Toolkit_2.0.0_", "`<标记>.<序号>`"]
 
 PROBLEMS: list = []
@@ -71,7 +58,7 @@ def main() -> int:
          "%d 字符" % len(body))
 
     hits = [w for w in STALE if w in body]
-    want(not hits, "A1 正文里**不再**出现旧做法的断言句",
+    want(not hits, "A1 正文中不再出现过期做法的断言句",
          ("仍出现：" + "、".join(hits)) if hits else "")
 
     want("qoffscreen" in body and "随包常驻" in body,
@@ -101,7 +88,7 @@ def main() -> int:
             print("  · " + item)
         return 1
     print("PACK-SPEC ok %d 项（正文与 `package.ps1` 的现状同源：qoffscreen 常驻／只出目录不压 zip／"
-          "落点只留序号；旧做法的断言句已清）" % CASES)
+          "落点只留序号；过期做法断言句已清理）" % CASES)
     return 0
 
 

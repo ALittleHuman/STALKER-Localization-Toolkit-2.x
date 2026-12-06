@@ -24,13 +24,8 @@ constexpr int kAdvCount =
 constexpr int kEawCount = static_cast<int>(sizeof(kEawWideRanges) / sizeof(kEawWideRanges[0]));
 constexpr int kStCount = static_cast<int>(sizeof(kStFallback) / sizeof(kStFallback[0]));
 
-// ── 1.x font_pack.py 里的两张**策略表**（不是 JSON 数据，所以直接写在这儿）──
-//
-// CELL_HEIGHTS：各槽位的 cell 高，也就是写进 .ini 的 `height=`。
-// ★ 已用**原版**成品交叉核对（tests 的取证脚本）：`汉化包生成工具2024` 的
-//   ui_font_NN_chs.ini 的 height= 与本表 10/10 逐一相等，且它的槽位网格
-//   `(x1-(cell-w)//2) % cell == 0` 用**本表**当 cell 时对 3428 行 × 10 档**全部成立**
-//   （用 BLOCK_WIDTHS 当 cell 则 32360 行全不符）⇒ 原版的横向格就是 cell 高（方格）。
+// 槽位 cell 高度表，也就是写入 .ini 的 height=。
+// 表外字号按 kCellHeightRatio 计算。
 constexpr struct {
     int size;
     int cell;
@@ -39,8 +34,7 @@ constexpr struct {
     {18, 29}, {20, 31}, {21, 32}, {23, 33}, {25, 35},
 };
 
-// BLOCK_WIDTHS：方块字符画多宽；原版成品方块字实测宽度 3276/3277 命中本表
-// （唯一例外 U+2014「—」在原版是 +1~+3px，1.x 按本表走，2.x 复刻 1.x）。
+// 方块字符宽度表；表外字号使用 size + kBlockWidthBias。
 constexpr struct {
     int size;
     int width;
@@ -49,14 +43,14 @@ constexpr struct {
     {18, 24}, {20, 26}, {21, 27}, {23, 29}, {25, 31},
 };
 
-// 表外字号的兜底：1.x `CELL_HEIGHT_RATIO`（= 本表自身的最大比例 35/25，且 ≥ 实测所需 1.364）。
+// 表外字号的 cell 高度比例。
 constexpr double kCellHeightRatio = 1.40;
-// 表外字号的方块宽兜底：1.x `BLOCK_WIDTHS.get(size, size + 2)`。
+// 表外字号的方块宽度增量。
 constexpr int kBlockWidthBias = 2;
-// 1.x `PUNCT_PAD_PX`：四类统一 3px（两侧各自收敛到 min(原留白, PAD)）。
+// 标点左右统一留白，实际值收敛到 min(原留白, 该值)。
 constexpr int kPunctPadPx = 3;
 
-// 1.x 的四张标点集合（码位升序；顺序即 punct_class 的判定顺序 Open→Close→Single→Wide）。
+// 四张标点集合，按码位升序；判定顺序为 Open → Close → Single → Wide。
 constexpr uint32_t kPunctOpen[] = {0x2018, 0x201C, 0x3008, 0x300A, 0x300C,
                                    0x300E, 0x3010, 0x3014, 0xFF08, 0xFF3B, 0xFF5B};
 constexpr uint32_t kPunctClose[] = {0x2019, 0x201D, 0x3009, 0x300B, 0x300D,
@@ -91,8 +85,7 @@ int cell_height_for(int size) {
     for (const auto& row : kCellHeights) {
         if (row.size == size) return row.cell;
     }
-    // 1.x：`CELL_HEIGHTS.get(rsize) or int(math.ceil(rsize * CELL_HEIGHT_RATIO))`
-    // ★ 必须与 Python 的双精度算法逐位同式：`ceil(double(size) * 1.40)`。
+    // 表外字号按 ceil(double(size) * kCellHeightRatio) 计算。
     return static_cast<int>(std::ceil(static_cast<double>(size) * kCellHeightRatio));
 }
 
@@ -146,7 +139,7 @@ int rect_w_for(int size, uint32_t cp) {
                     return kFontAdvWidths[i][hit - kFontAdvCodepoints];
                 }
             }
-            // 档位不在表内 ⇒ 落到方块判定（1.x 对未知档位的 ADV_TABLES.get(size, {}) 同义）
+            // 档位不在表内时落到方块字符判定。
         }
     }
     if (is_block_char(cp)) return block_width_for(size);
@@ -159,7 +152,7 @@ BoxResult punct_box_px(uint32_t cp, int rw0, int left, int gw) {
     out.rw = rw0;
     const PunctClass cls = punct_class(cp);
     if (cls == PunctClass::None || gw < 1) return out;
-    // 1.x：pr0 = rw0 - left - gw; m = max(0, min(left, pr0, pad)); 返回 (m, max(1, m+gw+m))
+    // 计算左右留白和最终宽度：m = max(0, min(left, pr0, pad))。
     const int pr0 = rw0 - left - gw;
     const int m = std::max(0, std::min({left, pr0, kPunctPadPx}));
     out.pl = m;
@@ -208,7 +201,7 @@ uint32_t st_fallback(uint32_t cp) {
 
 // ── 探针 ───────────────────────────────────────────────────────────────
 //
-// 小端定长，供 Python 侧按 1.x 的 font_pack 逐字节对拍。格式（顺序即写出顺序）：
+// 小端定长格式，供 Python 侧逐字节对拍。格式（顺序即写出顺序）：
 //   u32 magic 'FMET'
 //   u32 slot_count                    每槽：u32 size, u32 cell_height, u32 block_width
 //   u32 rsize_n                       每档：u32 cell_height_for(1..rsize_n)
@@ -219,8 +212,7 @@ uint32_t st_fallback(uint32_t cp) {
 //   u32 case_n                        每例：u32 cp, i32 raw_rw, i32 left0, i32 gw,
 //                                            i32 cell_h, i32 pl, i32 rw, i32 gw_draw
 //
-// 裁决对拍的**输入**由本侧生成、连输入一起写进 dump，Python 只做"按 1.x 的函数重算"，
-// 于是两端没有第二份需要同步的用例表。
+// 对拍输入由本侧生成并写入 dump，Python 只按同一规则重算，不需要第二份用例表。
 namespace {
 
 void put32(std::vector<uint8_t>& v, uint32_t x) {
@@ -344,8 +336,7 @@ bool dump_metrics(const std::string& out_path) {
 
 }  // namespace xrkit::engine::font
 
-// ── ★★ 2026-10-06（审计第 4 组）：模块**在编**探针（见 `probe_decls.h`）────────
-// 本模块被摘掉 ⇒ 链接失败，而不是 `status_line()` 里少报一个数字。
+// 模块在编探针：缺少本模块时链接失败，而不是静默少报功能。
 extern "C" const char* xrkit_engine_probe_font_tag() { return "xrkit-engine-module-font"; }
 
 namespace xrkit::engine {

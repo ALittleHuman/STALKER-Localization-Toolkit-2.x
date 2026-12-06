@@ -74,10 +74,9 @@ const char* kEncodings[] = {etxt::kUtf8,    etxt::kWindows1251, etxt::kWindows12
 
 XmlPage::XmlPage(QWidget* parent)
     : PageBase(QStringLiteral("xml"), xrkit::shell::tr_zh("文本工具"), parent) {
-    // 文本页的内容（结果表/详情）是弹性的：视口按窗口高度铺满，避免卡片在下方提前结束
-    // 后留下一大块页面底色（用户 2026-11-11 截图）。
+    // 结果表和详情区域按窗口高度铺满。
     viewport()->set_fit(ScrollViewport::Fit::Viewport);
-    // ★ 用户 2026-09-27：「先把我截图的文字全删了」—— 页内说明整段删（六页统一）
+    // 页面内不保留说明文字。
     dir_a_edit_ = new QLineEdit;
     dir_a_edit_->setObjectName(QStringLiteral("xml_dir_a"));
     dir_a_edit_->setPlaceholderText(xrkit::shell::tr_zh("文件夹 A"));
@@ -85,13 +84,13 @@ XmlPage::XmlPage(QWidget* parent)
     dir_b_edit_->setObjectName(QStringLiteral("xml_dir_b"));
     dir_b_edit_->setPlaceholderText(xrkit::shell::tr_zh("文件夹 B"));
 
-    // ★ 2026-10-04 用户第 2 条（"目录定向"）：判据只有成员函数那一份（自检断言同一份）
+    // 目录选择起点判据来自成员函数。
     const auto dir_a_judge = [this]() { return dir_a_dialog_start(); };
     const auto dir_b_judge = [this]() { return dir_b_dialog_start(); };
 
     const auto dir_row = [this](const QString& label, QLineEdit* edit, QComboBox*& enc,
                                 std::function<DialogStart()> judge) {
-        // ★ 2026-10-04 用户第 1 条：整行成容器 ⇒ 两侧文件夹都是"拖到相应区域"
+        // 整行作为拖放区域
         auto* container = new QWidget;
         auto* layout = new QHBoxLayout(container);
         layout->setContentsMargins(0, 0, 0, 0);
@@ -104,7 +103,7 @@ XmlPage::XmlPage(QWidget* parent)
         auto* browse = new QPushButton(xrkit::shell::tr_zh("选择…"));
         layout->addWidget(browse, 0);
         QObject::connect(browse, &QPushButton::clicked, this, [this, edit, judge] {
-            // ★ 2026-10-04 用户第 2 条：①上次的选择 → ②唯一输入目录 → ③工具自身所在文件夹
+            // 起点依次为当前值、唯一输入目录和工具所在目录
             const QString picked = QFileDialog::getExistingDirectory(
                 this, xrkit::shell::tr_zh("选择目录"),
                 resolve_dialog_start(judge ? judge() : DialogStart{}));
@@ -135,13 +134,11 @@ XmlPage::XmlPage(QWidget* parent)
     body_layout()->addLayout(opt_row);
     rebuild_filter_combo();
 
-    // ★★ D2 批：结果表＝**按模式声明的多列**（原来是单列 VirtualList、用 `\t` 拼文本）。
-    //   列策略与 fs 的两棵树**同一份装配件**（末列吃剩余宽度、其余列 Interactive）。
+    // 结果表使用模式声明的多列，列策略与文件系统页共用。
     result_tree_ = new QTreeWidget;
     result_tree_->setObjectName(QStringLiteral("xml_rows"));
     result_tree_->setRootIsDecorated(false);   // 平表：没有层级，不该画展开箭头
-    // ★★ 2026-10-25 用户：「详情/差异 id 以及整个明细栏也需要能够拖拽改变高度」
-    //   ⇒ 结果表与明细栏放进竖向 QSplitter（总览行在分栏**下面**，始终可见）。
+    // 结果表和明细栏放入竖向分栏，高度可以拖动调整。
     split_ = new QSplitter(Qt::Vertical);
     split_->setObjectName(QStringLiteral("xml_split"));
     split_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -150,7 +147,7 @@ XmlPage::XmlPage(QWidget* parent)
     body_layout()->addWidget(split_, 1);
     apply_result_columns();
 
-    // ★★ D2 批：详情栏（1.x `:436-458`）—— 上半＝明细正文，下半＝逐条 id + 复制id。
+    // 详情栏：上半部分显示明细文本，下半部分显示差异 ID 和复制按钮。
     detail_panel_ = new QWidget;
     detail_panel_->setObjectName(QStringLiteral("xml_detail_panel"));
     auto* detail_layout = new QVBoxLayout(detail_panel_);
@@ -161,12 +158,10 @@ XmlPage::XmlPage(QWidget* parent)
     detail_view_ = new QPlainTextEdit;
     detail_view_->setObjectName(QStringLiteral("xml_detail_text"));
     detail_view_->setReadOnly(true);
-    // ★ 2026-10-25：不再写死 150px 上限 —— 明细栏在 QSplitter 里，高度由用户拖。
-    // ★ 2026-10-22（用户实测反馈）：给明细栏一个**显式收起入口**（不只是"取消选中"）。
+    // 明细栏高度由分栏拖动决定，并提供显式收起按钮。
     {
         auto* head_row = new QHBoxLayout;
-        // ★★ 2026-10-25 用户：「详情和差异 id 都和日志这个地方一样，需要能够点击展开和收起」
-        //   ⇒ 两个小标题做成可点的 QToolButton（▾/▸），与日志的折叠同一个交互。
+        // 详情和差异 ID 标题使用可点击的 QToolButton 展开或收起。
         auto* detail_toggle = new QToolButton;
         detail_toggle_ = detail_toggle;
         detail_toggle->setObjectName(QStringLiteral("xml_detail_toggle"));
@@ -191,7 +186,7 @@ XmlPage::XmlPage(QWidget* parent)
             show_detail_for_item(nullptr);
         });
         head_row->addWidget(detail_head_, 1);
-        // ★ 2026-10-25 用户：「明细，右边的按钮偏上」⇒ 按钮在行内**垂直居中**
+        // 按钮在行内垂直居中
         head_row->addWidget(collapse, 0, Qt::AlignVCenter);
         detail_layout->addLayout(head_row);
     }
@@ -215,34 +210,29 @@ XmlPage::XmlPage(QWidget* parent)
     id_list_ = new QTreeWidget;
     id_list_->setObjectName(QStringLiteral("xml_id_list"));
     id_list_->setRootIsDecorated(false);
-    // ★ 2026-10-25：上限交给 QSplitter/折叠开关，不再写死 150px。
+    // 高度由分栏和折叠状态控制
     // 列表结构（列/列策略）只有一份实现：`fill_id_tree` 第一次调用时装上（这里用空表触发）
     fill_id_tree(id_list_, {});
     detail_layout->addWidget(id_list_, 1);
-    // ★ 1.x `:965-971` `_hide_detail`：**没选中行时详情栏不占位**（它一开始是"平时隐藏"，
-    //   选中一行才加进分栏）。这不只是观感 —— 详情栏常驻会把这一页顶到 836px，
-    //   800px 高的窗口里统计行直接被挤到折线以下（实测 GEOM xml_stats y=720 / 视口 583）。
-    // ★ 2026-10-26：点明细栏的**空白处**也要能收起（用户：「现在只能点按钮了」）
+    // 没有选中行时详情栏隐藏，不占据高度。
+    // 点击明细栏空白处也能收起。
     detail_panel_->installEventFilter(this);
     detail_panel_->setVisible(false);
-    split_->addWidget(detail_panel_);   // ★ 2026-10-25：明细栏进分栏（高度可拖）
+    split_->addWidget(detail_panel_);   // 明细栏加入分栏，高度可拖动
     split_->setStretchFactor(0, 1);
     split_->setStretchFactor(1, 0);
     split_->setMaximumHeight(QWIDGETSIZE_MAX);
     split_->setMinimumHeight(0);
     split_->installEventFilter(this);
-    // 初始没有选中行 ⇒ 详情栏隐藏；不要把 240px 的“详情栏预留”留在结果表下面，
-    // 否则结果表只占一半、底部空出一截（用户 2026-11-11 截图）。
+    // 初始没有选中行，详情栏不占高度。
     split_->setSizes({1, 0});
 
-    // ★★ 2026-10-06（⑤）：统计标签 —— 1.x `xml_compare_app.py:406-409` 建 label、
-    //   `:675-676` 写值：`一致 {cons}  |  不一致 {incon}  |  仅 {name_a} {oa}  |  仅 {name_b} {ob}`。
-    //   2.x 原来只在完成时往表里塞一句消息（`:147-150`），界面上**没有**这个统计行。
+    // 统计标签显示一致、不一致以及仅单侧的数量。
     stats_label_ = new QLabel;
     stats_label_->setObjectName(QStringLiteral("xml_stats"));
     stats_label_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     stats_label_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    // ★ 2026-10-25 用户：「总览稍微偏上了一些」⇒ 加一点上边距（不挤到分栏手柄上）
+    // 统计标签增加上边距，避免贴住分栏手柄
     stats_label_->setContentsMargins(0, xrkit::core::px(6), 0, 0);
     footer_layout()->addWidget(stats_label_, 0);
 
@@ -251,25 +241,18 @@ XmlPage::XmlPage(QWidget* parent)
     footer_layout()->addWidget(task_->panel(), 0);
     task_->panel()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     add_action_status(task_->status_label());
-    // ★★ 2026-10-07（审计补充 F3「孤儿顶层控件」）：修前这一行是
-    //   `status_ = new QLabel(task_->status());` —— `TaskShell::status()` 返回的是
-    //   **QString**（控件访问器叫 `status_label()`），于是 `QLabel(const QString&, QWidget* = nullptr)`
-    //   造出一个**无父**的标签：它是个**顶层窗口**、从不进布局（全仓 `addWidget(status_)`
-    //   零命中）⇒ 本页所有页面级消息（"请先选两个文件夹" / 导出成功失败 / 已复制 id）
-    //   用户**一个字都看不见**，而且没人拥有它（泄漏）。
-    //   口径：页面级消息标签必须**有父、进布局**，自检按 objectName 找得到且可见。
+    // 页面级状态标签必须有父对象并加入布局。
     status_ = new QLabel;
     status_->setObjectName(QStringLiteral("xml_status"));
     status_->setWordWrap(true);
     status_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     add_action_status(status_);
 
-    // 10.4：切模式只重建筛选项 + 清空结果（**不重跑 I/O**）
+    // 切换模式时只重建筛选项并清空结果，不重新读取目录
     QObject::connect(mode_combo_, &QComboBox::currentTextChanged, this,
                      [this](const QString&) { set_mode(QString()); });
-    // ★★ 2026-10-26：**mod 覆盖树对齐**。B 侧是 `<mod>/configs/...` 而 A 侧是 `configs/...` 时，
-    //   原样配对是零交集（实测 186 行全判"仅一侧"）。默认开：两侧都从根开始时 key 完全相同，
-    //   对普通目录**行为不变**；只有存在外层 mod 目录时才真正起作用。
+    // mod 目录对齐：把 B 侧的 mod 子目录视为 gamedata 根与 A 侧配对。
+    // 普通目录不受影响。
     align_check_ = new QCheckBox(xrkit::shell::tr_zh("mod 目录对齐"));
     align_check_->setObjectName(QStringLiteral("xml_align_mod"));
     align_check_->setChecked(true);
@@ -279,8 +262,7 @@ XmlPage::XmlPage(QWidget* parent)
     opt_row->addSpacing(xrkit::core::px(12));
     opt_row->addWidget(align_check_, 0);
 
-    // ── ★★ 2026-10-27：第三模式「提取文本」的选项行（默认隐藏；一侧为空时出现）──────
-    // ★ 2026-11-10（用户）：不再写任何说明文字；复选框直接放在模式行下面、结果区上面。
+    // 提取文本模式的选项行，默认隐藏，一侧为空时显示。
     auto* checks_row = new QHBoxLayout;
     texts_check_ = new QCheckBox(xrkit::shell::tr_zh("复制语言包（文本 XML/字体/localization）"));
     texts_check_->setObjectName(QStringLiteral("xml_extract_texts"));
@@ -296,23 +278,20 @@ XmlPage::XmlPage(QWidget* parent)
     checks_row->addStretch(1);
     auto* extract_wrap = new QWidget;
     extract_wrap->setObjectName(QStringLiteral("xml_extract_row"));
-    // 不填背景：QWidget 默认会用窗口色（深色主题下就是一块黑底），这里只要透明。
+    // 保持透明背景，避免深色主题下出现黑底。
     extract_wrap->setAutoFillBackground(false);
     extract_wrap->setStyleSheet(QStringLiteral("background: transparent;"));
     auto* extract_box = new QVBoxLayout(extract_wrap);
     extract_box->setContentsMargins(0, 0, 0, 0);
     extract_box->addLayout(checks_row);
     extract_wrap->setVisible(false);
-    // 放在模式行与结果区之间（索引 3）；不占结果区/进度条的位置。
+    // 放在模式行和结果区之间。
     body_layout()->insertWidget(3, extract_wrap);
-    // insertWidget 会把原 index=3 的 stretch 留给新控件；显式把拉伸还给结果表/详情分栏，
-    // 否则隐藏的复选框行拿走了 stretch，底部会空出一大块。
+    // 把拉伸重新交给结果表和详情分栏。
     body_layout()->setStretchFactor(extract_wrap, 0);
     body_layout()->setStretchFactor(split_, 1);
     extract_wrap_ = extract_wrap;
-    // ★ 2026-11-10（用户）：**硬编码文本表始终生成** ⇒ 两个框都不勾也可以提取
-    //   （只出 `*_texts.xml`，不复制语言包、不写改写产物）。两个框是独立多选：
-    //   ① 复制语言包（文本/字体/localization） ② 改写脚本/配置写入输出。
+    // 硬编码文本表始终生成，两个复选框独立控制语言包复制和改写输出。
     const auto refresh_extract_button = [this] {
         if (extract_button_ == nullptr) return;
         extract_button_->setEnabled(true);
@@ -324,7 +303,7 @@ XmlPage::XmlPage(QWidget* parent)
     QObject::connect(dir_b_edit_, &QLineEdit::editingFinished, this, [this] { update_extract_mode(); });
     // 浏览按钮是程序化 setText（不触发 editingFinished）⇒ 再挂 textChanged
     QObject::connect(dir_a_edit_, &QLineEdit::textChanged, this, [this](const QString&) {
-        // ★ 2026-11-07（用户：拖入大目录卡很久）：防抖 —— 连续 setText/拖放只扫一次
+        // 路径输入防抖，连续变更只扫描一次
         QTimer::singleShot(300, this, [this] { update_extract_mode(); });
     });
     QObject::connect(dir_b_edit_, &QLineEdit::textChanged, this, [this](const QString&) {
@@ -333,12 +312,9 @@ XmlPage::XmlPage(QWidget* parent)
 
     QObject::connect(filter_combo_, &QComboBox::currentTextChanged, this,
                      [this](const QString&) { refresh_rows(); });
-    // ★★ D2 批：选中回调（1.x `<<TreeviewSelect>>` → `_on_row_select`）＋双击弹窗
+    // 选中行刷新详情，双击行打开明细弹窗
     QObject::connect(result_tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
-        // ★★ 2026-10-22（用户实测反馈）：**点空白处收不回去** —— 修前用的是
-        //   `currentItem()`，而"清空选择"之后 `currentItem()` 往往**仍指向上一行**
-        //   （current 与 selected 是两件事）⇒ 详情栏一直停在那儿。
-        //   现在按 **selectedItems()** 判断：没有选中项 ⇒ 收起明细。
+        // 使用 selectedItems 判断选中状态，没有选中项时收起明细。
         const QList<QTreeWidgetItem*> selected = result_tree_->selectedItems();
         show_detail_for_item(selected.isEmpty() ? nullptr : selected.first());
     });
@@ -366,29 +342,24 @@ XmlPage::XmlPage(QWidget* parent)
         }
         const QString enc_a = enc_a_combo_->currentData().toString();
         const QString enc_b = enc_b_combo_->currentData().toString();
-        // ★★ 2026-10-06（审计 3-5）：**worker 不许读控件** —— 模式 key 在起线程**之前**
-        //   快照下来（worker 里 `current_mode_key()` 会读这个快照，不再碰 `mode_combo_`）。
-        //   同时任务跑完（`apply_finish`）再清空，免得下一轮主线程路径读到旧值。
+        // 启动工作线程前快照模式 key 和对齐选项，工作线程不读取控件。
         mode_key_at_task_start_ = mode_combo_->currentData().toString();
-        // ★ 2026-10-26：勾选框也在这里快照（worker 里读控件会被 thread-contract 判红）
         align_at_task_start_ = align_check_ != nullptr && align_check_->isChecked();
-        // ★★ 2026-10-06（审计 3-5）：**起 worker 之前**在主线程同步禁用模式/筛选控件 ——
-        //   「比较期间不许切模式/换筛选」这条只在这里生效（worker 那边另有阻塞式排队，
-        //   管的是自检直接调 `compare_dirs` 的情形）；收尾在 `apply_finish` 恢复。
+        // 比较期间禁用模式和筛选控件，任务结束后恢复。
         set_compare_controls_enabled(false);
-        // 任务壳拒绝（已有任务在跑）⇒ 把刚禁用的控件马上放回去（否则页面会僵住）
+        // 任务壳拒绝启动时立即恢复控件
         const bool started = task_->run(xrkit::shell::tr_zh("文本工具"), [this, a, b, enc_a, enc_b](
                                                   const ProgressSink& progress,
                                                   const MessageSink& message) {
             progress(0);
-            // ①：取消谓词 = 本页任务壳的取消位（compare_dirs 在**每个文件之前**轮询它）
+            // 取消谓词读取本页任务壳的取消位
             const auto should_stop = [this]() {
                 return task_ != nullptr && task_->cancel_requested();
             };
             const int count = compare_dirs(a, b, enc_a, enc_b, should_stop);
             progress(100);
             if (last_compare_cancelled_) {
-                // ①零静默：说清"停在哪、已经比了多少"（绝不报成"比较完成"）
+                // 取消时说明已比较数量和总文件数
                 message(xrkit::shell::tr_zh("已取消：在文件边界停下（已比较 %1 / 共 %2 个文件）")
                             .arg(count)
                             .arg(last_compare_total_)
@@ -402,18 +373,15 @@ XmlPage::XmlPage(QWidget* parent)
         });
         if (!started) set_compare_controls_enabled(true);
     });
-    // ★ 2026-10-06（⑤）：1.x `xml_compare_app.py:391-392` 的「清除」——
-    //   2.x 原来全文件 `清除` 零命中（这条用户可达功能整体消失）。
+    // 清除两个目录输入框
     clear_button_ = add_action(xrkit::shell::tr_zh("清除"));
     clear_button_->setObjectName(QStringLiteral("xml_clear"));
     QObject::connect(clear_button_, &QPushButton::clicked, this, [this] { clear_dirs(); });
     auto* export_button = add_action(xrkit::shell::tr_zh("导出 Excel"));
-    export_button_ = export_button;   // ★ P17-6：成员化 —— 比较期间要跟模式/筛选/清除一起禁用
+    export_button_ = export_button;   // 比较期间与其它控件一起禁用
     export_button->setObjectName(QStringLiteral("xml_export"));
     QObject::connect(export_button, &QPushButton::clicked, this, [this] {
-        // ★★ 2026-10-25 用户：「导出 csv……完全没有任何用」⇒ 默认导出 **XLSX 报告**
-        //   （明细/汇总/统计三张表；范围＝全部比较结果）。CSV 那条仍留在
-        //   `export_csv()`（CLI/对拍用），只是不再是按钮的落点。
+        // 默认导出 XLSX 报告，范围是全部比较结果；CSV 仍保留给 CLI 使用。
         const QString path = QFileDialog::getSaveFileName(
             this, xrkit::shell::tr_zh("导出 Excel"), QStringLiteral("xml_compare.xlsx"),
             xrkit::shell::tr_zh("Excel 工作簿 (*.xlsx)"));
@@ -429,7 +397,7 @@ XmlPage::XmlPage(QWidget* parent)
     refresh_stats_label();
 }
 
-// ★ 2026-10-06（⑤）：1.x `_clear_entries`（`:514-518`）——**只清两个目录栏**。
+// 只清除两个目录输入框
 void XmlPage::clear_dirs() {
     if (dir_a_edit_ != nullptr) dir_a_edit_->clear();
     if (dir_b_edit_ != nullptr) dir_b_edit_->clear();
@@ -441,7 +409,7 @@ QString XmlPage::stats_text() const {
     uint64_t only_a = 0;
     uint64_t only_b = 0;
     count_kinds(&consistent, &inconsistent, &only_a, &only_b);
-    // 1.x 的空格口径照抄：`一致 N  |  不一致 N  |  仅 {名} N  |  仅 {名} N`
+    // 统计文本格式：一致、不一致、仅 A、仅 B
     return xrkit::shell::tr_zh("一致 %1  |  不一致 %2  |  仅 %3 %4  |  仅 %5 %6")
         .arg(static_cast<qulonglong>(consistent))
         .arg(static_cast<qulonglong>(inconsistent))
@@ -454,10 +422,7 @@ QString XmlPage::stats_text() const {
 void XmlPage::refresh_stats_label() {
     if (stats_label_ == nullptr) return;
     QString text = stats_text();
-    // ★★ 2026-10-10（P17-10，审计 02 F-05 Medium）：**目录遍历出错必须在页面上可见**。
-    //   修前：某侧目录遍历中途出错被引擎 `break` 吞掉 ⇒ 结果表可能给出"虚假的一致/缺失"，
-    //   页面上一个字都没有。现在把引擎带回来的 `report.errors` 贴在统计行下面
-    //   （零静默：说清是哪一侧、什么错，并明确"结论不可信"）。
+    // 将目录遍历错误附加到统计文本，并标记结论不可信。
     if (!last_scan_errors_.isEmpty()) {
         text += xrkit::shell::tr_zh("\n⚠ 目录遍历出错 %1 处 ⇒ **本次比较结论不可信**：%2")
                     .arg(last_scan_errors_.size())
@@ -509,16 +474,14 @@ void XmlPage::set_registry(const plugin::Registry* registry) {
     rebuild_filter_combo();
 }
 
-// ★★ 插件改装 P1（Hub 机制层）：宿主机制的入口（见 page_base.h）。本页只要注册表。
+// 页面服务入口，本页只需要注册表。
 void XmlPage::attach_services(const PageServices& services) {
     PageBase::attach_services(services);
     set_registry(services.registry);
 }
 
 std::string XmlPage::current_mode_key() const {
-    // ★★ 2026-10-06（审计 3-5）：**工作线程里不许读控件** —— 「开始比较」在起 worker 之前
-    //   把模式 key 快照进 `mode_key_at_task_start_`（见那边的注释与「开始比较」按钮），
-    //   worker 读快照；主线程路径（自检直调 / 切模式）照旧读下拉。
+    // 工作线程读取启动前的模式 key 快照，主线程直接读取下拉框。
     if (!mode_key_at_task_start_.isEmpty() &&
         !on_main_thread()) {
         return mode_key_at_task_start_.toUtf8().toStdString();
@@ -527,16 +490,8 @@ std::string XmlPage::current_mode_key() const {
 }
 
 const exml::XmlModeSpec* XmlPage::mode() const {
-    // ── ★★ 2026-10-06（审计 3-7）：**插件模式必须走注册表解析** ──────────────────
-    // 审计原文：「插件比较模式"注册成功后**无人消费**"（`xml_page.cpp:318` +
-    // `compare.cpp:510-515` 只遍历 `builtin_modes()`）」。
-    // 修前这里是 `exml::find_mode(current_mode_key())`，而 `find_mode` **只遍历内置表**
-    // ⇒ 插件模式的 key 永远解析不出来 ⇒ 下面那句 `spec = &builtin_modes().front()` 把
-    // **内置统计模式**当成它的声明：表头/筛选/行取值全用内置那份，插件注册的列与筛选
-    // 一个都不生效（下拉里看得见它、选中它却什么都不是）—— 正是工程 M3 出口判据要禁的
-    // "注册成功但无人消费"。
-    // 现在的口径：**注册表优先**（内置模式也在注册表里，owner 是 `kBuiltinPlugin`）——
-    // 页面与引擎读的是**同一张表**（⑫12.1），不存在"下拉来自注册表、声明来自内置"的分叉。
+    // 优先从注册表解析模式声明，内置模式也在注册表中。
+    // 注册表不可用时回退到内置模式表。
     const std::string key = current_mode_key();
     if (registry_ != nullptr) {
         if (const plugin::CompareModeReg* reg_mode = registry_->compare_mode(key)) {
@@ -547,9 +502,8 @@ const exml::XmlModeSpec* XmlPage::mode() const {
     if (spec == nullptr && !exml::builtin_modes().empty()) spec = &exml::builtin_modes().front();
     return spec;
 }
-// ★★ 2026-10-06（审计 3-7）：当前模式的**注册项**（插件模式才非空；内置模式返回 nullptr）。
-// 为什么要这一份：`mode()` 只回声明（列/筛选），而"这一行怎么算/怎么拼明细"要看
-// 注册项上的 `compare` / `detail_builder` —— 插件的回调就在那里，不取就等于没人消费。
+// 返回当前模式的注册项；内置模式没有注册项时返回 nullptr。
+// compare 和 detail_builder 回调从这里获取。
 const plugin::CompareModeReg* XmlPage::mode_reg() const {
     if (registry_ == nullptr) return nullptr;
     return registry_->compare_mode(current_mode_key());
@@ -566,7 +520,7 @@ void XmlPage::rebuild_filter_combo() {
                                    utf8(filter.label));
         }
     }
-    // 旧筛选 key 在新模式下仍然有效就保留，否则回到第 0 项（照 1.x 的做法）
+    // 保留仍有效的筛选 key，否则回到第一项
     const int index = filter_combo_->findData(keep);
     filter_combo_->setCurrentIndex(index >= 0 ? index : 0);
     filter_combo_->blockSignals(false);
@@ -577,18 +531,16 @@ void XmlPage::set_mode(const QString& key) {
         const int index = mode_combo_->findData(key);
         if (index >= 0) mode_combo_->setCurrentIndex(index);
     }
-    // 10.4：清空旧结果 + 重建筛选项，**不重跑 I/O**
+    // 清空结果并重建筛选项，不重新读取目录
     results_.clear();
     visible_.clear();
     rebuild_filter_combo();
     refresh_rows();
-    refresh_stats_label();   // ⑤ 结果被清空 ⇒ 统计标签跟着归零（不许留着上一轮的数）
+    refresh_stats_label();   // 结果清空后统计标签同步归零
 }
 
 std::string XmlPage::name_a() const {
-    // ★ 2026-10-06（⑤）：1.x `:580` `self.name_a = root_a.name` —— 名字在**比较开始时**
-    //   定下（`compared_a_`），之后不跟着输入框的编辑乱变（否则"统计行显示的名字"
-    //   会与"这次结果对应的目录"错位）。没比过 ⇒ 用当前输入框（导出前没比也一样）。
+    // 使用比较开始时记录的目录名；没有比较记录时读取当前输入框。
     const QString text = !compared_a_.isEmpty()
                              ? compared_a_
                              : (dir_a_edit_ != nullptr ? dir_a_edit_->text().trimmed() : QString());
@@ -606,9 +558,8 @@ std::string XmlPage::name_b() const {
 
 int XmlPage::compare_dirs(const QString& dir_a, const QString& dir_b, const QString& enc_a,
                           const QString& enc_b, const std::function<bool()>& should_stop) {
-    ++scan_count_;  // 10.4：这个计数只在真扫目录时涨（切模式不许涨）
-    // ★★ 2026-10-08（P11b）：**目录遍历/配对/逐文件比**整套下沉到引擎
-    //   （`engine/xml/dirdiff.cpp`）—— 插件页与 CLI 参照都走它，页面只剩界面侧排版。
+    ++scan_count_;  // 仅在真正扫描目录时增加
+    // 目录遍历、配对和逐文件比较由 engine/xml/dirdiff.cpp 实现。
     compared_a_ = dir_a;
     compared_b_ = dir_b;
     last_compare_cancelled_ = false;
@@ -624,13 +575,13 @@ int XmlPage::compare_dirs(const QString& dir_a, const QString& dir_b, const QStr
     options.mode_key = current_mode_key();
     options.should_stop = should_stop;
     if (reg_this_round != nullptr && static_cast<bool>(reg_this_round->compare)) {
-        // 插件注册的回调**真的被调用**（审计 3-7 那条不许回退）
+        // 使用插件注册的比较回调
         options.compare = reg_this_round->compare;
     }
     const exml::DirDiffReport report = exml::compare_dirs(options);
     last_compare_total_ = report.total;
     last_compare_cancelled_ = report.cancelled;
-    // ★★ P17-10（02 F-05）：遍历错误带到界面（`refresh_stats_label` 在主线程把它们显示出来）
+    // 将目录遍历错误带到界面
     last_scan_errors_.clear();
     for (const std::string& e : report.errors) {
         last_scan_errors_ << QString::fromStdString(e);
@@ -645,7 +596,7 @@ int XmlPage::compare_dirs(const QString& dir_a, const QString& dir_b, const QStr
     }
     (void)spec_this_round;
 
-    // 收尾一律**排队回主线程**（工作线程里不碰控件；见审计 3-5 那段血账）
+    // 工作线程通过队列连接回到主线程更新界面
     const bool on_main = on_main_thread();
     if (on_main) {
         refresh_rows();
@@ -664,31 +615,17 @@ int XmlPage::compare_dirs(const QString& dir_a, const QString& dir_b, const QStr
     return static_cast<int>(results_.size());
 }
 
-// ★★ 2026-10-06（审计 3-5）：比较期间的"模式/筛选控件按需禁用"。
-// 为什么要它（审计原文的后半句）：「叠加"比较期间模式/筛选控件未禁用"（全文件
-// `setEnabled` 零命中）⇒ 主线程 `results_.clear()` 与 worker `push_back` **并发**」——
-// worker 正在往 `results_` 里 push 的时候，用户在模式下拉上点一下 ⇒ 主线程 `set_mode()`
-// 直接 `results_.clear()`，两个线程同时改同一个 `std::vector`（UB / 崩）。
-// 口径：**只有真在工作线程跑的时候**才禁用（主线程直调的判据路径不禁用 —— 自检要在
-// 比较前后来回切模式，禁用会把它自己挡住）；收尾在主线程恢复。
+// 比较期间禁用模式和筛选控件，避免主线程与工作线程同时修改结果。
+// 主线程直接调用比较时不禁用。
 void XmlPage::set_compare_controls_enabled(bool on) {
     if (mode_combo_ != nullptr) mode_combo_->setEnabled(on);
     if (filter_combo_ != nullptr) filter_combo_->setEnabled(on);
-    // ★★ 2026-10-10（P17-6，审计 03 F-04 Medium）：**「导出 CSV」与「清除」也要一起禁**。
-    //   事实（修前）：这里只禁了模式/筛选。两条按钮的**实际**风险不一样，如实分开写：
-    //     · **导出 CSV ＝ 真竞态**：`export_csv()` 遍历 `visible_`/`results_` 并 `count_kinds()`
-    //       （见下面那段），而比较 worker 正在 `results_.clear()` + `push_back()`
-    //       ⇒ 同一个 `std::vector` 的主/worker 并发读写（UB / 崩）。这是审计点的那一条。
-    //     · **清除 ＝ 口径不一致（不是竞态）**：`clear_dirs()` 只清两个**输入框**（1.x 的
-    //       「清除」语义就是如此），不碰 `results_`；但比较收尾的统计/文件夹名是**按输入框**
-    //       算的 ⇒ 比较中清掉输入框，收尾会出现"统计对着一组空名字"。
-    //   两条一起禁是审计口径；`export_csv` 自己还有一道"比较中拒绝"的闸（挡住绕过按钮直调）。
+    // 导出和清除按钮也一起禁用：导出会遍历结果，清除会影响收尾统计。
     if (export_button_ != nullptr) export_button_->setEnabled(on);
     if (clear_button_ != nullptr) clear_button_->setEnabled(on);
 }
 
-// ★★ 2026-10-06（审计 3-5）：只读探针（见头文件）。控件不在（构造期）也算"没禁用"。
-//   ★ P17-6：判据覆盖四个控件（模式/筛选/导出/清除）—— 少一个就等于那条竞态还开着。
+// 只读检查模式、筛选、导出和清除四个控件是否启用。
 bool XmlPage::compare_controls_enabled() const {
     if (mode_combo_ == nullptr || filter_combo_ == nullptr) return true;
     if (export_button_ != nullptr && !export_button_->isEnabled()) return false;
@@ -708,7 +645,7 @@ bool XmlPage::row_matches(const Row& row) const {
             return false;
         }
         if (!filter.differ_types.empty()) {
-            // 文本模式的子类型：only（仅一侧有 id）/ text（文本不同）
+            // 文本模式子类型：only 表示仅一侧有 ID，text 表示文本不同
             std::set<std::string> types;
             if (!row.result.only_a.empty() || !row.result.only_b.empty()) types.insert("only");
             if (!row.result.text_diff.empty()) types.insert("text");
@@ -721,7 +658,7 @@ bool XmlPage::row_matches(const Row& row) const {
     return true;
 }
 
-// 一行"状态"列的唯一实现：结果表 / CSV / 详情头都读它（表头与明细不可能对不上）
+// 行状态文本，结果表、CSV 和详情头共用。
 QString XmlPage::row_status_text(const Row& row) const {
     if (row.kind == "same") return xrkit::shell::tr_zh("一致");
     if (row.kind == "only_a") return xrkit::shell::tr_zh("仅 %1").arg(utf8(name_a()));
@@ -729,7 +666,7 @@ QString XmlPage::row_status_text(const Row& row) const {
     return xrkit::shell::tr_zh("不一致");
 }
 
-// 一列一格的**唯一实现**（1.x `_cell_text`；结果表与 CSV 共用 ⇒ 不可能分叉）
+// 单元格文本，结果表和 CSV 共用。
 std::string XmlPage::cell_text(const Row& row, const exml::XmlColumn& column) const {
     const QString status = row_status_text(row);
     if (column.key == "rel") return row.result.rel;
@@ -833,9 +770,7 @@ QString XmlPage::row_text(int index) const {
 QString XmlPage::detail_text(int index) const {
     if (index < 0 || index >= static_cast<int>(visible_.size())) return QString();
     const Row& row = results_[static_cast<size_t>(visible_[static_cast<size_t>(index)])];
-    // 只有"看这一行"的时候才调完整明细（10.3：摘要路径绝不调它）
-    // ★★ 2026-10-06（审计 3-7）：插件**给了 `detail_builder`** 就用它 —— 修前这一支
-    //   只认内置 text/stats 两条路 ⇒ 插件注册的明细回调同样"注册成功但无人消费"。
+    // 仅在查看该行时生成完整明细；插件提供 detail_builder 时优先使用。
     const plugin::CompareModeReg* reg = mode_reg();
     const bool plugin_detail = reg != nullptr && static_cast<bool>(reg->detail_builder);
     const std::string text =
@@ -847,7 +782,7 @@ QString XmlPage::detail_text(int index) const {
     return utf8(text);
 }
 
-// 1.x `:937-950`：头行按行类别给不同形状（一致 ✓ / 仅单侧 / 不一致 ✗ + ID 数）
+// 详情头按行类别显示不同格式
 QString XmlPage::detail_head_for(int index) const {
     if (index < 0 || index >= static_cast<int>(visible_.size())) return QString();
     const Row& row = results_[static_cast<size_t>(visible_[static_cast<size_t>(index)])];
@@ -863,7 +798,7 @@ QString XmlPage::detail_head_for(int index) const {
         .arg(static_cast<qulonglong>(row.result.ids_b));
 }
 
-// 1.x `_detail_ids`（`:1018-1046`）：四类差异来源汇总、**去重保序**。
+// 汇总四类差异来源，去重并保持顺序。
 std::vector<XmlDetailId> XmlPage::detail_ids_for(int index) const {
     std::vector<XmlDetailId> out;
     if (index < 0 || index >= static_cast<int>(visible_.size())) return out;
@@ -906,18 +841,11 @@ void XmlPage::fill_id_tree(QTreeWidget* tree, const std::vector<XmlDetailId>& id
         item->setText(1, one.category);
         item->setText(2, one.id);
         tree->addTopLevelItem(item);
-        // ★★ 2026-10-25 用户实测（截图）：按钮**文字被裁**（只看见「:制」）、**偏下**、**太大**。
-        //   三处一起改：① 文案缩成「复制」（完整 id 进 tooltip）；② 高度按 px(20) 固定、
-        //   宽度按字宽算（不再靠列宽施舍）；③ 外面包一层容器并**垂直居中** ——
-        //   `setItemWidget` 会把控件拉伸到整个单元格矩形，直接放按钮就会贴顶/贴底。
+        // 复制按钮使用短文案，完整 ID 放在 tooltip 中，并放入容器垂直居中。
         auto* copy = new QPushButton(xrkit::shell::tr_zh("复制"));
         copy->setObjectName(QStringLiteral("xml_copy_id"));
         copy->setToolTip(xrkit::shell::tr_zh("复制 id：%1").arg(one.id));
-        // ★ 2026-10-26 用户复测：**还是被裁** ⇒ 高度 20→26、右边距 16→34（QSS 里还有 8px 内距）
-        // ★★ 2026-10-26 第二版：不再"猜"宽高 —— 直接用它自己的 `sizeHint()`
-        //   （sizeHint 已经把 QSS 的 padding/border 与字体算进去了；手写的数值总有一边对不上）。
-        //   同时把**行高**也抬到按钮的 sizeHint（`setItemWidget` 不会按控件撑行，
-        //   行不够高时按钮被裁的正是文字 —— 这就是用户两次看到"还是那样"的机制）。
+        // 按钮尺寸使用 sizeHint，并按按钮高度设置行高，避免文字被裁剪。
         copy->setFixedSize(copy->sizeHint());
         item->setSizeHint(0, QSize(copy->sizeHint().width() + xrkit::core::px(10),
                                    copy->sizeHint().height() + xrkit::core::px(6)));
@@ -961,12 +889,12 @@ void XmlPage::show_detail_for_item(QTreeWidgetItem* item) {
     const int index = item->data(0, Qt::UserRole).toInt();
     selected_visible_ = index;
     if (detail_head_ != nullptr) detail_head_->setText(detail_head_for(index));
-    // 完整明细**只在这一刻**生成（10.3：摘要路径绝不调它）
+    // 仅在此时生成完整明细
     if (detail_view_ != nullptr) detail_view_->setPlainText(detail_text(index));
     fill_id_tree(id_list_, detail_ids_for(index));
     if (detail_panel_ != nullptr) {
         detail_panel_->setMaximumHeight(QWIDGETSIZE_MAX);
-        detail_panel_->setVisible(true);  // 1.x `_show_detail`
+        detail_panel_->setVisible(true);  // 显示详情面板
     }
 }
 
@@ -976,8 +904,7 @@ void XmlPage::update_detail_sections() {
     const bool show_ids = id_toggle_ == nullptr || id_toggle_->isChecked();
     if (detail_view_ != nullptr) detail_view_->setVisible(show_detail);
     if (id_list_ != nullptr) id_list_->setVisible(show_ids);
-    // ★★ 2026-10-26 用户实测：**两项都收起时高度还在**（截图：一大片空白）
-    //   ⇒ 两个都收起就把面板压到"头部那一行 + 两个小标题"的高度；任一展开就恢复可拖。
+    // 两个区块都收起时压缩面板高度，任一展开时恢复可拖动。
     if (split_ == nullptr) return;
     if (!detail_panel_->isVisible()) {
         detail_panel_->setMaximumHeight(0);
@@ -1050,12 +977,7 @@ QDialog* XmlPage::make_detail_dialog(int index, QWidget* parent) {
 }
 
 bool XmlPage::export_csv(const QString& path, const QString& generated_at) {
-    // ★★ 2026-10-10（P17-6，审计 03 F-04 Medium）：**比较进行中拒绝导出**。
-    //   按钮那一侧已经禁用了（`set_compare_controls_enabled(false)`），这条挡住**绕过按钮
-    //   直调**的调用者（自检、将来的内部调用者、插件页）：那时 worker 正在
-    //   `results_.clear()+push_back()`，而本函数会遍历 `results_`/`visible_` 并 `count_kinds()`
-    //   ⇒ 同一个 `std::vector` 的主/worker 并发读写（UB）。
-    //   零静默：拒绝要留痕（调用方与用户都看得见"为什么没导出"）。
+    // 比较进行中拒绝导出，避免与工作线程并发读写结果；拒绝原因会记录。
     if (task_ != nullptr && task_->running()) {
         status_->setText(xrkit::shell::tr_zh("比较进行中：导出已拒绝（等它结束或先取消）"));
         log_to_host(xrkit::shell::tr_zh("导出 CSV 被拒：比较任务正在跑（worker 正在改结果表）"));
@@ -1066,7 +988,7 @@ bool XmlPage::export_csv(const QString& path, const QString& generated_at) {
     report.mode_name = spec != nullptr ? spec->name : "";
     report.folder_a = dir_a_edit_->text().trimmed().toUtf8().toStdString();
     report.folder_b = dir_b_edit_->text().trimmed().toUtf8().toStdString();
-    // ★ 2026-10-06（⑤）：统计行用**文件夹名**（1.x `:1321` 的 `仅 {na}: {oa}`）
+    // 统计行使用文件夹名
     report.name_a = name_a();
     report.name_b = name_b();
     report.enc_a = enc_a_combo_->currentData().toString().toUtf8().toStdString();
@@ -1082,14 +1004,13 @@ bool XmlPage::export_csv(const QString& path, const QString& generated_at) {
         std::vector<std::string> cells;
         if (spec != nullptr) {
             for (const exml::XmlColumn& column : spec->columns) {
-                // ★ D2 批：**同一份 cell_text** —— 表格里看到的与 CSV 里导出的
-                //   不可能再分叉（原来这里是页面里另抄一份 if-else 链）。
+                // 与结果表共用 cell_text，保证导出内容一致。
                 cells.push_back(cell_text(row, column));
             }
         }
         report.rows.push_back(std::move(cells));
     }
-    // 计数只有一份实现（`count_kinds`）—— 统计标签与这张报表读同一份
+    // 统计标签和报表共用 count_kinds
     uint64_t consistent = 0;
     uint64_t inconsistent = 0;
     uint64_t only_a = 0;
@@ -1113,21 +1034,15 @@ bool XmlPage::export_csv(const QString& path, const QString& generated_at) {
     return exml::write_csv_file(path.toUtf8().toStdString(), report, error);
 }
 
-// ★ 2026-10-06（⑤）：CSV 的生成时间＝**真实当前时间**（1.x `:1312` `datetime.now()` 的
-//   `%Y-%m-%d %H:%M:%S` 口径）。2.x 原来在按钮里写死 `"1970-01-01 00:00:00"`。
+// CSV 生成时间使用当前时间。
 bool XmlPage::export_xlsx(const QString& path, const QString& generated_at) {
-    // ★★ 2026-10-25（用户）：「导出 csv 是导出全部内容……完全没有发挥表格的优势」
-    //   ⇒ XLSX 报告，三张表：
-    //     · 明细：**每行 = 一个差异 id**（可筛选/排序/透视；不再是"把差异聚成一格文字"）
-    //     · 汇总：**每文件一行**（差异数 / ID 数 / 各类计数）
-    //     · 统计：元数据 + 总计数（不再是 CSV 顶部那 7 行"占位"）
-    //   范围：**全部比较结果**（用户裁定）。
+    // 导出 XLSX，包含差异明细、每文件汇总和统计三张表，范围为全部比较结果。
     if (task_ != nullptr && task_->running()) {
         status_->setText(xrkit::shell::tr_zh("比较进行中：导出已拒绝（等它结束或先取消）"));
         log_to_host(xrkit::shell::tr_zh("导出 Excel 被拒：比较任务正在跑"));
         return false;
     }
-    // 行状态文本：与界面「状态」列**同一份实现**（`cell_text`；保留键 "status"）
+    // 行状态文本与界面状态列共用 cell_text
     const auto row_status = [this](const Row& row) -> std::string {
         const exml::XmlModeSpec* spec = mode();
         if (spec != nullptr) {
@@ -1274,7 +1189,7 @@ bool XmlPage::export_csv_auto(const QString& path) {
                                 "yyyy-MM-dd HH:mm:ss")));
 }
 
-// ★ 2026-10-04 用户第 2 条：两个"选择"调用点的起点判据（与按钮 lambda 里那一行同源）
+// 两个目录选择对话框的起点判据
 DialogStart XmlPage::dir_a_dialog_start() const {
     return dialog_start_for(dir_a_edit_->text(), QStringList(), false);
 }
@@ -1288,19 +1203,14 @@ DialogStart XmlPage::dir_b_dialog_start() const {
 
 namespace xrkit::shell {
 
-// ── ★★ 2026-10-27：第三模式「提取文本」（用户 2026-10-26 口径）─────────────
-//
-// 触发：两侧都填了，且**恰好一边是空目录**（含"只有空子目录"）。
-// 空判定 = 递归遍历件数 == 0（与比较/导出用**同一份** `fs::collect_tree`）。
-// 切到提取模式：隐藏「筛选」与「开始比较」，显示提取选项行与「提取文本」。
+// 提取文本模式：两侧都填写且恰好一侧为空目录时启用。
+// 空目录判定使用 fs 的遍历实现；提取模式下显示选项行并隐藏筛选和比较按钮。
 void XmlPage::update_extract_mode() {
     const QString a = dir_a_edit_->text().trimmed();
     const QString b = dir_b_edit_->text().trimmed();
     bool show = false;
     if (!a.isEmpty() && !b.isEmpty()) {
-        // ★★ 2026-10-31（注入审计 P-684）：`WalkReport` 以前**构造完就扔** —— 遍历错误
-        //   （权限/坏链/读不到）被静默当成"空目录"。现在错误必须浮到状态行，且**不许**
-        //   把它当成"空"去切模式（未知 ≠ 空）。
+        // 遍历错误必须显示在状态行，不能把未知状态当作空目录。
         struct EmptyProbe { bool ok = true; bool empty = true; QString error; };
         const auto empty_of = [](const QString& path) {
             EmptyProbe probe;
@@ -1311,8 +1221,7 @@ void XmlPage::update_extract_mode() {
                 probe.error = xrkit::shell::tr_zh("不是目录：%1").arg(path);
                 return probe;
             }
-            // ★ 2026-11-07（用户：拖入大目录卡很久）：只判"有没有文件"就停，
-            //   不再为一个空判定把整棵树收进 vector（18 GB 目录会卡死 UI）。
+            // 只判断是否存在文件即停止，避免遍历大目录阻塞界面。
             std::string walk_error;
             const bool has_file = xrkit::engine::fs::has_any_file(
                 path.toUtf8().toStdString(), 1, &walk_error);
@@ -1338,8 +1247,7 @@ void XmlPage::update_extract_mode() {
         }
     }
     extract_mode_ = show;
-    // ★★ 2026-10-27（用户：「下拉菜单也没有显示文本提取相关内容」）：
-    //   一侧为空 ⇒ 模式下拉**真的多出第三项**「提取文本」并自动选中；恢复后移除。
+    // 一侧为空时在模式下拉中添加并选中“提取文本”，恢复后移除。
     if (mode_combo_ != nullptr) {
         const int existing = mode_combo_->findData(QStringLiteral("extract"));
         mode_combo_->blockSignals(true);
@@ -1420,7 +1328,7 @@ void XmlPage::run_extract() {
             // 空的一侧就是输出根：完整树直接建在那里，不再让用户另选。
             const QString out_root = a_empty ? a : b;
 
-            // ★ 业务编排只有引擎一份（CLI/GUI 共用）；页面只负责空侧判定/展示。
+            // 业务编排由引擎实现，页面只负责空侧判定和展示。
             xrkit::engine::text::ExtractPackOptions opt;
             opt.source_root = source.toUtf8().toStdString();
             opt.out_root = out_root.toUtf8().toStdString();

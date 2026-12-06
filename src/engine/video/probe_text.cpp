@@ -85,7 +85,7 @@ bool resolution(const std::string& text, int& width, int& height) {
             height = h;
             return true;
         }
-        // 不是分辨率（例如 `0x31637661` 这种 hex）⇒ 继续往后找（修前这里直接 return false）
+        // 不是有效分辨率（例如十六进制编码号）时继续向后查找。
         i = k;
     }
     return false;

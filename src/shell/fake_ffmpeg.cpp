@@ -1,16 +1,7 @@
-// xrkit_fake_ffmpeg —— 离屏自检用的**假 ffmpeg**（真 ffmpeg 不保证在门禁机器上按 ⑧8.1
-// 的口径可见：只认 user.ltx 与程序目录两处、不搜 PATH）。
-//
-// 为什么要有个真进程：进度条、取消（**终止进程 + 删半成品**）、跑完收干净进程 这三条的
-// 判据都落在"进程真的在跑 / 真的没了"上，拿桩函数替不掉。本夹具同时替三种角色
-// （页面只通过"ffmpeg 路径"这一个入口拿到它，所以三个都走它）：
-//   · `-encoders`            ⇒ 打印一份编码器表（**连图例行那种垃圾一起**，1.x 会把它收下）；
-//   · `-print_format json`   ⇒ 打印一份 ffprobe JSON（转换完成后重新解析产物那一屏）；
-//   · 其余（转码）            ⇒ 造出输出文件 + 往 stderr 打 `time=` 进度行；
-//                              默认几百毫秒后退出；`XRKIT_FAKE_FFMPEG_MODE=loop` 时一直打，
-//                              等着被"取消"杀（用来判"取消要真停"）。
-//
-// 它**不进发行包**（package.ps1 只拷 xrkit_app.exe 与依赖），只是构建产物。
+// 离屏自检使用的假 ffmpeg。
+// 模拟 -encoders、ffprobe JSON 和转码输出，用于验证进度、取消和进程清理。
+// 支持通过 XRKIT_FAKE_FFMPEG_MODE=loop 进入持续输出模式。
+// 仅作为构建产物，不进入发行包。
 
 #include <chrono>
 #include <cstdio>
@@ -66,17 +57,14 @@ int main(int argc, char** argv) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
 
-    // ★ 2026-11-01（复核）：`-version` 必须有自己的分支 —— 否则 `find_ffmpeg` 的版本探测
-    //   会走下面的兜底 `output = args.back()`，在本 CWD 造一个名为 `-version` 的文件。
+    // -version 独立处理，避免被当成输出路径。
     if (has_flag(args, "-version")) {
         const char* banner = "ffmpeg version 7.1.5 Copyright (c) 2000-2026 fake-fixture\n";
         std::fwrite(banner, 1, std::strlen(banner), stdout);
         std::fflush(stdout);
         return 0;
     }
-    // ★★ 2026-11-01（复核）：`-i` 必须有自己的分支 —— 修前落到兜底 `output = args.back()`
-    //   会把**输入文件**当成输出 truncate（危险），fallback 路径也测不到。
-    //   与真 ffmpeg 同契约：只打印信息、没有输出参数 ⇒ 返回 1。
+    // -i 独立处理，只打印信息并返回 1，避免把输入文件当成输出。
     if (has_flag(args, "-i") && !has_flag(args, "-f")) {
         // 测试用：`XRKIT_FAKE_FFMPEG_I_DELAY_MS` 造"探针在跑"的并发窗口
         if (const char* delay = std::getenv("XRKIT_FAKE_FFMPEG_I_DELAY_MS")) {

@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 r"""量出 `cl.exe /showIncludes` 的**原始字节**前缀，供构建时显式喂给 CMake。
 
-为什么需要这个脚本（2026-09-24 实测，别删）：
+为什么需要这个脚本：
   · cl.exe 的提示消息是本地化的。本机（中文 MSVC 14.44）实测它以 **UTF-8 字节**输出
     `注意: 包含文件: `；
   · CMake 探测这个前缀时按**系统 ANSI 码页**解码，于是内部字符串变成乱码
     （`娉ㄦ剰: 鍖呭惈鏂囦欢: `），写进 `rules.ninja` 的 `msvc_deps_prefix`；
   · ninja 拿这个前缀与 cl 的输出**逐字节**比对 ⇒ 永不命中 ⇒ `.ninja_deps` 里一条
-    头文件依赖都没有 ⇒ **改了 `.h` / 生成的 `.inc` 也不重编**，门禁拿着旧二进制判绿。
+    头文件依赖都不会被记录，修改 .h 或生成的 .inc 也不会触发重编。
   · 在 CMake 里自己探测**没用**：`execute_process` 的输出同样会被按 ANSI 解码，绕不开。
     ⇒ 只能在这儿（Python 直接拿原始字节）量，再经**命令行**给 CMake：命令行参数走
     Windows 的宽字符接口，不经过码页，CMake 内部拿到的就是正确的 UTF-8 串。
@@ -30,7 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = ROOT / "build" / "msvc_env.txt"
-# ★ 2026-11-09：VS 根不写死 —— `XRKIT_VS` → 常见安装目录探测 → 旧默认（最后兜底）。
+# VS 根不写死：XRKIT_VS → 常见安装目录探测 → 历史默认值兜底
 def _default_vs_root() -> Path:
     env = os.environ.get("XRKIT_VS")
     if env:

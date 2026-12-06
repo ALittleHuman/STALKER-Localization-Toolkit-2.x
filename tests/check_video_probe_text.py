@@ -117,11 +117,11 @@ def main() -> int:
             checks.append(("codec", got.get("codec") == expected["codec"]))
             checks.append(("w", int(got.get("w", 0)) == expected["w"]))
             checks.append(("h", int(got.get("h", 0)) == expected["h"]))
-            # ★ 结构：码率"缺失"与"0"不是一回事（缺 ⇒ -q:v 7；有 ⇒ -b:v）
+            # 码率缺失与 0 含义不同：缺失使用 -q:v 7，存在使用 -b:v
             checks.append(("has_vbr", got.get("has_vbr") == ("1" if expected["has_vbr"] else "0")))
             if expected["has_vbr"]:
                 checks.append(("vbr≈", abs(int(got.get("vbr", 0)) - expected["vbr"]) <= BITRATE_TOL))
-            # ★ VFR：avg 与 r 不同时，必须取 avg（否则 tbr 陷阱）
+            # VFR 下 avg 与 r 不同时应取 avg，避免 tbr 陷阱
             checks.append(("fps≈", abs(float(got.get("fps", 0)) - expected["fps"]) <= FPS_TOL))
         if expected["has_audio"]:
             checks.append(("acodec", got.get("acodec") == expected["acodec"]))
@@ -236,7 +236,7 @@ def main() -> int:
             problems.append("%s：插件四条件未降级（%s）" % (name, fields))
             print("  ✗ 插件 %s" % name)
 
-    # ── L1 边角（★ **合成 stderr，不是真机样本**；与上面的 L2 真样本分开列）──
+    # L1 边角使用合成 stderr，与上方 L2 真机样本分开
     #   ① avg 无效（只有 tbr）⇒ 必须回落 r_frame_rate；② 视频行没有 kb/s ⇒ has_vbr=0，
     #   走 -q:v 7 而不是 -b:v 0；③ fps/tbr 都无效 ⇒ 0，且不崩。
     import tempfile

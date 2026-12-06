@@ -1,37 +1,11 @@
 # -*- coding: utf-8 -*-
-"""P17-85 静态判据：`01 F-09` 的**可观测链**从引擎一路接到三处消费点（别断在任何一环）。
+"""DB 整包读可观测链接线判据。
 
-背景（为什么这条链需要一条"接线判据"）
---------------------------------------
-审计 `01 F-09` 要的是"大 DB 整文件读口径**可观测**"：既要知道**读了多少**，也要知道**为什么**。
-引擎半（`db.h` 的 `header_bytes`/`used_seek`/`whole_file_reason` ＋ `db.cpp` 的退回点写理由）
-P17-70 已落，CLI 半 P17-71 已落 —— **断在半路的是**：
+检查 overlay.cpp 填写诊断、engine_facade_impl.cpp 接收并传递出参、
+py_host.cpp 暴露三个键、fs_page.cpp 三处调用均传递出参并调用 note_package_read，
+以及 Python 夹具标记与 run_ci 预期表一致。
 
-```
-overlay.cpp :: package_entries()   ← 拿到 DbListing 之后**只搬 entries**，三个诊断当场丢掉
-  → engine_facade_impl.cpp          ← 门面这条 API 只有 (path, fallback, error)
-    → py_host.cpp                   ← Python dict 只有 entries/error
-    → fs_page.cpp                   ← 官方页根本不知道"这次是整包读的"
-```
-
-P17-85 把出参（`DbReadInfo*` / `FsPackageInfo*`，默认 `nullptr` ⇒ 既有调用点行为不变）一路接出来。
-本判据盯的就是"**这条链接头**"—— 它最容易出现的失败形状不是编译错误，而是：
-
-* 加了出参但**没人填**（`overlay.cpp` 忘了抄诊断 ⇒ 消费点永远收到"没退回"）；
-* 填了但**消费点没用**（界面不打、Python 不给键 ⇒ 等于没做）；
-* 官方页**三处调用点只改了一处**（"分两处各修一半"）。
-
-判据（五组，都能判红、自带反例自证）
-------------------------------------
-① `overlay.cpp`：DB 分支必须把 `listed` 的三个诊断抄进 `read_info`（且出参先清零）；
-② `engine_facade_impl.cpp`：实现必须**收下**出参并**填**它；
-③ `py_host.cpp`：dict 里必须有 `used_seek` / `header_bytes` / `whole_file_reason` 三个键；
-④ `fs_page.cpp`：**三处** `package_entries(` 调用**都**传了出参 ＋ 都调了 `note_package_read`
-   （判据按"调用点计数"对账，不是"出现过就算"）；
-⑤ Python 夹具（`tests/python_plugins_engine/engine_demo.py`）打了两条新标记
-   （`pkg_readinfo_keys` / `pkg_readinfo_quiet`），且 `run_ci.py` 的预期表里**要求它们是 1**。
-
-输出：`F09-READINFO ok …` / `F09-READINFO fail …`；退出码 0=绿 / 1=有断言不成立。
+输出 F09-READINFO ok 或 fail；退出码 0=通过，1=断言不成立。
 """
 
 from __future__ import annotations
@@ -56,7 +30,7 @@ RUN_CI = ROOT / "tests" / "run_ci.py"
 
 
 def strip_comments(text: str) -> str:
-    """查**代码**时先剥注释（本仓踩过：判据说明里引用旧代码 ⇒ 在自己身上假绿）。"""
+    """检查代码前先剥离注释，避免说明文字造成误判。"""
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
@@ -111,10 +85,7 @@ def audit_py_host(text: str) -> list:
 def audit_fs_page(text: str) -> list:
     problems = []
     code = strip_comments(text)
-    # ★ 数"**调用**"要减掉**定义**那一处 —— 本判据第一版用 `(?<![\\w:])` 想把 `FsPage::note_package_read(`
-    #   排掉，结果把 `efs::package_entries(` 这种**本该算**的调用也一起排掉了（同一条正则两种情形：
-    #   `efs::` 后面是**调用**、`FsPage::` 后面是**定义**）。改用"按行看是不是定义行"：
-    #   定义行的形状是"`<返回类型> FsPage::<名字>(`" ⇒ 出现两个词（类型 + 限定名）。
+    # 统计调用时需排除定义行：定义行形如 <返回类型> FsPage::<名字>(，含两个词。
     def is_definition(line: str) -> bool:
         # 定义行的形状：`<返回类型> <类>::<名字>(`，即限定名里带**类名**（`FsPage::…`），
         # 而且名字**不属于**任何命名空间（`efs::package_entries` 是调用、不是定义 ——
@@ -147,13 +118,11 @@ def audit_fs_page(text: str) -> list:
     if notes != 3:
         problems.append("fs_page.cpp：只有 %d 处**调用** `note_package_read(...)`（三处消费点各一处；"
                         "`FsPage::note_package_read` 那个定义不计）" % notes)
-    # ★★ P17-137（复审计 09 分册 ④）：**四态真值表必须在页面出口上兑现**。
-    #   修前 `if (used_seek) return false;` 在旧契约下正确，但 P17-127 之后
-    #   `used_seek == true` 还能配**非空理由**（＝按显式选定的格式直走 seek）⇒ 那条事实被吞掉。
+    # 四态真值表必须在页面出口兑现：used_seek 为真时理由也可能非空，不得被直接吞掉
     if re.search(r"if\s*\(\s*used_seek\s*\)\s*return\s+false\s*;", code):
         problems.append("fs_page.cpp：仍有**裸的** `if (used_seek) return false;` ⇒ "
                         "「显式选定格式直走 seek」（used_seek 且理由非空）会被吞掉"
-                        "（P17-137 / 复审计 ④）")
+                        "（显式选定格式直走 seek 的状态被吞掉）")
     if "未整包读（seek 解析）" not in code:
         problems.append("fs_page.cpp：缺「未整包读（seek 解析）」话术 ⇒ "
                         "`used_seek && 理由非空` 这一态**没有可见出口**")
@@ -191,8 +160,7 @@ def selfcheck() -> tuple:
                    '  out["header_bytes"] = info.header_bytes;\n'
                    '  out["whole_file_reason"] = info.whole_file_reason;\n'
                    '}\n')
-    # ★ P17-137：好样本必须**同时**有"整包读"与"未整包读（seek 解析）"两种话术，
-    #   且吞掉条件收紧成 `used_seek && whole_file_reason.empty()`。
+    # 好样本需同时具备整包读与未整包读两种话术，且条件收紧为 used_seek 且理由为空
     good_page = ("entries = efs::package_entries(a, b, error, registry_, &read_info);\n"
                  "note_package_read(QStringLiteral(\"列条目\"), read_info.header_bytes,"
                  " read_info.used_seek, read_info.whole_file_reason, raw);\n"
@@ -206,7 +174,7 @@ def selfcheck() -> tuple:
         ("好形状", 0, audit_overlay(good_overlay) + audit_facade_impl(good_impl)
          + audit_py_host(good_pyhost) + audit_fs_page(good_page)
          + audit_fixture(good_fixture, good_run_ci)),
-        ("出参没人填（修前形状）", 1,
+        ("出参无人填写", 1,
          audit_overlay("if (read_info != nullptr) *read_info = DbReadInfo{};\n")),
         ("门面实现收下不填", 1, audit_facade_impl(
             "/* fs_package_entries：x */\n"
@@ -220,9 +188,8 @@ def selfcheck() -> tuple:
             "note_package_read(x);\n")),
         ("夹具打了标记但没人判", 1, audit_fixture(
             good_fixture, '"pkg_readinfo_keys": "1",\n')),
-        # ★ P17-137：修前形状 —— 页面留着裸的 `if (used_seek) return false;`
-        #   且没有"未整包读（seek 解析）"话术 ⇒ 必须被抓（复审计 ④）
-        ("官方页把「显式格式直走 seek」吞掉（修前形状）", 1, audit_fs_page(
+        # 反例：页面保留裸 return false，且缺少未整包读话术
+        ("官方页吞掉显式格式直走 seek", 1, audit_fs_page(
             "entries = efs::package_entries(a, b, error, registry_, &read_info);\n"
             "note_package_read(x);\n" * 1
             + "note_package_read(y);\nnote_package_read(z);\n"

@@ -1,17 +1,7 @@
-// xrkit::shell —— **控件门面的 Qt 实现**（插件改装 P3：L1/L2 的宿主侧）。
-//
-// 口径（规格 §三「控件的操控必须至少支持现有的所有功能和观感」＋"补门面、不开口子"）：
-//   · 本文件**不另写一套控件语义**：`plugin_ui.cpp` 是控件语义的唯一实现（C ABI 的 `api.ui`
-//     与 Python 的 `api.ui` 走同一批函数），这里只做**三层转换**：
-//       ① 句柄：`void*` ↔ `stk_widget*`（都是 `QWidget*`，只是两边的类型别名）；
-//       ② 回调：`std::function` ↔ C ABI 的"裸函数指针 + user 指针"（用**进程级回调盒**保活）；
-//       ③ `std::string` ↔ `const char*`。
-//   · ★**L1 的装配承诺**：宿主负责排版 —— 造出来的控件自动落进父容器的纵向布局（`place()`），
-//     插件只描述"要什么控件"。显式 `pack()` 仍可用（它决定顺序/拉伸）。
-//   · 回调盒**刻意与进程同寿**（`new` 出去不删）：控件活多久它就得活多久，而"控件先死"这件事
-//     只能靠 Qt 的对象树；提前删盒＝回调里读悬垂。与 C ABI 侧的 `new PluginApiAdapter`
-//     同一条纪律（那份也是"活到进程结束"）。
-//   · 弹出式对话框（ask_*）会**阻塞**：只有用户点了才会走到（自检不走这条路径）。
+// 控件门面的 Qt 实现，负责句柄、回调和字符串的转换。
+// 控件语义由 plugin_ui.cpp 统一实现。
+// 宿主负责排版，控件自动放入父容器布局；回调盒与进程同寿。
+// ask_* 对话框会阻塞，只在用户触发时执行。
 
 #include "plugin_ui.h"
 #include "i18n.h"
@@ -66,20 +56,12 @@
 #include <unordered_map>
 #include <vector>
 
-// ★ 本文件所有符号都是**内部实现**（只有 `install_qt_ui_facade` 需要对外）⇒ 整个文件裹在
-//   匿名命名空间里（"内部"与"外壳命名空间"两层都保留）。
+// 除 install_qt_ui_facade 外，本文件符号均为内部实现。
 namespace xrkit::shell {
 namespace {
 
-// ★★ P17-83（接口契约批「`ask_*` 参数缺口」）：宿主侧**对话框参数的纯转换** —— 刻意做成
-//   **带名字的自由函数**（不是 lambda），就是为了让判据能**直接调**它们：参数映射
-//   （1.x `filetypes`/`initialdir` → Qt 过滤串 / 起点目录）是这条链上唯一有分支逻辑的部分，
-//   把它做成"发对话框才验得了"就等于没人验（自检不走阻塞路径）。
-//
-//   来源（1.x 契约，`toolkit_plugin_ui.py`）：
-//     `ask_open_file(parent, title, filetypes=None, initialdir="")`
-//     `ask_save_file(parent, title, initialdir="", initialfile="", filetypes=None)`
-//   `filetypes` 的形状是 tkinter 的 `[(说明, "*.ext *.ext2"), …]`（见 `filedialog` 文档）。
+// 对话框参数的纯转换函数。
+// filetypes 每行格式为“说明|模式1 模式2”，转换为 Qt 过滤串。
 QStringList qt_name_filters(const std::string& filetypes) {
     QStringList out;
     if (filetypes.empty()) return out;
@@ -88,7 +70,7 @@ QStringList qt_name_filters(const std::string& filetypes) {
                                                                      Qt::SkipEmptyParts);
     for (const QString& row : rows) {
         const int bar = row.indexOf(QLatin1Char('|'));
-        if (bar < 0) continue;   // 不成形的行**跳过**（不猜：猜出来的过滤串比没有更坏）
+        if (bar < 0) continue;   // 跳过格式不完整的行
         const QString label = row.left(bar).trimmed();
         const QString patterns = row.mid(bar + 1).trimmed();
         if (patterns.isEmpty()) continue;
@@ -97,7 +79,7 @@ QStringList qt_name_filters(const std::string& filetypes) {
     return out;
 }
 
-// 宿主记住的"上次选过的目录"（进程级；两个对话框共用一条）。空 ⇒ 交给 Qt 的默认起点。
+// 宿主记住的上次目录，两个对话框共用；为空时使用 Qt 默认起点。
 QString& last_dialog_dir() {
     static QString* instance = new QString();
     return *instance;
@@ -107,13 +89,12 @@ void widget_facade_remember_dir(const QString& dir) {
     if (!dir.isEmpty()) last_dialog_dir() = dir;
 }
 
-// 起点目录：显式给了就用它（且必须存在，否则 Qt 会落到别处、用户看到的与插件要的不一致）；
-// 没给就用宿主记住的上次目录；两者都没有 ⇒ 空串（Qt 默认起点）。
+// 计算对话框起点目录：优先显式目录，其次上次目录。
 QString qt_start_dir(const std::string& initialdir) {
     const QString wanted = QString::fromStdString(initialdir).trimmed();
     if (!wanted.isEmpty()) {
         if (QFileInfo(wanted).isDir()) return wanted;
-        return QFileInfo(wanted).absolutePath();   // 给的是文件 ⇒ 取它所在目录（1.x 同义）
+        return QFileInfo(wanted).absolutePath();   // 传入文件时取其所在目录
     }
     return last_dialog_dir();
 }
@@ -122,12 +103,8 @@ QString qt_start_dir(const std::string& initialdir) {
 
 const stk_ui* table() { return qt_plugin_ui(); }
 
-// ── P4 的几件宿主侧状态 ───────────────────────────────────────────────────────
-// 拖放目标的回调盒：`FileDropFilter` 的 handler 是**构造时**给的（没有 setter），所以先装一个
-// "转发到盒子里"的 handler，`drop_zone_on_drop` 再往盒子里填真正的回调。
-// ★ 盒与过滤器都**进程级保活**（与控件同寿；同 L1 回调盒的纪律）。
-// 任务壳消息回调盒（P12c-2）：与控件同寿（同 L1 回调盒的纪律）
-// 右键菜单回调盒（P13-2a）：与控件同寿（同 L1 回调盒的纪律）
+// 宿主侧回调盒状态，均与控件同寿。
+// 拖放过滤器先安装转发 handler，回调盒中再保存实际回调。
 struct MenuBox {
     std::function<void(const std::string&)> fn;
 };
@@ -146,16 +123,13 @@ std::map<void*, DropBox*>& drop_boxes() {
     return *instance;
 }
 
-// ★★ P17-82（接口契约批「本体拖入」，用户 2026-10-09 已拍板）：**插件造的 tree/list 上的拖放**。
-//   与 `DropBox` 是同一件事的两处落点，但分开登记 —— 语义不同（`drop_zone_on_drop` 只对
-//   `drop_zone` 造的容器有效），合表会让"给 tree 调 drop_zone_on_drop"变成静默无用。
-//   盒与过滤器都**进程级保活**（与控件同寿；同 L1 回调盒的纪律）。
+// 插件创建的树和列表使用独立的拖放回调表，与 drop_zone 分开登记。
 std::map<void*, DropBox*>& drag_boxes() {
     static std::map<void*, DropBox*>* instance = new std::map<void*, DropBox*>();
     return *instance;
 }
 
-// 给"插件造的 tree/list 句柄"登记落下回调（`nullptr` = 撤销，过滤器仍在、落下什么都不做）
+// 为树或列表句柄设置落下回调，传空回调表示撤销。
 void set_drag_handler(plug::UiHandle handle, std::function<void(const std::vector<std::string>&)> on_drop) {
     if (handle == nullptr) return;
     auto it = drag_boxes().find(handle);
@@ -163,11 +137,7 @@ void set_drag_handler(plug::UiHandle handle, std::function<void(const std::vecto
     it->second->handler = std::move(on_drop);
 }
 
-// 给树/列表**自动**装宿主那份拖放过滤器（唯一实现在 `drop_filter.h`）：
-//   · 落点选择：**树挂在树控件自己身上、列表挂在容器的子件 `VirtualList` 上** ——
-//     两件都是"Qt 会先派发给控件自己"的那种（QWidget 的拖放先走控件自己的
-//     `dragEnterEvent`/`dropEvent`，没 accept 才冒给父件）⇒ 挂在容器上收不到；
-//   · 容器与列表都在同一个句柄下 ⇒ 自检能顺着控件树找到过滤器并派发真事件（与 `drop_zone` 同款）。
+// 为树或列表安装拖放过滤器：树挂在树控件上，列表挂在 VirtualList 上。
 void attach_drag_drop(QWidget* target, plug::UiHandle handle) {
     if (target == nullptr || handle == nullptr) return;
     auto* box = new DropBox;   // 进程级保活
@@ -189,10 +159,7 @@ std::map<void*, TaskShell*>& task_shells() {
     return *instance;
 }
 
-// ★★ 2026-10-10（P17-1，审计 05 PLG-01）：任务壳登记表**会被工作线程读**。
-//   `ui.task_cancel_requested` 是跨线程只读白名单里的一员（插件 worker 要轮询取消位），
-//   它第一步就是拿 panel 句柄来这里查 TaskShell ⇒ 主线程插入（`task_panel` 建壳）与
-//   worker 查找会在同一张 std::map 上并发 ⇒ 必须加锁（修前是裸 map，靠"恰好没人并发"）。
+// 任务壳登记表会被工作线程读取，因此访问需要加锁。
 std::mutex& task_shells_mutex() {
     static std::mutex* instance = new std::mutex();
     return *instance;
@@ -204,7 +171,7 @@ TaskShell* task_of(plug::UiHandle panel) {
     return it == task_shells().end() ? nullptr : it->second;
 }
 
-// ★ P5：画布 → 视口（句柄是画布，视口是它的宿主；单线程访问）
+// 画布句柄到视口的映射，单线程访问
 std::map<void*, ScrollViewport*>& viewports() {
     static std::map<void*, ScrollViewport*>* instance = new std::map<void*, ScrollViewport*>();
     return *instance;
@@ -215,7 +182,7 @@ ScrollViewport* viewport_of(plug::UiHandle body) {
     return it == viewports().end() ? nullptr : it->second;
 }
 
-// 门面是在哪个线程装的，就以那个线程为"UI 线程"（`on_ui_thread` 的判据）
+// 安装门面的线程作为 UI 线程
 std::thread::id& ui_thread_id() {
     static std::thread::id instance;
     return instance;
@@ -223,24 +190,8 @@ std::thread::id& ui_thread_id() {
 
 stk_widget* wrap(QWidget* widget) { return reinterpret_cast<stk_widget*>(widget); }
 
-// ★★ S-01（第三方只读审计 2026-10-18）：**句柄活性注册表**。
-//
-// 修前事实（审计原话）：`alive` 的实现是 `unwrap(widget) != nullptr`，而 `unwrap` 就是
-//   `reinterpret_cast<QWidget*>` —— **QWidget 被销毁后指针不会变 null** ⇒ 插件缓存过句柄
-//   再问 `alive()` **永远得到 true**，随后解引用就是悬垂访问。
-//
-// 修法：**每个发出去的句柄都登记一个 `QPointer<QWidget>`** —— `QPointer` 在 QObject 析构时
-//   自动置空，所以"活没活"第一次有了真凭据。三处口径：
-//     · `handle_of()` ＝ 唯一的**发句柄**入口 ⇒ 在这里登记；
-//     · `unwrap()` ＝ 所有 L1/L2 方法取控件的**唯一**入口 ⇒ 已登记的句柄一旦死了就返回
-//       `nullptr`（于是 `set_text` 之类**返回失败而不是悬垂解引用**）；
-//     · `alive()` ＝ 已登记 ⇒ 看 `QPointer`；**没登记 ⇒ 按旧口径（非空）**。没登记的是
-//       宿主自己传进来的句柄（例如面板根），我们没参与它的生命周期，不能替它编一个结论。
-//
-// ★ 为什么不禁用"没登记"那条路：插件页的 builder 会收到宿主给的 parent 句柄，它不在本表里；
-//   若一律判死，插件对"我自己这页的根"调 `alive()` 会突然变 false —— 那是**新造的假**。
-// ★ 表不删死项：删了之后同一个悬垂句柄会退回"没登记 ⇒ 非空 ⇒ true"，正好把本修法抵消。
-//   代价是每个"曾经造出来过"的控件留一个 `QPointer`（十几字节），一个会话里可以忽略。
+// 句柄活性注册表：每个发出的句柄登记 QPointer，用于判断控件是否仍然存在。
+// 未登记的句柄按非空判断；已死亡条目保留，避免悬垂句柄回退为有效。
 std::unordered_map<plug::UiHandle, QPointer<QWidget>>& handle_registry() {
     static std::unordered_map<plug::UiHandle, QPointer<QWidget>>* instance =
         new std::unordered_map<plug::UiHandle, QPointer<QWidget>>();
@@ -250,12 +201,12 @@ std::unordered_map<plug::UiHandle, QPointer<QWidget>>& handle_registry() {
 bool handle_alive(plug::UiHandle handle) {
     if (handle == nullptr) return false;
     const auto it = handle_registry().find(handle);
-    if (it == handle_registry().end()) return true;   // 没登记（宿主自有句柄）⇒ 旧口径
+    if (it == handle_registry().end()) return true;   // 未登记句柄按非空处理
     return !it->second.isNull();
 }
 
 QWidget* unwrap(plug::UiHandle handle) {
-    // 已登记的句柄：死了就**当作没有**（这一句让 `set_text`/`get_text`/… 全部安全）
+    // 已登记句柄销毁后返回 nullptr
     if (handle != nullptr) {
         const auto it = handle_registry().find(handle);
         if (it != handle_registry().end() && it->second.isNull()) return nullptr;
@@ -271,14 +222,7 @@ plug::UiHandle handle_of(stk_widget* widget) {
     return handle;
 }
 
-// ★★ 2026-10-23（P5 实证）：宿主自己造的页容器也要"在册且活着"。
-//
-//   修前：容器的地址**从不登记** ⇒ 若它恰好复用某个已销毁门面控件的地址，
-//   `unwrap()` 就会把**活着的容器**判死（`root_stale=1` 那条 trace 抓到的就是这个）
-//   ⇒ `resolve_parent()` 返回 null ⇒ 该页所有控件无父 ⇒ 空页。
-//
-//   这里**覆盖写**（而不是"只登记不存在时"）：死项必须被活项替换掉，
-//   否则下一次复用同一地址还会被遮住。与 `handle_of` 同一张表、同一套语义。
+// 宿主创建的页容器也登记到句柄表，并覆盖已有条目。
 void adopt_host_widget(void* widget) {
     if (widget == nullptr) return;
     const plug::UiHandle handle = reinterpret_cast<plug::UiHandle>(widget);
@@ -311,15 +255,9 @@ QWidget* resolve_parent(plug::UiHandle parent) {
     QWidget* widget = unwrap(parent);
     QWidget* resolved = widget;
     if (resolved == nullptr) resolved = unwrap(plug::current_panel_root());
-    // ★ 2026-10-21（用户口径）：`place=-1` 那类红要分清是"scope root 错了"还是
-    //   "resolve_parent 返回 null" ⇒ 每次解析都记一条。
+    // 每次解析记录 trace，区分根地址和句柄状态。
     {
         QWidget* root = unwrap(plug::current_panel_root());
-        // ★ 2026-10-23（P5 判决性实验）：把"根地址在不在句柄表里 / 是否已死"**分开记**。
-        //   页容器是 `new QWidget` 造的、**从未登记** ⇒ 正常情况下 `root_in_reg=0`；
-        //   一旦 `root_in_reg=1 && root_stale=1`，就说明这个地址被某个**已销毁的门面控件**
-        //   占用过（地址复用）⇒ `unwrap()` 把活着的容器判死 ⇒ 控件无父 ⇒ `place_null`
-        //   ⇒ `anything_built=false` ⇒ 占位页 ⇒ P5 红。这条 trace 只观测，不改行为。
         const plug::UiHandle raw_root = plug::current_panel_root();
         bool root_in_reg = false;
         bool root_stale = false;
@@ -345,18 +283,8 @@ QWidget* resolve_parent(plug::UiHandle parent) {
     return resolved;
 }
 
-// ★ L1 的"装配"承诺：**宿主负责排版**。插件只描述"要一个 label"，不该被要求自己 pack ——
-//   所以造出来的控件会自动按宿主规范落进父容器的**纵向布局**（没有就建一个，边距/间距由宿主定）。
-//   显式 `pack()` 仍然可用（那时控件只是被移到调用者指定的位置/顺序）。
-//
-// ★★ P16-2c：**"标签 + 输入框"要成组为"字段行"**（与内置六页**同一条**机制：
-//   `DropZones::attach_row()` 打 `field_row` 名字 + 同一套主题规则 + 拖文件落进本行输入框）。
-//   修前门面只是**逐个控件纵排** ⇒ 插件页根本没有"字段行"容器，三个后果：
-//     ① 用户面：内置页可以把文件拖到"标签+输入框"那一行上，插件页不行（观感/能力不对等）；
-//     ② 主题面：`QWidget#field_row { background: transparent; }` 那条规则对插件页永远不生效；
-//     ③ 判据面：包内自检「⑭ 标签背后不许有深灰底板」扫 `field_row` ⇒ 候选集为 0 ⇒ 红
-//        （它**自带"候选集空就红"的自证**，所以不许靠删自证变绿）。
-//   ⇒ 正确的修法是**宿主把行容器真的给插件页**（这里），**不是**改判据。
+// 宿主负责排版，控件自动放入父容器纵向布局。
+// 标签和输入框组合为 field_row，与内置页使用同一套机制。
 bool is_field_input(QWidget* widget) {
     // 与 `DropZones::attach_row` 的处理器同一类：只认"能装一行文本路径"的输入框
     return qobject_cast<QLineEdit*>(widget) != nullptr;
@@ -364,9 +292,7 @@ bool is_field_input(QWidget* widget) {
 
 void place(QWidget* parent, QWidget* child) {
     if (parent == nullptr || child == nullptr) {
-        // ★ 2026-10-23（P5 判决性实验）：**空父静默返回**是"空页无痕"的唯一出口。
-        //   修前这里一行痕迹都没有 ⇒ 看起来像"控件根本没造"。现在记一条，
-        //   才能把"造了但没挂上"与"没造出来"分开。只观测，不改行为。
+        // 空父时记录 trace，区分未创建和创建后未挂载。
         const plug::UiHandle raw_root = plug::current_panel_root();
         bool root_stale = false;
         if (raw_root != nullptr) {
@@ -435,7 +361,7 @@ void place(QWidget* parent, QWidget* child) {
             .toStdString());
 }
 
-// ── 回调盒（保活 + 把 std::function 变成 C ABI 要的"裸函数指针 + user"）────────
+// 回调盒：保活 std::function，并转换为 C ABI 的函数指针加 user 指针。
 struct ClickBox {
     std::function<void()> fn;
 };
@@ -448,7 +374,7 @@ struct ChangeBox {
 
 template <typename T>
 T* keep(std::unique_ptr<T> box) {
-    // ★ 进程级保活（故意不释放，见文件头）；容器本身是静态的，避免静态析构顺序问题。
+    // 回调盒与进程同寿，容器为静态对象以规避析构顺序问题。
     static std::vector<std::unique_ptr<T>>* kept = new std::vector<std::unique_ptr<T>>();
     kept->push_back(std::move(box));
     return kept->back().get();
@@ -524,7 +450,7 @@ const plug::UiFacade kQtFacade = {
     [](plug::UiHandle widget, std::function<void(const std::string&)> on_change) {
         auto* edit = qobject_cast<QLineEdit*>(unwrap(widget));
         if (edit == nullptr) return;
-        // ★ 回调盒与控件同寿（同本文件口径）：`new` 出去不删，靠 Qt 对象树收尾
+        // 回调盒与控件同寿，由 Qt 对象树负责收尾
         auto* box = new std::function<void(const std::string&)>(std::move(on_change));
         QObject::connect(edit, &QLineEdit::textChanged, edit,
                          [box](const QString& text) {
@@ -558,9 +484,7 @@ const plug::UiFacade kQtFacade = {
        const std::string& placeholder, int width) {
         QWidget* host = resolve_parent(parent);
         auto* box = keep(std::make_unique<ChangeBox>(ChangeBox{std::move(on_file)}));
-        // ★★ P17-91：width **照契约如实传下去**（修前硬写 0 ⇒ 第三方传的宽度静默丢掉）。
-        //   C ABI 第 8 条本来就有这个槽位，`plugin_ui.cpp` 里 `width > 0 ⇒ setMaximumWidth(px(width))`
-        //   也早就实现好了 —— 缺的只是这条接线。
+        // width 按契约传入，大于 0 时设置最大宽度。
         stk_widget* created = table()->drop_box(nullptr, wrap(host), on_file_trampoline, box,
                                                 placeholder.c_str(), width);
         place(host, unwrap(created));
@@ -588,9 +512,7 @@ const plug::UiFacade kQtFacade = {
         place(host, bar);
         return handle_of(wrap(bar));
     },
-    /* set_progress：设值 —— ★**门面自己夹到 0–100**。
-       （判据现场：`QProgressBar::setValue` 对越界值**不改也不夹**（留旧值），与
-        `QAbstractSlider` 的行为不同 ⇒ 口径不能"托付给 Qt 版本"，必须我们自己定死。） */
+    /* set_progress：设置进度值并夹取到 0 到 100 */
     [](plug::UiHandle widget, int percent) {
         if (auto* bar = qobject_cast<QProgressBar*>(unwrap(widget))) {
             bar->setValue(std::clamp(percent, 0, 100));
@@ -638,20 +560,15 @@ const plug::UiFacade kQtFacade = {
             if (combo->count() > 0) combo->setCurrentIndex(0);
         }
     },
-    /* alive：**真的判活**（S-01：已登记句柄看 QPointer；未登记的宿主句柄按旧口径非空） */
+    /* alive：已登记句柄查询 QPointer，未登记句柄按非空判断 */
     [](plug::UiHandle widget) { return handle_alive(widget); },
-    /* log_append：宿主日志栏。装配时由外壳接上（`install_qt_ui_facade` 的 log_sink），
-       这样引擎层不必认识 Hub。 */
+    /* log_append：由外壳安装的日志 sink 处理 */
     nullptr,
     /* ask_yes_no */
     [](const std::string& title, const std::string& message) {
         return table()->ask_yes_no(nullptr, title.c_str(), message.c_str()) != 0;
     },
-    /* ask_open_file：`ask_open_file(title, filetypes, initialdir)`。
-       ★★ P17-83（接口契约批「`ask_*` 参数缺口」）—— 1.x 的契约是
-       `ask_open_file(parent, title, filetypes=None, initialdir="")`（`toolkit_plugin_ui.py:327`），
-       2.x 原先只收 `title` ⇒ 插件的三个参数**静默丢掉**。现在收下并按 1.x 语义用起来：
-       `filetypes` 转成 Qt 过滤串、`initialdir` 当起点（空 ⇒ 用宿主记住的上次目录）。 */
+    /* ask_open_file：使用 filetypes 过滤和 initialdir 起点打开文件选择框 */
     [](const std::string& title, const std::string& filetypes, const std::string& initialdir) {
         QFileDialog dialog(nullptr, QString::fromStdString(title));
         dialog.setFileMode(QFileDialog::ExistingFile);
@@ -664,9 +581,7 @@ const plug::UiFacade kQtFacade = {
         widget_facade_remember_dir(QFileInfo(picked.front()).absolutePath());
         return picked.front().toStdString();
     },
-    /* ask_save_file：`ask_save_file(title, filetypes, initialdir, initialfile)`（1.x `:336` 同参）。
-       ★ 起点与默认文件名的取法：`initialdir` 空 ⇒ 宿主记住的上次目录；`initialfile` 非空 ⇒
-       预填文件名（`selectFile` 用**绝对路径**，Qt 才会同时把目录与名字都摆好）。 */
+    /* ask_save_file：initialfile 非空时预填绝对路径文件名 */
     [](const std::string& title, const std::string& filetypes, const std::string& initialdir,
        const std::string& initialfile) {
         QFileDialog dialog(nullptr, QString::fromStdString(title));
@@ -684,13 +599,13 @@ const plug::UiFacade kQtFacade = {
         widget_facade_remember_dir(QFileInfo(picked.front()).absolutePath());
         return picked.front().toStdString();
     },
-    /* ask_directory：门面**新能力**（C ABI 那张表没有目录选择）—— 宿主弹自己的目录对话框 */
+    /* ask_directory：宿主目录选择对话框 */
     [](const std::string& title) {
         const QString picked =
             QFileDialog::getExistingDirectory(nullptr, QString::fromStdString(title));
         return picked.toStdString();
     },
-    /* pick_font：**字库选择器**（宿主唯一一份 `font_picker.cpp`）—— 非模态 + 回调 */
+    /* pick_font：使用宿主的字库选择器，非模态并回调结果 */
     [](const std::string& current, std::function<void(const std::string&)> on_picked) {
         QDialog* dialog = xrkit::shell::make_font_picker(
             nullptr, QString::fromStdString(current), nullptr,
@@ -699,13 +614,13 @@ const plug::UiFacade kQtFacade = {
             });
         if (dialog != nullptr) dialog->show();
     },
-    /* open_path：在文件管理器里打开一个路径（宿主实现；C++ 页走 QDesktopServices） */
+    /* open_path：使用系统默认方式打开路径 */
     [](const std::string& path) {
         if (path.empty()) return false;
         return QDesktopServices::openUrl(
             QUrl::fromLocalFile(QString::fromStdString(path)));
     },
-    /* context_menu：宿主渲染右键菜单（自定义菜单策略 + `exec`），选中回调给标签原文 */
+    /* context_menu：宿主渲染右键菜单，选中后回调标签文本 */
     [](plug::UiHandle widget, const std::vector<std::string>& labels,
        std::function<void(const std::string&)> on_choose) {
         QWidget* target = unwrap(widget);
@@ -717,19 +632,13 @@ const plug::UiFacade kQtFacade = {
                              QMenu menu(target);
                              for (const std::string& label : labels) {
                                  QAction* action = menu.addAction(QString::fromStdString(label));
-                                 // ★ 接 **action 自己的 `triggered`**（不是 `exec()` 的返回值）：
-                                 //   `exec()` 只在"用户点菜单项"那条路径上返回被选项，程序里
-                                 //   `trigger()` 或 `close()` 都会让它返回 nullptr ⇒ 用返回值接回调
-                                 //   会**静默丢事件**（判据现场就是这样空的）。
+                                 // 连接 action 的 triggered，不依赖 exec 返回值
                                  QObject::connect(action, &QAction::triggered, target,
                                                   [box, label] {
                                                       if (box->fn) box->fn(label);
                                                   });
                              }
-                             // ★ P13-2a-2：把「其它插件注册的右键命令」追加进来
-                             //   （与内置六页**共用** `append_registry_context_items`；
-                             //    `when` 用**当次**的 context 判定 —— 插件页目前给空 context，
-                             //    因为「页面实时 context」是内置六页才有的东西，如实登记）
+                             // 追加其它插件注册的右键命令，与内置页共用实现
                              append_registry_context_items(
                                  &menu, plug::current_page_registry(),
                                  plug::current_page_id(), xrkit::plugin::Context(), target);
@@ -757,9 +666,8 @@ const plug::UiFacade kQtFacade = {
             board->setText(QString::fromStdString(text));
         }
     },
-    // ── ★★ P4：重型 L2 第一批（虚拟列表 / 日志视图 / 拖放目标 / 任务壳 / 线程判定）──
-    // 为什么这几件**可以**在门面实现里直接碰 Qt（而 L1 那 18 个不行）：L1 是对既有控件语义的
-    // 转发（唯一实现必须是 `plugin_ui.cpp`）；这里几件是**新能力**（行列表 / 日志视图 / 拖放区 /
+    // 重型 L2 能力：虚拟列表、日志视图、拖放目标、任务壳和线程判定。
+    // L1 转发既有控件语义，L2 提供新能力，因此 L2 可以直接使用 Qt。
     // 任务壳的表内方法），宿主此前没有对外入口 ⇒ 实现在外壳这一层，且只碰宿主自己的组件。
     /* list：容器 + `VirtualList` 子件（**单列文本**；多列/三态勾选/行尾✕ 随 TreeView 批）。
        句柄＝容器本身（`pack` 用得上），列表用 objectName 找回来。 */
@@ -771,17 +679,13 @@ const plug::UiFacade kQtFacade = {
         auto* layout = new QVBoxLayout(container);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(view);
-        // ★★ P17-82：列表**造出来就自动接拖放**（句柄＝容器；过滤器挂在列表本人身上 ——
-        //   列表没 accept 的拖放**不会**冒给父件的过滤器，挂在容器上收不到）。
+        // 列表创建后自动安装拖放过滤器，过滤器挂在列表控件上。
         plug::UiHandle handle = handle_of(wrap(container));
         attach_drag_drop(view, handle);
         place(host, container);
         return handle;
     },
-    /* list_self_scrolling（★P16-3b-2 控件下限 #3）：**内置页同款的「自带滚动的长列表区」**
-       —— 容器 + `ScrollViewport` + **`VirtualList` 当 body**（画布＝列表本人）+
-       `set_self_scrolling_body(true)`（画布几何＝视口，对照表 9.12）+ 条子值自动交回列表。
-       插件一行都不用写；与内置页（转换页/文本页的行列表）**同一条路**。 */
+    /* list_self_scrolling：自带滚动的长列表区，由容器、视口和 VirtualList 组成 */
     [](plug::UiHandle parent, int min_body_height) {
         QWidget* host = resolve_parent(parent);
         auto* container = new QWidget;
@@ -790,23 +694,20 @@ const plug::UiFacade kQtFacade = {
         auto* viewport = new ScrollViewport(container);
         auto* view = new VirtualList;
         if (min_body_height > 0) viewport->set_min_body_height(min_body_height);
-        viewport->set_body(view);                       // ★ 画布＝列表本人
-        viewport->set_self_scrolling_body(true);        // ★ 不挪画布；几何＝视口
+        viewport->set_body(view);                       // 画布为列表本身
+        viewport->set_self_scrolling_body(true);        // 画布不移动，几何等于视口
         viewport->set_fit(ScrollViewport::Fit::Content);
         viewport->set_offset_delegate([view](int value) { view->set_scroll_top(value); });
         layout->addWidget(viewport);
-        // ★ 返回的是**容器**句柄 ⇒ 也要能对它用 `viewport_*` 那批（否则插件拿不到
-        //   `viewport_can_scroll/viewport_scroll_top/viewport_sync`，等于只有「能滚」却「问不到」）。
+        // 容器句柄同时登记视口，使 viewport_* 接口可用。
         viewports()[reinterpret_cast<void*>(container)] = viewport;
-        // ★★ P17-82：自带滚动那种也一样（过滤器挂在**列表本人**身上）
+        // 自带滚动列表同样安装拖放过滤器
         plug::UiHandle handle = handle_of(wrap(container));
         attach_drag_drop(view, handle);
         place(host, container);
         return handle;
     },
-    /* button_on_menu（★P16-3c 控件下限 #1）：**按钮的左键动作菜单** ——
-       语义＝1.x 的「动作」；用 `QPushButton::setMenu`（Qt 原生行为＝**左键点按钮即弹**）。
-       与 `context_menu`（右键）是两条不同的路：这条挂在**按钮**上、回调给**下标**。 */
+    /* button_on_menu：按钮左键动作菜单，回调返回菜单项下标 */
     [](plug::UiHandle button, const std::vector<std::string>& items,
        std::function<void(int)> on_choice) {
         auto* widget = qobject_cast<QPushButton*>(unwrap(button));
@@ -823,7 +724,7 @@ const plug::UiFacade kQtFacade = {
                          QStringLiteral("menu_id=button_on_menu actions=%1")
                              .arg(items.size())
                              .toStdString());
-        // ★ 菜单**构建时**捕获页（这之后页上下文可能被还原）
+        // 在菜单构建时捕获页面上下文
         const std::string menu_page = xrkit::plugin::current_page_id();
         notify_menu_ready("button_on_menu", static_cast<int>(items.size()), menu_page.c_str());
         trace_page_event("menu_ready",
@@ -846,15 +747,13 @@ const plug::UiFacade kQtFacade = {
         if (view == nullptr) return;
         view->set_row_count(rows);
         view->refresh();
-        // ★★ P16-3b-2：**自带滚动那种**（`list_self_scrolling` 造的：视口是**容器的子件**、
-        //   列表是 body）⇒ 直接把内容总高交给它（条子量程）；下面那圈「找祖先」对它无效。
+        // 自带滚动列表直接更新内部视口的内容高度
         if (auto* inner = container->findChild<ScrollViewport*>()) {
             inner->set_min_body_height(view->content_height());
             inner->sync_layout();
             return;
         }
-        // ★★ P5：列表变长了 ⇒ 把"内容总高"交给**祖先里的宿主视口**（3.3：内容高不许用请求高度顶）。
-        //   这一步让"插件页里放一个长列表"**自动滚得动**，插件一句都不用写。
+        // 将内容高度交给最近的祖先视口，使长列表自动可滚动。
         for (QWidget* ancestor = container->parentWidget(); ancestor != nullptr;
              ancestor = ancestor->parentWidget()) {
             if (auto* viewport = qobject_cast<ScrollViewport*>(ancestor)) {
@@ -864,7 +763,7 @@ const plug::UiFacade kQtFacade = {
             }
         }
     },
-    /* list_set_row_text（★L2.5：宿主只在**可见行**上问插件要文本 —— 10.3 同族） */
+    /* list_set_row_text：仅对可见行请求行文本 */
     [](plug::UiHandle list, std::function<std::string(int)> provider) {
         QWidget* container = unwrap(list);
         if (container == nullptr) return;
@@ -932,8 +831,7 @@ const plug::UiFacade kQtFacade = {
             view->set_on_activate(std::move(on_activate));
         }
     },
-    /* list_on_drop（★★ P17-82「本体拖入」）：本机文件/目录落到这个列表上 ⇒ 回调收路径列表
-       （过滤器是造列表时就装好的那一份；这里只填"收到之后干什么"） */
+    /* list_on_drop：设置列表的拖放回调，接收路径列表 */
     [](plug::UiHandle list, std::function<void(const std::vector<std::string>&)> on_drop) {
         set_drag_handler(list, std::move(on_drop));
     },
@@ -977,9 +875,8 @@ const plug::UiFacade kQtFacade = {
         auto* label = new QLabel(QString::fromStdString(hint), container);
         label->setWordWrap(true);
         layout->addWidget(label);
-        auto* box = new DropBox;   // 进程级保活（与控件同寿，见文件头那条纪律）
-        // ★ 过滤器**挂在容器上**（父子关系＝生命周期）：容器没了过滤器就没了，
-        //   自检也能顺着控件树找到它去派发真事件（`findChild<FileDropFilter*>`）。
+        auto* box = new DropBox;   // 与控件同寿
+        // 过滤器挂在容器上，随容器生命周期结束。
         box->filter = new FileDropFilter(
             [box](const QStringList& paths) {
                 if (box->handler == nullptr) return;
@@ -1016,9 +913,7 @@ const plug::UiFacade kQtFacade = {
     [](plug::UiHandle panel, const std::string& title,
        std::function<void(plug::UiFacade::TaskProgress, plug::UiFacade::TaskMessage)> worker) {
         TaskShell* shell = task_of(panel);
-        // ★★ 2026-10-23（用户口径）：`task_run` 失败要能分清三种原因 ——
-        //   `shell_found=0`（面板句柄没注册/页被重建）、`running_before=1`（复位竞态）、
-        //   `worker_null=1`（Python worker 不可调用）。
+        // task_run 失败时记录 shell_found、running_before 和 worker_null。
         if (shell == nullptr || !worker) {
             trace_page_event(
                 "task_run",
@@ -1039,7 +934,7 @@ const plug::UiFacade kQtFacade = {
                            worker([progress](int percent) { progress(percent); },
                                   [message](const std::string& text) { message(text); });
                        });
-        // ★ 2026-10-23：把**真实返回值**补进读数（原来只记 `ret=?`，判断不了闸门）。
+        // 记录真实返回值
         trace_page_event(
             "task_run_result",
             QStringLiteral("ret=%1 running_after=%2").arg(ok ? 1 : 0).arg(
@@ -1062,9 +957,7 @@ const plug::UiFacade kQtFacade = {
         TaskShell* shell = task_of(panel);
         return shell != nullptr && shell->cancel_requested();
     },
-    /* task_on_message：**回主线程的消息回调**透给插件。
-       ★ 壳保证：worker 里 `message(...)` 之后**排队回主线程**再调它 ⇒ 回调里可以碰控件。
-       这是插件页"干完活刷新界面"的合法通道（worker 里碰控件违反契约 —— xml 页初版就踩过）。 */
+    /* task_on_message：消息回调排队回主线程执行，回调中可以操作控件 */
     [](plug::UiHandle panel, std::function<void(const std::string&)> handler) {
         TaskShell* shell = task_of(panel);
         if (shell == nullptr) return;
@@ -1073,18 +966,11 @@ const plug::UiFacade kQtFacade = {
             if (box->fn) box->fn(text.toStdString());
         });
     },
-    /* on_ui_thread：**以 Qt 为准** —— 跑事件循环的那个线程就是 UI 线程。
-       ★★ 2026-10-21（用户指出的结构性问题）：修前是 `this_thread::get_id() == ui_thread_id()`，
-       而 `ui_thread_id()` 在**第一次主线程装配之前**是默认构造的 id ⇒ 那时候任何真实线程 id
-       都判 false ⇒ 插件页的 `ui.*` 整页被拒 ⇒ 落占位页（**随执行顺序漂**）。
-       现在不再依赖"谁先装配"：没 app 就放行（判不了 ≠ 拒绝），有 app 就比 `app->thread()`。 */
+    /* on_ui_thread：以 Qt 事件循环线程为 UI 线程；没有应用实例时返回 true */
     []() {
         QCoreApplication* app = QCoreApplication::instance();
         if (app == nullptr) return true;
-        // ★★ 2026-10-21 加固：**两道都要过**。只比 `QThread::currentThread()` 会在
-        //   非 Qt 线程被 Qt "收养" 时给出 QThread 包装对象，某些时序下会与 app->thread() 相等
-        //   （实测出现过「工作线程里调 ui.label 没有被拒」）。所以再加一道**原始 std::thread::id**
-        //   比对：`ui_thread_id()` 只在主线程装配时登记。
+        // 同时比较 QThread 和 std::thread::id，避免非 Qt 线程被误判为 UI 线程。
         const bool same_qthread = QThread::currentThread() == app->thread();
         const bool same_std = (ui_thread_id() == std::thread::id())
                                   ? same_qthread
@@ -1105,9 +991,8 @@ const plug::UiFacade kQtFacade = {
             app, [fn = std::move(fn)]() mutable { fn(); }, Qt::QueuedConnection);
         return true;
     },
-    // ── ★★ P5：重型 L2 第二批（滚动视口 / 可分栏）──────────────────────────────
-    /* viewport：宿主造「容器 + ScrollViewport + 画布」，**句柄＝画布**（插件往它里面 pack）。
-       条子只由宿主造（口径 1.6）；`min_body_height` 由调用方给（口径 3.3）。 */
+    // 滚动视口和可分栏
+    /* viewport：创建容器、ScrollViewport 和画布，句柄指向画布 */
     [](plug::UiHandle parent, int min_body_height) {
         QWidget* host = resolve_parent(parent);
         auto* container = new QWidget;
@@ -1126,7 +1011,7 @@ const plug::UiFacade kQtFacade = {
         place(host, container);
         return handle_of(wrap(body));
     },
-    /* viewport_fit_content：true = Content（静态内容，1.x 3.2） */
+    /* viewport_fit_content：设置静态内容适配模式 */
     [](plug::UiHandle body, bool content_fit) {
         if (ScrollViewport* viewport = viewport_of(body)) {
             viewport->set_fit(content_fit ? ScrollViewport::Fit::Content
@@ -1155,13 +1040,9 @@ const plug::UiFacade kQtFacade = {
         ScrollViewport* viewport = viewport_of(body);
         return viewport == nullptr ? 0 : viewport->offset_vertical();
     },
-    // ── ★★ P5：可分栏：**`QSplitter`（产品真实用的那个）** ──────────────────────
-    // ★ 这一处被门禁 3-8 当场纠正过：我第一版用了 `SplitPane`，而那个类**只作自检夹具**保留
-    //   （门禁锁着：产品路径不许引用它），产品分栏用的是 `QSplitter`（fs 页 `fs_split_list_tree`）。
-    //   口径就此对齐：**门面必须暴"页面在用的那个控件"的能力**，否则"对等性"是假的。
-    //   · `setOpaqueResize(false)` ＝ 用户 2026-09-21 要的"拖动期不实时移动、松手一次重排"；
-    //   · 每格上限/是否可收起/收起态都落在**格容器**上（QSplitter 按子控件的 min/max 分配）。
-    /* split：造一个可分栏（面板）容器 */
+    // 可分栏使用 QSplitter，与产品页面保持一致。
+    // 拖动时不实时重排，松手后一次布局；每格上限和收起状态由格容器控制。
+    /* split：创建可分栏容器 */
     [](plug::UiHandle parent, bool horizontal) {
         QWidget* host = resolve_parent(parent);
         auto* split = new QSplitter(horizontal ? Qt::Horizontal : Qt::Vertical);
@@ -1201,10 +1082,7 @@ const plug::UiFacade kQtFacade = {
             cell->setMaximumHeight(max_size > 0 ? max_size : QWIDGETSIZE_MAX);
         }
     },
-    /* split_set_collapsed：完全收起 —— **hide 掉那一格**。这是 QSplitter 的正法：隐藏的子件
-       被当作 0 尺寸、空间全给别的格，`show()` 时它自己还原原来的大小。
-       ★ 别用"把 sizes 压到 0"：那会被 `minimumSizeHint` 顶回去（本批自检第一次就是这么红的：
-       `setSizes` 之后第 3 格仍是 239 px）。 */
+    /* split_set_collapsed：通过隐藏格来收起，恢复显示时还原尺寸 */
     [](plug::UiHandle split, int index, bool collapsed) {
         auto* splitter = qobject_cast<QSplitter*>(unwrap(split));
         if (splitter == nullptr || index < 0 || index >= splitter->count()) return;
@@ -1212,7 +1090,7 @@ const plug::UiFacade kQtFacade = {
         if (cell == nullptr) return;
         cell->setVisible(!collapsed);
     },
-    /* split_is_collapsed：显式隐藏（`isHidden()` 与"布局跑没跑"无关 —— 未 show 也能判） */
+    /* split_is_collapsed：使用 isHidden 判断收起状态 */
     [](plug::UiHandle split, int index) {
         auto* splitter = qobject_cast<QSplitter*>(unwrap(split));
         if (splitter == nullptr || index < 0 || index >= splitter->count()) return false;
@@ -1224,8 +1102,7 @@ const plug::UiFacade kQtFacade = {
         auto* splitter = qobject_cast<QSplitter*>(unwrap(split));
         return splitter == nullptr ? 0 : splitter->count();
     },
-    /* split_sash_pos：第 index 条分隔条的位置（-1 = 没有）。用**累计尺寸**算 —— 不依赖
-       "分隔条自己有没有被布局出来"，离屏/未 show 时也能判。 */
+    /* split_sash_pos：用累计尺寸计算分隔条位置，-1 表示不存在 */
     [](plug::UiHandle split, int index) {
         auto* splitter = qobject_cast<QSplitter*>(unwrap(split));
         if (splitter == nullptr || index < 0 || index + 1 >= splitter->count()) return -1;
@@ -1234,7 +1111,7 @@ const plug::UiFacade kQtFacade = {
         for (int i = 0; i <= index && i < sizes.size(); ++i) pos += sizes.at(i);
         return pos;
     },
-    // ── ★★ P6：树（多列 / 懒建 / 展开态 / 过滤计数 / 三态勾选）────────────────────
+    // 树：多列、懒建、展开态、过滤计数和三态勾选
     // 语义全在 `facade_tree.{h,cpp}`（宿主唯一的实现），这里只做句柄与参数转换。
     /* tabs：标签页容器（fs 页「解包 / 封包」两标签） */
     [](plug::UiHandle parent) {
@@ -1277,13 +1154,13 @@ const plug::UiFacade kQtFacade = {
         QWidget* host = resolve_parent(parent);
         auto* tree = new FacadeTree;
         tree->set_columns(columns);
-        // ★★ P17-82：树也**造出来就自动接拖放**（挂树控件本人；理由同列表那一处）
+        // 树创建后自动安装拖放过滤器
         plug::UiHandle handle = handle_of(wrap(tree));
         attach_drag_drop(tree, handle);
         place(host, tree);
         return handle;
     },
-    /* tree_set_columns：换列声明（表头 + 列宽）—— 与 `FacadeTree` 同一份列策略 */
+    /* tree_set_columns：更新列声明和列宽 */
     [](plug::UiHandle tree, const std::vector<plug::UiFacade::TreeColumn>& columns) {
         if (auto* facade = qobject_cast<FacadeTree*>(unwrap(tree))) {
             facade->set_columns(columns);
@@ -1300,7 +1177,7 @@ const plug::UiFacade kQtFacade = {
             facade->set_children(parent_key, nodes);
         }
     },
-    /* tree_on_action：行尾动作（fs 页的 ✕）—— 与 fs 页**共用**一份委托 */
+    /* tree_on_action：设置行尾动作标记和回调 */
     [](plug::UiHandle tree, const std::string& mark,
        std::function<void(const std::string&)> on_action) {
         if (auto* facade = qobject_cast<FacadeTree*>(unwrap(tree))) {
@@ -1308,7 +1185,7 @@ const plug::UiFacade kQtFacade = {
             facade->set_on_action(std::move(on_action));
         }
     },
-    /* tree_clear */
+    /* tree_clear：清空树 */
     [](plug::UiHandle tree) {
         if (auto* facade = qobject_cast<FacadeTree*>(unwrap(tree))) facade->clear_all();
     },
@@ -1399,12 +1276,11 @@ const plug::UiFacade kQtFacade = {
             facade->set_on_click(std::move(on_click));
         }
     },
-    /* tree_on_drop（★★ P17-82「本体拖入」）：本机文件/目录落到这棵树上 ⇒ 回调收路径列表
-       （与 `list_on_drop` **同一个机制、同一份过滤器实现**） */
+    /* tree_on_drop：设置树的拖放回调，与 list_on_drop 共用实现 */
     [](plug::UiHandle tree, std::function<void(const std::vector<std::string>&)> on_drop) {
         set_drag_handler(tree, std::move(on_drop));
     },
-    // ── ★★ 2026-10-26（用户：「纯补门面」P2）三件原语 ────────────────────
+    // 补充的三件基础原语
     /* set_visible：条件显隐 */
     [](plug::UiHandle widget, bool visible) {
         if (QWidget* target = unwrap(widget)) target->setVisible(visible);
@@ -1522,9 +1398,7 @@ bool ask_network_permission_qt(const QPointer<QWidget>& anchor, const std::strin
 }  // namespace
 
 void install_qt_ui_facade(std::function<void(const std::string&)> log_sink, const void* owner) {
-    // ★★ 2026-10-21（用户口径）：**只有主线程的装配才设置 sink**。
-    //   修前每个 Hub（含自检里在工作线程构造的）都会覆盖这个进程级 sink ⇒
-    //   ① 后装配的 Hub 抢走日志；② 前一个 Hub 析构后 sink 里留着悬垂 `this`。
+    // 只有主线程装配时才设置日志 sink，避免多个 Hub 互相覆盖。
     QCoreApplication* app = QCoreApplication::instance();
     const bool on_main = app == nullptr || QThread::currentThread() == app->thread();
     if (on_main) {

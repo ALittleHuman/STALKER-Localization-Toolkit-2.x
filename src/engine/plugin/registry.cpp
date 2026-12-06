@@ -1,6 +1,6 @@
 #include "xrkit/engine/plugin/registry.h"
 
-// ★ S-05：随机 token / 哈希 / atexit / 进程探活
+// 随机 token、哈希、进程退出清理和进程探活所需的头文件。
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -78,14 +78,7 @@ bool when_ok(const WhenSpec& when, const Context& context) {
 
 namespace {
 
-// ══ 槽位表（决策 1「C ABI 退净」后**冻结在这里**）══════════════════════════════
-// 来由：这两张表原来在 `contract_tables.inc` 里（由 1.x AST 生成、门禁逐字节锁）。
-//   C ABI 退净把 `contract.*` 删了，但 **host/location 的合法性校验必须留着** ——
-//   它是"插件注册到不存在的槽位"这条拒绝的唯一依据（`Registry::bad_slot`）。
-//   ⇒ 内容与生成物**逐条一致**（fs/convert/text/xml/video/font ＋ toolbar/context），
-//     只是搬进本文件、不再是"生成物"。（`AREA_*` 与 `kUiMethods[]` 不在这里：
-//     前者随 C ABI 的 option_entry 一起退役，后者在 `tests/check_ui_contract_params.py` 的
-//     `CONTRACT_FROZEN`。）
+// 槽位合法性表，用于拒绝注册到不存在的 host/location。
 struct SlotSpec {
     const char* key;
     const char* label;
@@ -175,9 +168,7 @@ std::optional<std::string> Registry::register_command(const std::string& plugin,
                                                       const std::string& action_id,
                                                       const std::string& label,
                                                       CommandHandler handler, WhenSpec when) {
-    // ★★ 2026-10-06（审计处理批·追加②）：when 的参数非法 ⇒ **拒绝注册 + 留痕**（零静默）。
-    //   修前 `when_from_abi` 完全信任插件给的 `count`（越界读风险），而且就算发现也只能
-    //   "回 0 不写 reason" ⇒ 插件侧看到的是"注册成功但永不生效"。这条判据把两者都堵上。
+    // when 参数非法时拒绝注册并记录理由。
     if (when.invalid()) {
         reject(plugin, "register_command(" + action_id + ") 的 when 参数非法：" + when.invalid_reason);
         return std::nullopt;
@@ -222,7 +213,7 @@ bool Registry::register_menu_item(const std::string& plugin, const std::string& 
 bool Registry::register_option_entry(const std::string& plugin, const std::string& host,
                                      const std::string& area, const std::string& value,
                                      WhenSpec when) {
-    // 1.x 只查 host（`area` 由组件自己解释；没有对应下拉就加不进去）
+    // 只校验 host；area 由具体组件解释。
     if (bad_slot(plugin, "register_option_entry", host)) return false;
     if (when.invalid()) {
         reject(plugin, "register_option_entry(" + host + "/" + area + ") 的 when 参数非法：" +
@@ -289,7 +280,7 @@ bool Registry::register_tool(const std::string& plugin, const std::string& name,
     return true;
 }
 
-// ★★ P7c：带 `replaces` / `subtitle` 的那一条（样板页迁移要用：插件页要**顶掉**内置页的槽位）。
+// 注册插件页面，可通过 replaces 替换内置页面。
 bool Registry::register_tool(const std::string& plugin, const std::string& name,
                              PanelBuilder builder, int order, const std::string& replaces,
                              const std::string& subtitle, const std::string& title) {
@@ -298,7 +289,7 @@ bool Registry::register_tool(const std::string& plugin, const std::string& name,
         return false;
     }
     if (!replaces.empty() && replaces == name) {
-        // 自替换＝什么都没换（而且会让"可见页 = 全部 − 被 replaces 命中的"把这一页也摘掉）
+        // 自替换没有意义，并且会把本页从可见列表中移除。
         reject(plugin, "register_tool(" + name + ") 的 replaces 指向了自己");
         return false;
     }
@@ -421,7 +412,7 @@ std::vector<const CompareModeReg*> Registry::compare_modes_for() const {
 }
 
 const CompareModeReg* Registry::compare_mode(const std::string& name) const {
-    // 1.x 是**线性取第一条**（不去重、不排序）—— 保持同样的语义
+    // 按注册顺序返回第一条匹配项。
     for (const CompareModeReg& mode : compare_modes_) {
         if (mode.spec.name == name || mode.spec.key == name) return &mode;
     }
@@ -433,7 +424,7 @@ const DecryptorReg* Registry::find_decryptor(const std::string& path) const {
         try {
             if (reg.check(path)) return &reg;
         } catch (...) {
-            continue;  // 1.x：check 抛异常就跳过这一个
+            continue;  // 解密器检查抛出异常时跳过该解密器
         }
     }
     return nullptr;
@@ -445,7 +436,7 @@ void Registry::invoke(const std::string& plugin, const std::string& what,
     try {
         fn();
     } catch (const std::exception& exc) {
-        // 12.9：**绝不静默、也绝不冒到 UI 层** —— 记一条诊断（宿主启动时可见）
+        // 回调异常只记录诊断，不传播到 UI 层。
         errors_.push_back({plugin, what + " 回调抛异常：" + exc.what()});
         core::log(core::Level::Error, plugin + ": " + what + " 回调抛异常：" + exc.what());
     } catch (...) {
@@ -528,11 +519,9 @@ PluginResidue Registry::residue_for(const std::string& plugin) const {
 }
 
 size_t Registry::rollback_plugin(const std::string& plugin) {
-    // 事务的 **abort** 面：把这次 init 期间属于 `plugin` 的注册**逐容器**撤掉。
-    // ★ 刻意**不碰 `errors_`**（留痕/诊断：失败理由必须看得见，见头文件那段）。
-    // ★ `compare_modes_` 按 `spec.plugin` 过滤 ⇒ 内置（`kBuiltinPlugin`）不可能被误撤。
-    // ★ 不按"调用 start 时的总数"截断：`registration_count()` 是总量不是归属
-    //   （期间别家也可能注册 / 总数相等不等于没撤错）。
+    // 撤销该插件本次注册的所有条目，保留 errors_ 中的诊断。
+    // compare_modes_ 按 spec.plugin 过滤，不会误删内置模式；
+    // 不按注册总数截断，因为其他插件也可能同时注册。
     size_t rolled = 0;
     const auto erase_vec = [&plugin, &rolled](auto& items) {
         const size_t before = items.size();
@@ -598,7 +587,7 @@ DecryptGateResult gate_db_path(const Registry& registry, const std::string& path
     DecryptGateResult result;
     result.path = path;
     const DecryptorReg* decryptor = registry.find_decryptor(path);
-    if (decryptor == nullptr) return result;  // 没有插件解密器 ⇒ 一切照旧
+    if (decryptor == nullptr) return result;  // 没有插件解密器时保持原样
 
     std::string plain;
     if (!decryptor->decrypt(path, plain)) {
@@ -610,9 +599,7 @@ DecryptGateResult gate_db_path(const Registry& registry, const std::string& path
     }
 
     // 取输入文件名（去目录）拼一个可读的临时文件名
-    // ★ 2026-11-20：**解密产物也要限额**。插件可以返回任意大的明文，没有上限时
-    //   一次解密就能把磁盘写满（`untrusted_limits.h` 只管 DB/压缩包，不管这条路）。
-    //   1 GiB 远大于任何真实包，但足以挡住失控。
+    // 限制解密产物体积，避免插件返回过大的明文写满磁盘。
     constexpr std::size_t kMaxDecryptBytes = 1ull << 30;
     if (plain.size() > kMaxDecryptBytes) {
         result.ok = false;
@@ -623,7 +610,7 @@ DecryptGateResult gate_db_path(const Registry& registry, const std::string& path
     std::string name = path;
     const size_t slash = name.find_last_of("/\\");
     if (slash != std::string::npos) name = name.substr(slash + 1);
-    // ★ S-05：文件名用**源路径哈希**（不带原文件名 —— 不泄露包内容清单）
+    // 临时文件名使用源路径哈希，不暴露原始文件名。
     const std::string target =
         (out_dir.empty() ? std::string(".") : out_dir) + "/" + decrypt_artifact_name(path);
 
@@ -674,14 +661,11 @@ const Registry* active_registry() { return active_slot().load(); }
 
 namespace {
 
-// ★★ S-05（第三方只读审计 2026-10-18）：解密产物是**运行期中间物**（含游戏资源副本），
-//   修前落在 `%TEMP%\xrkit_decrypted\<原文件名>.decrypted` —— **名字可预测**（同机任何进程都能
-//   按包名猜到并读取）且**永不清理**（工具一开半天，副本就在盘上躺半天；崩溃时连退出清理都没有）。
-//   现在：
-//     · 落点 = `%TEMP%\xrkit_decrypted\<pid>-<每次运行随机 token>\` —— 不可预测、按进程隔离；
-//     · 文件名 = 源路径的 32 位哈希 ＋ `.decrypted` —— **不泄露包内容清单**（不再带原文件名）；
-//     · 退出兜底：`atexit` 删**整棵运行目录**；
-//     · 启动清扫：只清「PID 已不存在」的旧运行目录（不碰其它实例正在用的）。
+// 解密产物属于运行期中间文件，按进程隔离存放：
+//   · 目录名包含进程 ID 和每次运行的随机 token；
+//   · 文件名使用源路径哈希，不带原文件名；
+//   · 退出时清理整个运行目录；
+//   · 启动时只清理 PID 已不存在的历史目录。
 std::string run_token() {
     static const std::string token = [] {
         std::random_device rd;
@@ -760,13 +744,13 @@ std::string decrypt_output_dir() {
         root /= "xrkit_decrypted";
         std::error_code ignore;
         std::filesystem::create_directories(root, ignore);
-        (void)sweep_stale_decrypt_dirs();       // ★ 启动清扫：只清 PID 已不存在的旧目录
+        (void)sweep_stale_decrypt_dirs();       // 启动时清理 PID 已不存在的历史目录
         const std::string dirname = std::to_string(static_cast<unsigned long>(::GetCurrentProcessId())) +
                                     "-" + run_token();
         std::filesystem::path run = root / dirname;
         std::filesystem::create_directories(run, ignore);
         run_dir_slot() = core::path_to_utf8(run);
-        std::atexit(cleanup_run_dir);           // ★ 退出兜底：删整棵运行目录
+        std::atexit(cleanup_run_dir);           // 退出时删除整个运行目录
         return run_dir_slot();
     }();
     return dir;
@@ -774,8 +758,7 @@ std::string decrypt_output_dir() {
 
 namespace {
 
-// ★ S-05 操作级：线程本的会话深度 ＋ 本次操作登记的临时件。
-//   用 thread_local：转换/解包跑在工作线程，两个线程的操作各清各的。
+// 按线程记录会话深度和本次操作登记的临时文件，工作线程之间互不影响。
 int& session_depth() {
     static thread_local int depth = 0;
     return depth;
@@ -801,7 +784,7 @@ DecryptSessionScope::DecryptSessionScope() { ++session_depth(); }
 DecryptSessionScope::~DecryptSessionScope() {
     int& depth = session_depth();
     if (depth > 0) --depth;
-    if (depth == 0) delete_artifacts(session_artifacts());   // ★ 最外层作用域结束 ⇒ 真删
+    if (depth == 0) delete_artifacts(session_artifacts());   // 最外层作用域结束时删除
 }
 
 void register_decrypt_artifact(const std::string& path) {
@@ -810,7 +793,7 @@ void register_decrypt_artifact(const std::string& path) {
 }
 
 std::string decrypt_artifact_name(const std::string& source_path) {
-    // FNV-1a 32 位：只要"同一源在本进程内稳定、且不泄露原名"就够了（不是安全哈希）
+    // 使用 FNV-1a 32 位生成稳定的临时文件名，不用于安全用途。
     std::uint32_t h = 2166136261u;
     for (const char ch : source_path) {
         h ^= static_cast<std::uint8_t>(ch);
@@ -833,8 +816,7 @@ DecryptGateResult gate_active_read(const std::string& path, const Registry* regi
 
 }  // namespace xrkit::plugin
 
-// ── ★★ 2026-10-06（审计第 4 组）：模块**在编**探针（见 probe_decls.h）──────────
-// 本模块被摘掉 ⇒ 链接失败，而不是 `status_line()` 里少报一个数字。
+// 模块在编探针：缺少本模块时链接失败，而不是静默少报功能。
 extern "C" const char* xrkit_engine_probe_plugin_tag() { return "xrkit-engine-module-plugin"; }
 
 namespace xrkit::engine {

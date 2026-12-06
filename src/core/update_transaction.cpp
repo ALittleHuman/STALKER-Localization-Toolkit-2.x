@@ -77,7 +77,7 @@ UpdateResult update_prepare(const UpdatePaths& paths) {
 
     const fs::path backup = backup_path(paths);
     if (fs::exists(paths.target, ec)) {
-        if (ec) return fail("检查旧目录失败", ec);
+        if (ec) return fail("检查原目录失败", ec);
         if (UpdateResult r = copy_tree(paths.target, backup); !r.ok) {
             fs::remove_all(paths.transaction, ec);
             return r;
@@ -103,7 +103,7 @@ UpdateResult update_replace(const UpdatePaths& paths) {
         return UpdateResult::failure("没有备份，拒绝替换（先 prepare）");
     }
     fs::remove_all(paths.target, ec);
-    if (ec) return fail("删除旧目标失败", ec);
+    if (ec) return fail("删除原目标失败", ec);
     return copy_tree(paths.staged, paths.target);
 }
 

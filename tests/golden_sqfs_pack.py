@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""SquashFS 封包黄金语料：**产物逐字节一致**（M1-5 的验收判据）。
+"""SquashFS 封包黄金语料：产物必须逐字节一致。
 
-基线必须由 **1.x 的 sqfs_pack** 生成（它内部调 tar2sqfs 1.3.2，默认 xz）——不能
-由"我以为应该长什么样"生成。
+基线由参照 sqfs_pack 生成，其内部调用 tar2sqfs 并默认使用 xz。
 
-    python tests/golden_sqfs_pack.py --write    # 用 1.x 生成基线（sha256 入库）
+    python tests/golden_sqfs_pack.py --write    # 从参照实现生成基线
     python tests/golden_sqfs_pack.py            # 对拍（跑 2.x 的 --pack-sqfs）
     python tests/golden_sqfs_pack.py --id basic
 
@@ -19,7 +18,7 @@
   dedup  —— 整段数据块去重 + 同名碎片去重
   many   —— 600 个碎片小文件：inode 表与目录表都跨 8 KiB 元数据块 + 目录 ≥256 条（EXT_DIR + 索引）
   sparse —— 全零数据块（稀疏）+ 全零碎尾（稀疏尾，参照实现里最刁的一条）
-  dirs   —— 显式目录条目（含空目录；1.x 的 fs 页只喂文件，这里走 --pack-dirs 显式验证）
+  dirs   —— 显式目录条目（含空目录），通过 --pack-dirs 验证
 """
 
 from __future__ import annotations
@@ -120,12 +119,9 @@ def fixture_fragflush() -> dict[str, bytes]:
 
 EMPTY_DIRS = {"dirs": ["emptydir", "sub/nested"]}
 
-# ★ 闭环（judge ⑤）里**不能锁 sha** 的夹具：它们的文件名含非本机 ACP 可表示的字符。
-#   2026-09-25 实测：参考工具 `rdsquashfs --describe` 打印的名字是 UTF-8（判据 ③ 因此全过），
-#   但 `--unpack-path` **落盘时按本机 ACP 把西里尔名字变了形**（解出来的树里是 `\uf0d0\uf0a2…`
-#   这种私用区码位，等于每个字节各成一个字符）⇒ 我们照着这棵"变了形的树"重封，sha 必然漂移。
-#   这是**参照工具自己的行为**（与 1.x 的 cv "按本机 ANSI 代码页转名"同族），不是我们的缺陷；
-#   对这类夹具，闭环改判**内容层**：解包树里所有文件的**内容多重集**必须与输入树相同。
+# 文件名含本机 ACP 不可表示字符的夹具不能在闭环中锁定 sha：
+# 参照工具解包时会按本机代码页转换名称，重封必然产生 sha 漂移。
+# 这类夹具改为校验内容层：解包树中所有文件的内容多重集必须与输入树一致。
 NON_ASCII_NAME_FIXTURES = {"basic"}
 
 FIXTURES = {
@@ -175,10 +171,9 @@ def enumerate_entries(root: Path, with_dirs: bool) -> list[tuple[str, bool, Path
 
 
 def baseline_1x(root: Path, out_path: Path, with_dirs: bool) -> str:
-    """用 1.x 的 sqfs_pack 生成参照镜像 → sha256。
+    """使用参照 sqfs_pack 生成镜像并返回 sha256。
 
-    1.x 的 files 列表是 [(rel, data, is_dir)]，顺序 = 我们喂给 CLI 的条目顺序
-    （tar 顺序决定了数据块在盘上的先后）。
+    条目顺序与喂给 CLI 的顺序一致，tar 顺序决定数据块在盘上的先后。
     """
     if str(TOOLKIT_1X) not in sys.path:
         sys.path.insert(0, str(TOOLKIT_1X))
@@ -189,7 +184,7 @@ def baseline_1x(root: Path, out_path: Path, with_dirs: bool) -> str:
         files.append((rel, b"" if is_dir else p.read_bytes(), is_dir))
     out_path.unlink(missing_ok=True)  # tar2sqfs 默认不覆盖已存在的输出
     if not stalker_fs.sqfs_pack(files, str(out_path)):
-        raise RuntimeError("1.x sqfs_pack 失败（缺 tar2sqfs？）")
+        raise RuntimeError("参照 sqfs_pack 失败（缺 tar2sqfs？）")
     return hashlib.sha256(out_path.read_bytes()).hexdigest()
 
 
@@ -244,7 +239,7 @@ def rdsquashfs_dump(image: Path) -> dict[str, str]:
 def expected_entries(root: Path, with_dirs: bool) -> dict[str, tuple[str, int]]:
     """镜像里应有的条目：文件 + 显式目录 + **隐式目录**（文件路径的每一层祖先）。
 
-    隐式目录是 1.x 那条链路上的常态（它的 tar 只喂文件），漏了就会把"对"判成"多"。
+    隐式目录在参照链路中是常态，遗漏会把正确结果误判为多出条目。
     """
     out: dict[str, tuple[str, int]] = {}
     for rel, is_dir, p in enumerate_entries(root, with_dirs):
@@ -299,15 +294,14 @@ def first_diff(a: bytes, b: bytes) -> str:
 
 
 def main() -> int:
-    # ★ 控制台可能是 GBK/cp1252：✓/✗ 这类字符会直接 UnicodeEncodeError 把脚本打断
-    #   （1.x 的 CI 也踩过同一个坑：给子进程兜底 PYTHONIOENCODING=utf-8）。
+    # 控制台编码可能是 GBK 或 cp1252，输出符号前必须重配置为 UTF-8
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:  # noqa: BLE001
         pass
 
     parser = argparse.ArgumentParser(description="SquashFS 封包逐字节对拍")
-    parser.add_argument("--write", action="store_true", help="用 1.x 生成基线")
+    parser.add_argument("--write", action="store_true", help="从参照实现生成基线")
     parser.add_argument("--id", default="", help="只跑 id 含该子串的夹具")
     parser.add_argument("--keep", action="store_true", help="保留中间产物")
     args = parser.parse_args()
@@ -342,7 +336,7 @@ def main() -> int:
                 "with_dirs": with_dirs,
                 "sha256": digest,
                 "size": ref_image.stat().st_size,
-                "note": "基线由 1.x 的 sqfs_pack（tar2sqfs 1.3.2，默认 xz）生成",
+                "note": "基线由参照 sqfs_pack 生成（tar2sqfs 1.3.2，默认 xz）",
             }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             print("  已写基线 sha256=%s（%d 字节）→ %s"
                   % (digest[:16], ref_image.stat().st_size, base_path.relative_to(ROOT)))
@@ -431,7 +425,7 @@ def main() -> int:
         elif sample:
             print("  ok 内容抽验 %d 个文件逐字节一致" % len(sample))
 
-        # ⑤ 闭环（用户 2026-09-25 指定）：**原版 SquashFS 解包我们的产物** → 我们照那棵树重封
+        # 闭环：用参照工具解包我们的产物，再按该树重新封包
         #    → 产物必须**逐字节回到同一个镜像**。这条比"rdsquashfs --describe 读回"强，
         #    因为它走完整解包路径（内容 + 元数据 + 目录结构都要能被原版读出来）。
         try:

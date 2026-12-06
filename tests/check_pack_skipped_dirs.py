@@ -1,33 +1,11 @@
 # -*- coding: utf-8 -*-
-"""判据 B-1：封包的**空目录**不许静默消失（第三方只读审计 B-1，P3）。
+"""封包时空目录不得静默消失。
 
-事实（审计原话 + 我的核对）
---------------------------
-`PackFileItem` 只有 `rel/source_path`（全部 `is_dir=false`）⇒ 收集侧只收文件，**空目录无法进包**；
-DB 包内的目录信息只能靠路径推导。对 SquashFS 影响小（有文件的目录可由路径推导），
-对 DB 是**信息丢失**（`pack_db` 的写侧其实支持目录条目，问题在**收集侧**）。
+引擎收集侧统计 skipped_empty_dirs，CLI 与官方 fs 页报告该计数。
+--pack-db 保留空目录并报告 0；--pack-sqfs 未带 --pack-dirs 时报告跳过数，
+带 --pack-dirs 时为 0。另验证产物可用与静态接线。
 
-本批口径（**不做产品变更**，只做"如实记账"）
-------------------------------------------
-★★ 本批判据第一次跑就**更正了审计的一处前提**：`--pack-db` 这条路**不缺目录条目** ——
-CLI 的收集带着 `is_dir`（`pack_db` 的写侧有专门的目录分支），空目录**真的进包、也解得出**。
-真正会丢的是：① `--pack-sqfs` 不带 `--pack-dirs`；② **官方 fs 页**那条收集
-（`PackFileItem` 只有文件）。
-所以本批做的是：
-  · `PackCollectResult::skipped_empty_dirs`（引擎收集侧算：**子树里一个文件都没有**的目录）；
-  · CLI `--pack-sqfs` 打 `PACK skipped_dirs=N`；`--pack-db` 如实报 `0`（那条不丢）；
-  · 官方 fs 页把同一笔账打进日志（GUI 侧那条收集确实会丢）。
-
-断言
-----
-A `--pack-db` ⇒ `PACKDB skipped_dirs=0`，且解包后 `empty/` **真的在**（证明这条路不丢）；
-B `--pack-db` 对"没有空目录"的树 ⇒ 也是 `0`（防恒为 N 的假账）；
-C `--pack-sqfs`（不带 `--pack-dirs`）⇒ `PACK skipped_dirs=2`；
-D `--pack-sqfs --pack-dirs`（目录真的进包）⇒ `PACK skipped_dirs=0`（别把"进包"也算成丢）；
-E 产物仍然可用：DB 包能解出 `a.txt` / `sub/b.txt`；
-F 静态锁：`overlay.h` 有 `skipped_empty_dirs`、`overlay.cpp` 真算它、`fs_page.cpp` 真把它打出来。
-
-退出码：0=绿 / 1=红 / 2=缺前提（CLI 产物或源码）。
+退出码 0=通过，1=失败，2=缺前提。
 """
 
 from __future__ import annotations
@@ -115,10 +93,8 @@ def main() -> int:
              "D `--pack-sqfs --pack-dirs`（目录真的进包）⇒ 损失为 0",
              [l for l in text.splitlines() if "skipped_dirs" in l][:1])
 
-        # G（P-735 裁决 2026-11-01，**实测修正**）：默认产物里**没有空目录条目**，
-        #   但"有文件的目录"仍有 `d` 条目（实测：默认 dump 有 `d sub`、没有 `d empty`）——
-        #   ⇒ 判据不是"DIRTYPE 总计==0"（那是错的口径），而是"**空目录**不许被顺手塞进去"，
-        #   且 `--pack-dirs` 时必须出现 `empty`（两方向都在）。
+        # 默认产物不含空目录条目，但含文件的目录仍有 d 条目；
+        # 判据检查空目录不被自动加入，且 --pack-dirs 时必须出现 empty。
         rc_g1, _ = cli(["--pack-sqfs", str(base / "g_default.sqfs"), str(with_empty)])
         rc_g2, _ = cli(["--pack-sqfs", "--pack-dirs", str(base / "g_dirs.sqfs"), str(with_empty)])
         if rc_g1 == 0 and rc_g2 == 0:
@@ -163,7 +139,7 @@ def main() -> int:
             sha256_of(base / "h_empty.sqfs") != sha256_of(base / "h_empty_dirs.sqfs")
         want(differ, "H2 有空目录时：两者 sha256 必须不同（否则空目录进包是假的）")
 
-        # E：DB 包**真的带着空目录**（本批判据第一次跑就推翻了审计的那条前提）
+        # E：DB 包确实包含空目录
         out_dir = base / "out"
         rc, text = cli(["--unpack-package", str(base / "e.db0"), str(out_dir)])
         files = [p for p in out_dir.rglob("*") if p.is_file()] if out_dir.is_dir() else []

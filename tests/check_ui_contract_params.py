@@ -1,30 +1,9 @@
 # -*- coding: utf-8 -*-
-"""P17-90 静态判据：`api.ui.*` 的**参数名**必须与契约表对得上（对不上的要**显式记账**）。
+"""api.ui 参数名静态判据：绑定参数名必须与契约表一致，差异需显式记账。
 
-背景（为什么这条判据必须存在）
-------------------------------
-`src/engine/plugin/contract_tables.inc` 里 `kUiMethods[]` 的注释写得很清楚：
-「`api.ui` 的契约：名字 + **参数名**（**第三方就是照这两样写的**）」。
-
-而修前实测：16 条方法里 **10 条**的 Python 绑定参数名与契约表**对不上**（例：契约 `entry(parent,
-textvariable, width, show)`，绑定是 `entry(parent, initial, width, password)`）。功能大多等价，
-但**按契约写的第三方插件会直接 `TypeError`** —— 这正是"假缺口真存在"：
-门禁里已有的 `abi-closure` 只比**方法名与条数**，**参数名一个都没对过账**，所以漂了这么久没人发现。
-
-判据（三组，都要有牙）
-----------------------
-① **契约里点名的参数，绑定必须收**（名字逐字相同）—— 这是硬红线（"第三方照这两样写"）。
-   例：`entry` 必须收 `textvariable` 与 `show`。
-② **契约没点名而绑定多给的参数**（2.x 富余项，如 `label(style)` 之外的东西）**允许**，
-   但**必须出现在本文件的 `EXTRA` 表里并写明理由** —— 防"悄悄加参数"（门面表是棘轮，不是随手加）。
-③ **`DEFERRED`（契约点了名、绑定还没收）必须逐条列在下面并写明"为什么还没收"**，
-   且**数量与内容被本判据锁住**：谁把某条补上了 ⇒ 这里会红（提醒他把该条从 DEFERRED 删掉，保持账实相符）；
-   谁把某条悄悄删了 ⇒ 也会红（提醒他那是**欠账**，不是可以忘掉的事）。
-   ★ 这就是用户 2026-10-09 那条纪律的落地形状：「**字段/契约先运到，判据跟着一起落**」——
-   欠账可以被看见、被点数，但**不许消失**。
-
-输出：`UI-CONTRACT ok …` / `UI-CONTRACT fail …`；退出码 0=绿 / 1=有断言不成立。
-自带反例自证（好形状 / 少了参数 / 悄悄多参数 / 欠账没记账 / 欠账已补上却没销账）。
+契约点名的参数必须逐字接收；多给参数需进入 EXTRA 并说明理由；
+未接收的契约参数需进入 DEFERRED，且数量与内容被锁定。
+自带反例自证；退出码 0=通过，1=断言不成立。
 """
 
 from __future__ import annotations
@@ -46,12 +25,8 @@ ABI_HOST = ROOT / "src" / "engine" / "plugin" / "abi_host.cpp"
 
 # ── ② 绑定**多给**的参数（契约没点名）；2.x 富余项，必须写清为什么 ──────────────
 #     形状：方法名 → {参数名: 理由}
-# ══ 参数名的**唯一事实源**（决策 1「换源」）════════════════════════════════════
-#   修前：这张表从 `src/engine/plugin/contract_tables.inc` 读 —— 那是 **C ABI 的**生成表，
-#   C ABI 退净（决策 1）后它就没了。
-#   现在：**冻结在这里**（内容与 1.x AST 生成的 `kUiMethods[]` 逐条一致，已核对 16 条）。
-#   ★ 为什么不是"直接从 Python 绑定表读"：那样 `契约 ⊆ 绑定` 恒真 ⇒ 这把锁就失去意义了。
-#     参数名是**对第三方的承诺**，必须有一份**独立于实现的**快照来对账。
+# 参数名的事实源：冻结在下方表中，独立于实现，作为对第三方的承诺。
+# 该表与参照 AST 生成的 kUiMethods 逐条一致。
 CONTRACT_FROZEN = [
     ("label", ["parent", "text", "style"]),
     ("button", ["parent", "text", "on_click", "width", "style", "state"]),
@@ -73,11 +48,11 @@ CONTRACT_FROZEN = [
 
 
 EXTRA = {
-    "button": {"enabled": "★ 契约写 `state`，2.x 这条叫 `enabled`（bool）——**同一件事两个名字**，"
+    "button": {"enabled": "契约写 state，2.x 使用 enabled（bool），同一语义两个名称，"
                           "已在 DEFERRED 里记成欠账（要定 state 的取值口径才能改名/改类型）"},
-    "pack": {"parent": "★ 契约写 `widget`（欠账已在 DEFERRED 里记账）；2.x 这条叫 `parent`",
+    "pack": {"parent": "契约写 widget（欠账已在 DEFERRED 记账），2.x 使用 parent",
              "child": "2.x 的第二个形参（要打包的子控件）；契约把它含在 `widget` 那一个名字里"},
-    "set_enabled": {"widget": "★ 这条就是契约 `set_state` 的 2.x 名字（欠账已在 DEFERRED 里记账）",
+    "set_enabled": {"widget": "契约 set_state 的 2.x 名称（欠账已在 DEFERRED 记账）",
                     "enabled": "同上（`state` ↔ `enabled`）"},
     "entry_on_change": {"widget": "2.x 新增（P15-0 边打边筛），不在 16 方法的契约面里",
                         "callback": "同上"},
@@ -94,19 +69,18 @@ EXTRA = {
 }
 
 # ── ③ 契约点名了、绑定**还没收**的参数（**欠账**，逐条写清为什么）──────────────
-#     ★ 这张表是**判据锁住的账本**：补上一条 ⇒ 这里必须删一条；删了不补 ⇒ 红。
+#     该表由判据锁定：补上一条必须删除一条，删了不补则判红。
 DEFERRED = {
     "button": {"state": "契约写 state；绑定/门面/C ABI 都是 **bool `enabled`**（类型都不同）"
                         "⇒ 要对齐得先定 state 的取值口径（int? 'normal'/'disabled'?），"
                         "属**接口口径**问题、不是改个名 ⇒ 留给接口批单独一次"},
-    "checkbox": {"variable": "1.x 风格的变量绑定（`variable=<var>` 双向绑定）；2.x 走的是"
+    "checkbox": {"variable": "参照风格使用 variable 双向绑定；2.x 走的是"
                              "`on_toggle` 回调。要补得**同时**定「变量对象是什么」（新类型？）"
                              "⇒ 属新增能力、要用户拍板，**不许**先落一个不生效的字段"},
     "combo": {"variable": "同上（`variable` 与 `on_change` 是两种风格）",
               "width": "C ABI 的 `combo` 槽位里**没有 width**（见 `abi.h` 第 7 条）"
                        "⇒ 要补得动 ABI（用户口径：能不动就不动）"},
-    # ★★ P17-91 **已销账**：`drop_box.width` 原来记在这里（"可补、门面硬写 0"），
-    #   本批把宽度从绑定 → 门面 → C ABI 槽位串通 ⇒ 这条欠账**从账本里删掉**（账实要相符）。
+    # drop_box.width 已销账：宽度已从绑定贯通到门面与 C ABI 槽位
     "pack": {"widget": "契约写 `widget`；绑定/门面/C ABI 都叫 `parent`（同一件事两个名字）"
                        "⇒ 改名会牵动 C ABI 与 Qt 门面，**随着下次门面改动一起做**",
              "anchor": "契约写 `anchor`；C ABI 的 `pack` 只有 7 个形参、**没有 anchor**（`abi.h` 第 9 条）"
@@ -122,7 +96,7 @@ DEFERRED = {
 
 
 def strip_comments(text: str) -> str:
-    """查**代码**时先剥注释（本仓踩过：判据说明里引用旧代码 ⇒ 在自己身上假绿）。"""
+    """检查代码前先剥离注释，避免注释内容造成误判。"""
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
@@ -153,7 +127,7 @@ def audit(contract: list, bindings: dict, extra: dict, deferred: dict) -> list:
     for name, params in contract:
         bound = bindings.get(name)
         if bound is None:
-            # ★ 整条方法在 2.x 里换了名字（例：契约 `set_state` ↔ 2.x `set_enabled`）：
+            # 整条方法在 2.x 中改名的情况，例如契约 set_state 对应 2.x 的 set_enabled：
             #   允许，但必须在 DEFERRED 里用 `__whole_method__` 写明"它现在叫什么、为什么"。
             if "__whole_method__" in deferred.get(name, {}):
                 continue
@@ -180,13 +154,9 @@ def audit(contract: list, bindings: dict, extra: dict, deferred: dict) -> list:
 
 
 def audit_abi_parent(abi_text: str) -> list:
-    """★★ P17-93（审计 `05 PLG-02`）：**C ABI 的 builder 必须收到宿主给的 parent**。
+    """C ABI 的 builder 必须收到宿主传入的 parent。
 
-    修前形状：`abi_host.cpp` 里两个适配 lambda 写死 `builder(user, nullptr)` —— 形参 `parent`
-    **收下就丢**，C ABI 插件永远拿不到根容器（而宿主侧 `hub.cpp:678/783` 早把它传下来了）。
-    这条**属于本判据的主题**（"契约点名的参数/位置，实现必须真的用起来"），所以并进这里。
-    判据：两条适配（`on_panel` / `on_tool`）里都**不许**出现 `builder(user, nullptr)`，
-    且都出现 `builder(user, reinterpret_cast<stk_widget*>(parent))`（原样透传）。
+    两条适配（on_panel 与 on_tool）都必须透传 parent，不得写死 nullptr。
     """
     problems = []
     code = strip_comments(abi_text)
@@ -207,7 +177,7 @@ def selfcheck() -> tuple:
                      "label": ["parent", "text", "style"]}
     cases = [
         ("好形状", 0, audit(good_contract, good_bindings, {}, {})),
-        ("契约点名而绑定没收（修前形状）", 1,
+        ("契约点名而绑定没收", 1,
          audit(good_contract, {"entry": ["parent", "initial", "width", "password"],
                                "label": ["parent", "text", "style"]}, {}, {})),
         ("绑定悄悄多给参数", 1,
@@ -218,7 +188,7 @@ def selfcheck() -> tuple:
                {}, {})),
         ("欠账已补上却没销账", 1,
          audit(good_contract, good_bindings, {}, {"entry": {"textvariable": "早该补了"}})),
-        ("记账之后照旧绿", 0,
+        ("记账之后仍为通过", 0,
          audit(good_contract, {"entry": ["parent", "width"], "label": ["parent", "text", "style"]},
                {}, {"entry": {"textvariable": "欠账", "show": "欠账"}})),
         ("C ABI parent 透传（好形状）", 0, audit_abi_parent(
@@ -226,7 +196,7 @@ def selfcheck() -> tuple:
             "    return builder(user, reinterpret_cast<stk_widget*>(parent));\n};\n"
             "PanelBuilder wrapped2 = [builder, user](void* parent) -> void* {\n"
             "    return builder(user, reinterpret_cast<stk_widget*>(parent));\n};\n")),
-        ("C ABI parent 被丢掉（修前形状）", 1, audit_abi_parent(
+        ("C ABI parent 被丢弃", 1, audit_abi_parent(
             "PanelBuilder wrapped = [builder, user](void* parent) -> void* {\n"
             "    return builder(user, nullptr);\n};\n")),
     ]
@@ -259,7 +229,7 @@ def main() -> int:
     if not PY_HOST.is_file():
         print("UI-CONTRACT fail 缺 Python 绑定源：%s" % PY_HOST)
         return 1
-    # ★ 决策 1「换源」：参数名的唯一事实源 = 上面的 `CONTRACT_FROZEN`（不再依赖 C ABI 的 .inc）。
+    # 参数名的事实源为上方 CONTRACT_FROZEN，不再依赖 C ABI 生成表
     #   C ABI 的 `parent` 透传那半随 `abi_host.cpp` 一起删掉了（它判的是已不存在的实现）。
     contract = list(CONTRACT_FROZEN)
     bindings = parse_bindings(PY_HOST.read_text(encoding="utf-8", errors="replace"))

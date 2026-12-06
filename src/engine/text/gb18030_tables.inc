@@ -1,9 +1,8 @@
 // 本文件由 tools/gen_encoding_tables.py 从 Python 的 gb18030 codec 生成，请勿手改。
 // 0xFFFF = 该字节/该序列在本编码里未定义 —— **严格解码必须失败**，
-// 不能当 U+FFFD 放行（放行会让六编码链在这步错误地解成功）。
+// 不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。
 
-// ★ 单字节只认 0x00..0x7F（直通 ASCII）。**0x80 是非法** —— Python 的
-//   gb18030 codec 对 0x80 抛 'incomplete multibyte sequence'，不是欧元符号。
+// 单字节仅接受 0x00..0x7F；0x80 非法，gb18030 解码会报不完整多字节序列。
 
 // 双字节表：下标 = (b1-0x81)*191 + (b2-0x40)，b1∈0x81..0xFE、b2∈0x40..0xFE。
 static const uint16_t kGb18030TwoByte[24066] = {

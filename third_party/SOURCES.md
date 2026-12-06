@@ -1,17 +1,10 @@
 # 第三方依赖 provenance
 
 > 本文件由 `tools/fetch_third_party.py` 生成；改动请改脚本后重跑，不要手改。
-> 源码不入库（体积），锁文件 `sources.lock.json` 是复现依据：
-> `python tools/fetch_third_party.py --check` 会逐个校验**归档 tarball** 的 sha256，
-> 并断言解包目录存在且非空。
-> ★ 2026-10-10（P17-24，审计 04 F-07）：**措辞已收紧** —— 原文写「逐个校验 sha256」
-> 容易被读成「连解包后的源码树一起校验」，实际**不比对** `third_party/<dep>` 树的内容；
-> 另：锁里若**没有** sha256，`--check` 会明说「本次无法校验」并**非零退出**（不许当 ok）。
-> ★★ **这一段必须留在本函数里**（2026-10-12 复审计 [Medium] 抓到）：P17-24 当时只把收紧后的
-> 措辞**手改进生成物**、忘了改生成器 ⇒ 谁重跑一次生成器就把更正**静默抹掉**
-> （实测：生成器给 46 行、库里是 47 行，首差在第 5 行。★ 本批修这句话时，我自己就**又**踩了一次：
-> 先跑生成器、后改生成器 ⇒ 当场把更正抹掉，再从 git 取回）。
-> 现在生成器与生成物**逐字节一致**，且门禁 `gen-drift` 步**真的重算一遍再比对**（漂了就红）。
+> 源码不入库，锁文件 `sources.lock.json` 是复现依据：
+> `--check` 校验归档 tarball 的 sha256，并断言解包目录存在且非空。
+> 它不比对解包后的源码树内容；锁中缺少 sha256 时会明确报告无法校验并返回非零。
+> 这段文字必须由生成器写出，且门禁会重新生成并逐字节比对。
 
 | 依赖 | 版本 | sha256 | 源 | 用途 |
 |---|---|---|---|---|
@@ -19,7 +12,7 @@
 | xz | 5.6.4 | `829ccfe79d769748…` | https://tukaani.org/xz/xz-5.6.4.tar.xz | SquashFS xz 块（liblzma） |
 | zstd | 1.5.6 | `30f35f71c1203369…` | https://gh-proxy.com/https://github.com/facebook/zstd/archive/refs/tags/v1.5.6.tar.gz | SquashFS zstd 块 |
 | lz4 | 1.10.0 | `537512904744b35e…` | https://gh-proxy.com/https://github.com/lz4/lz4/archive/refs/tags/v1.10.0.tar.gz | SquashFS lz4 块（块格式，无帧头） |
-| lzo | 2.10 | `c0f892943208266f…` | https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz | SquashFS lzo 块（1.x 的已知缺口，2.0 补齐） |
+| lzo | 2.10 | `c0f892943208266f…` | https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz | SquashFS lzo 块 |
 | freetype | 2.14.3 | `dc49de6b01a266ee…` | https://gh-proxy.com/https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-3.tar.gz | 字形栅格 —— **对齐 Pillow 12.3.0 捆绑的 2.14.3**（字库产物保持原样的基准） |
 | pcre2 | 10.48 | `ebcc25aadf2a51fa…` | https://mirrors.aliyun.com/debian/pool/main/p/pcre2/pcre2_10.48.orig.tar.gz | 正则（文本提取用；std::regex 不支持 lookbehind） |
 | pybind11 | 3.1.0 | `ef712655692a2e9b…` | https://gh-proxy.com/https://github.com/pybind/pybind11/archive/refs/tags/v3.1.0.tar.gz | CPython 绑定（插件宿主；header-only，见 third_party/CMakeLists.txt 的 xrkit_pybind11） |

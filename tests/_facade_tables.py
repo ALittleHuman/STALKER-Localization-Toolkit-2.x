@@ -8,10 +8,8 @@
   ② **登记**：实现文件里的 `kMethodNames[]`（门面自查"哪些方法算实现了"用的名单）；
   ③ **判定**：实现文件里的 `has_impl()` 分支（某个字段到底是不是非空）。
 
-★ 为什么必须共用一份读取器：`check_facade_order.py`（管**顺序**）与
-  `check_facade_registry.py`（管**集合**）看的是同一批文本；各写一份解析器，
-  两份语义迟早分叉 —— 本仓已经因为"同一个判定写了两份"栽过
-  （`is_plugin_dll_name`：两处各抄一份 ⇒ `NLC.DLL` 静默漏载）。
+check_facade_order 检查顺序，check_facade_registry 检查集合，
+两者共用同一份读取器；各自实现解析器会导致语义分叉。
 """
 
 from __future__ import annotations

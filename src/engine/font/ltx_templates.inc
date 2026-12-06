@@ -1,9 +1,8 @@
 // 本文件由 tools/gen_font_templates.py 生成，请勿手改。
-// 数据源：1.x font_pack/font_pack.py（sha256 733da57b5a4873aed1de829928ade4a2372004afed87766c575ac94a416cd315）
+// 数据源：参照实现 font_pack/font_pack.py（sha256 733da57b5a4873aed1de829928ade4a2372004afed87766c575ac94a416cd315）
 //
-// `fonts.ltx` 与 `localization.ltx` 的模板：制表符、双反斜杠、空行都要
-// 原样保留，否则产物就不是逐字节一致。`localization.ltx` 里的
-// `_#LANG#` / `#LANG#` 是占位符（字体后缀 / 加载语言）。
+// ltx 模板中的制表符、双反斜杠与空行必须原样保留，否则无法逐字节一致。
+// localization.ltx 中的 _#LANG# 与 #LANG# 是字体后缀和加载语言占位符。
 
 struct GameTemplate {
     const char* game;
@@ -93,8 +92,8 @@ static const GameTemplate kGameTemplates[3] = {
     },
 };
 
-// 字号表（1.x `SIZES`）：槽位名 + 是否超采样；渲染字号 = 槽位名 + offset，
-// 但**文件名与 ltx 仍用槽位名**。
+// 字号表：槽位名与是否超采样；渲染字号为槽位名加 offset，
+// 文件名与 ltx 仍使用槽位名。
 struct FontSize {
     int size;
     int x2;

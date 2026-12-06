@@ -1,14 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据：汉化包 **标准字体包 + 字号补丁**（2026-11-10）。
+"""汉化包标准字体包与字号补丁判据。
 
-口径：
-  · base：完整标准语言包（text + 10 个槽位的字体 + fonts.ltx/localization.ltx）；
-  · 每个选中档位一个补丁目录 `<out>/_patches/font±N/gamedata/textures/ui/`；
-  · 位图补丁只含 10 个槽位的 `ui_font_<slot><suffix>.dds` + `.ini`（成对）；
-    矢量补丁只含 `gamedata/configs/fonts.ltx`（改显式 size）；都不含 text/scripts/localization；
-  · 补丁叠加 base 后，字体文件与“同 offset 整包”逐字节一致。
+base 为完整标准语言包；每个选中档位生成独立补丁目录。
+位图补丁仅含十个槽位的 DDS 与 INI，矢量补丁仅含 fonts.ltx，
+两者均不含 text、scripts 与 localization。
+补丁叠加 base 后字体文件须与同偏移整包逐字节一致。
 
-退出码：0=全绿 / 1=断言不成立 / 2=缺 CLI 或字体（外部前提）。
+退出码 0=通过，1=失败，2=缺 CLI 或字体。
 """
 
 from __future__ import annotations
@@ -129,20 +127,23 @@ def main() -> int:
              "页面把多选档位写进 patch_offsets")
         want("_patches/font" in ui_src, "页面补丁落点 _patches/font±N")
 
-        # ★ IX-Ray 矢量字号补丁：只改 configs/fonts.ltx 的显式 size，不碰 TTF/文本。
+        # IX-Ray 矢量字号补丁仅修改 fonts.ltx 的显式 size，不改动 TTF 或文本
         ref = work / "ixr_ref"
         (ref / "gamedata" / "configs").mkdir(parents=True)
         (ref / "gamedata" / "configs" / "fonts.ltx").write_text(
             "[font_default]\nsize = 14\nname = Arial\n\n"
             "[ui_font_hud]\nsize = 16\n\n"
             "[derived]:font_default\nname = X\n", encoding="utf-8")
+        (ref / "gamedata" / "configs" / "engine_external.ltx").write_text(
+            "[general]\nPlatform = ixray\n[render]\nFontAtlasSize = 2048\n", encoding="utf-8")
         vout = work / "ixr_patch"
         rc, text = run(["--font-size-patch", str(ref), "-3", str(vout)])
         want(rc == 0, "IX-Ray 矢量字号补丁退出码 0", "rc=%d\n%s" % (rc, text[-300:]))
         vfiles = sorted(p.relative_to(vout).as_posix() for p in vout.rglob("*")
                         if p.is_file())
-        want(vfiles == ["gamedata/configs/fonts.ltx"],
-             "矢量补丁只含 fonts.ltx（没有 TTF/文本）", str(vfiles))
+        want(vfiles == ["gamedata/configs/engine_external.ltx",
+                        "gamedata/configs/fonts.ltx"],
+             "矢量补丁含 fonts.ltx 与 engine_external.ltx（没有 TTF/文本）", str(vfiles))
         vbody = (vout / "gamedata" / "configs" / "fonts.ltx").read_text(encoding="utf-8")
         want("size = 11" in vbody and "size = 13" in vbody,
              "显式 size 14/16 ⇒ 11/13（offset=-3）", vbody[:120])

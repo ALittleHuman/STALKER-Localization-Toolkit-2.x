@@ -1,14 +1,9 @@
 # -*- coding: utf-8 -*-
-"""文本提取的**字符集口径**判据（用户 2026-10-28：「符合文本的格式就全部提取出来」）。
+"""文本提取的字符集口径判据。
 
-事实：1.x 的启发式是"含**西里尔**或 ASCII 字母才算正文" ⇒ 纯中文正文（`你好，旅行者`）
-一条都进不来；而且"含 ASCII 字母"会把 `actor_bandit` 这类标识符也抽出来。
-本判据钉住新的口径：
-
-  ① 中文正文（XML `<text>` 与脚本字符串字面量）**都要抽出来**；
-  ② 标识符式的 ASCII 单 token（`actor_bandit`）**不许**被抽（否则 id 全进表）；
-  ③ 西里尔正文照旧要抽（1.x 回归）；
-  ④ 改写后的脚本里，被抽的字符串换成 `game.translate_string("<id>")`，id 在 XML 里能找到。
+符合正文格式的内容都应提取：中文正文（XML text 与脚本字符串字面量）需抽出；
+标识符式 ASCII 单词不得作为正文；西里尔正文继续提取。
+改写后的脚本中，被抽字符串替换为 game.translate_string("<id>")，且 id 可在 XML 中找到。
 
 夹具现造在 `%TEMP%`，不碰真机语料。
 """
@@ -66,14 +61,13 @@ def main() -> int:
         gp.mkdir(parents=True)
         sc.mkdir(parents=True)
         (gp / "a.xml").write_text(XML_CN, encoding="utf-8")
-        # ★ 2026-11-10（用户实测）：声明 windows-1251 的 gameplay XML 必须按声明解，
-        #   不许被 GB18030 误判成 ќпытный / Ћпытный 之类残渣。
+        # 声明 windows-1251 的 gameplay XML 必须按声明解码，不得被 GB18030 误判
         cp1251_text = "Опытный сталкер. Детальная информация отсутствует."
-        (gp / "cp1251.xml").write_bytes(
+        (gp / "declared_legacy.xml").write_bytes(
             ('<?xml version="1.0" encoding="windows-1251"?>\n<string_table>'
              '<string id="c1"><text>%s</text></string></string_table>' % cp1251_text
              ).encode("cp1251"))
-        # ★ 2026-11-10（用户）：没有文本的文件**不许复制**到输出目录
+        # 没有文本的文件不得复制到输出目录
         (gp / "no_text.xml").write_text(
             '<?xml version="1.0" encoding="utf-8"?>\n<string_table>\n'
             '<string id="x"><text></text></string>\n</string_table>\n', encoding="utf-8")
@@ -100,7 +94,7 @@ def main() -> int:
             ok("gameplay：no-text 计数=1")
         else:
             fail("gameplay：没有 notext=1 台账（%r）" % out.splitlines()[-1:])
-        # ★ cp1251 声明必须被尊重（否则会出现 ќпытный 这类 Mac/GB 残渣）
+        # cp1251 声明必须被尊重，避免出现错误解码残渣
         if xml_gp.is_file():
             gp_text = xml_gp.read_text(encoding="utf-8", errors="replace")
             if cp1251_text in gp_text and "ќ" not in gp_text:
@@ -120,7 +114,7 @@ def main() -> int:
             else:
                 fail("scripts：中文字面量没被抽出（实得 %r）" % got)
             if "Привет мир" in joined:
-                ok("scripts：西里尔字面量照旧被抽出（1.x 回归）")
+                ok("scripts：西里尔字面量仍被抽出")
             else:
                 fail("scripts：西里尔字面量丢了（实得 %r）" % got)
             if "actor_bandit" not in joined:
@@ -151,7 +145,7 @@ def main() -> int:
                 fail("改写脚本的 id 与 XML 对不上（ids=%r / xml 里 %d 个）" % (ids, len(have)))
         else:
             fail("缺改写后的脚本或 XML（脚本改写链没跑）")
-        # ④ 2026-10-28（用户）：「一段文本没有换行、超过上限 ⇒ 弹警告 + 写日志」。
+        # 单段文本无换行且超过上限时，必须告警并写日志
         #   长文本源：800 字无换行 ⇒ 必须有 `TEXT warn long=1` 且落 `_xrkit_long_texts.log`；
         #   短文本源 ⇒ `long=0` 且不生成日志。
         long_src = tmp / "src_long" / "scripts"
@@ -171,7 +165,7 @@ def main() -> int:
         else:
             fail("超长文本没告警/没日志：rc=%d\n%s" % (rc, out[-400:]))
 
-        # ②-b 用户 2026-10-28：「>512 不需要告警」⇒ 800 字无换行必须 **long=0**。
+        # 未超过告警上限时，800 字无换行必须报告 long=0
         mid_src = tmp / "src_mid" / "scripts"
         mid_src.mkdir(parents=True, exist_ok=True)
         (mid_src / "mid.script").write_text(
@@ -215,7 +209,7 @@ def main() -> int:
         else:
             fail("多源追加失败：rc=%d/%d" % (rc1, rc2))
 
-        # ★ 2026-11-10（用户 CLI 实测）：目录名合法但没有可提取文本 ⇒ 不许 `TEXT ok files=0`。
+        # 目录合法但无可提取文本时，不得输出 TEXT ok files=0
         empty_scripts = tmp / "empty_src" / "scripts"
         empty_scripts.mkdir(parents=True)
         (empty_scripts / "only_config.ltx").write_text(
@@ -227,7 +221,7 @@ def main() -> int:
         else:
             fail("空成果仍报 ok：rc=%d 输出=%r" % (rc_empty, out_empty[-300:]))
 
-        # ★ 2026-11-10：页面必须同时扫根 `scripts/` 与 `configs/scripts/`，
+        # 页面必须同时扫描根 scripts/ 与 configs/scripts/，
         #   否则真机样例根 scripts 的 334 条文本会被整批漏掉。
         xml_src = (ROOT / "src" / "engine" / "text" / "extract_pack.cpp").read_text(
             encoding="utf-8")

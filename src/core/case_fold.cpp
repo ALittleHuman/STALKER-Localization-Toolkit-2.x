@@ -1,9 +1,5 @@
-// xrkit::core —— Unicode 小写折叠的实现（**唯一一处包含折叠表**）。
-//
-// ★★ H3(a)（2026-10-25）：实现从 `include/xrkit/engine/text/case_fold.h` **原样搬来**，
-//   只做了两件事：① 命名空间改成 `xrkit::core`；② 表从 `engine/text/…inc` 移到
-//   `core/case_fold_table.inc`。**算法与表一个字节都没改** —— 所以本阶段的输出必须与搬前逐字节相同。
-//   表 21.2 KB，只在这里 include：别把它放回头文件（每个 TU 会各背一份常量）。
+// Unicode 小写折叠的实现，折叠表只在这里包含。
+// 表约 21 KB，放在源文件中，避免每个翻译单元各存一份。
 
 #include "xrkit/core/case_fold.h"
 

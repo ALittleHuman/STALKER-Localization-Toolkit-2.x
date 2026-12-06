@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DB 六格式的黄金语料差分：2.x（C++） vs 1.x（Python）。
+"""DB 六格式黄金语料差分：C++ 实现与参照 Python 实现比较。
 
-基线由 **1.x 生成**，包含三件事：
+基线由参照实现生成，包含三件事：
   ① `pack_db` 的**产物字节**（连 LZHUF 编码 + scrambler 一起逐字节对拍）；
   ② `unpack_db` 的条目表（路径/offset/size_real/size_comp/is_dir/use_lzhuf）；
   ③ `extract_file` 的内容（sha256）。
 
-    python tests/golden_db.py --write     # 生成基线（用 1.x）
+    python tests/golden_db.py --write     # 从参照实现生成基线
     python tests/golden_db.py             # 对拍（跑 2.x CLI）
 """
 
@@ -156,8 +156,7 @@ def write_baselines() -> int:
     for rid in ("gs-db-base", "soc-db0"):
         path = corpus_path(rid)
         if not path.exists():
-            # 实测 2026-09-27：`soc-db0` 的源树（SoC_Source\…）在磁盘上不见了 ⇒ 那是**环境缺失**，
-            # 不是"DB 格式不一致" ⇒ 记 denied（可见、进"未覆盖"，退码 2），不判红。
+            # 样本源不可达属于环境缺失，记 denied 并计入未覆盖，不判红
             print("[%s] 样本缺失（源不可达，记未覆盖）" % rid)
             denied += 1
             continue
@@ -231,8 +230,7 @@ def check_baselines() -> int:
             print("[synth/%s]" % key)
             case_bad = 0
             build_synth_dir(root)
-            # ★★ 2026-10-10（P17-48，04 F-06 第二波）：本脚本在**同一个 ours.<key>.db** 上逐格式反复写
-            #   （修前静默截断，现在是"存在即拒"）⇒ 必须显式声明"我知道要覆盖"。
+            # 同一输出文件会按格式反复写入，需显式使用 --force 声明覆盖
             rc, out = run_cli(["--pack-db", str(outdb), key, str(root), "--force"])
             if rc != 0:
                 print("  ✗ pack 失败：%s" % out.strip())
@@ -275,17 +273,14 @@ def check_baselines() -> int:
         rec = json.loads(rec_path.read_text(encoding="utf-8"))
         if rec.get("kind") != "real":
             continue
-        # ★★ 2026-10-24：**样本位置以 CORPUS 为准**（基线里只该存"哪个样本 + 什么格式"，
-        #   不该存绝对路径）。修前基线记的是旧 `Games\关卡包\…` ⇒ 样本一搬家
-        #   就报"源不可达"，而样本其实在。与 `collect_golden` 用同一条口径。
+        # 样本位置以 CORPUS 为准，基线只记录样本 id 与格式，不保存绝对路径
         image = Path(rec["image"])
         if not image.exists() and rec.get("id"):
             image = corpus_path(rec["id"])
         key = rec["format"]
         print("[%s/%s]" % (rec["id"], key))
         if not image.exists():
-            # 与上面那处同因（2026-09-27 实测：`soc-db0` 的源树在磁盘上不见了）：
-            # **环境缺失**记 denied（可见、进"未覆盖"，退码 2），不判红。
+            # 样本源不可达属于环境缺失，记 denied 并计入未覆盖
             print("  -- 样本缺失（源不可达，记未覆盖）")
             denied += 1
             continue
@@ -327,7 +322,7 @@ def check_baselines() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="DB 六格式黄金语料差分")
-    parser.add_argument("--write", action="store_true", help="用 1.x 生成基线")
+    parser.add_argument("--write", action="store_true", help="从参照实现生成基线")
     args = parser.parse_args()
     return write_baselines() if args.write else check_baselines()
 

@@ -1,27 +1,12 @@
 # -*- coding: utf-8 -*-
-"""P17-109 判据：**生成物必须与生成器逐字节一致**（复审计 [Medium]："F-07 的更正被手写进生成物"）。
+"""生成物必须与生成器逐字节一致。
 
-事实（复审计抓到、本批实测复现）
---------------------------------
-P17-24（`04 F-07`）把收紧后的措辞**手改进生成物** `third_party/SOURCES.md`，
-**忘了改生成器** `tools/fetch_third_party.py:285`（那里还是旧句「会逐个校验 sha256」）
-⇒ 谁重跑一次生成器就把更正**静默抹掉**。
+做法：备份 third_party/SOURCES.md，调用生成器 write_sources_md(load_lock())
+重新生成，逐字节比较后无论结果都恢复备份。该过程不访问网络。
+生成器需先于生成物修改，否则重跑会静默覆盖手工更正。
 
-实测（本批）：直接调 `write_sources_md()` ⇒ 文件**真的变了**：生成器给 **46 行**、库里 **47 行**，
-首个差异在第 5 行 —— 正是那句。
-
-★ 而且本批修这件事时**我自己又踩了一次**：先跑生成器、后改生成器 ⇒ 当场把更正抹掉，
-再从 git 取回。⇒ 所以这条判据**必须存在**，而不是靠"记得先改生成器"。
-
-判据做法（**真算一遍再比**，不是查字符串）
-------------------------------------------
-① 备份 `third_party/SOURCES.md`；
-② 调生成器的 `write_sources_md(load_lock())`（**不动网络**，只用本地锁文件）；
-③ 把产出与备份**逐字节**比；
-④ **无论结果**都恢复备份（失败也要恢复 —— 判据不许改工作区状态）。
-
-输出：`GEN-DRIFT ok …` / `GEN-DRIFT fail …`；退出码 0=绿 / 1=漂了 / 2=外部前提缺失。
-自带反例自证（**在内层注入一段"手改版"再比**，证明比对的灵敏度）。
+输出 GEN-DRIFT ok 或 fail；退出码 0=通过，1=漂移，2=外部前提缺失。
+自带反例自证。
 """
 
 from __future__ import annotations
@@ -56,12 +41,9 @@ def regenerate(module) -> bytes:
 
 
 def regenerate_into(module, target: Path) -> bytes:
-    """★ P17-115（复审计 `P0-3`）：把 `regenerate()` 的**真实路径**在**别处**跑一遍。
+    """在临时目录运行生成器真实路径，用于反例自证。
 
-    反例自证必须真触发"重新生成"与 `first_diff` 这两条路，不能只比两个写死字节
-    （那版自证恒为 2/2 —— 复审计原话："它的『会红』是假的"）。
-    做法：生成器把结果写在 `module.TP / "SOURCES.md"`（`TP` 是模块级）⇒ **临时改 `TP`**
-    指向一个临时目录，跑真生成逻辑，再还原。
+    临时修改模块级 TP 指向目标目录，执行生成逻辑后还原。
     """
     original_tp = module.TP
     try:
@@ -84,13 +66,10 @@ def first_diff(a: bytes, b: bytes) -> str:
 
 
 def selfcheck() -> tuple:
-    """反例自证（★ P17-115 重写，复审计 `P0-3`）：必须**真触发**"重新生成"与 `first_diff`。
+    """反例自证：实际运行生成器并触发 first_diff。
 
-    第一版只比两个写死字节（`src_generated == src_generated`）⇒ **恒为 2/2**，
-    它的"会红"是假的（复审计原话）。现在改成：
-      ① 用**真生成器**在临时目录里跑一遍（`regenerate_into`）⇒ 拿到"生成器会写什么"；
-      ② 把它的产物**改成手改版**（模拟"生成物被手改"）⇒ `first_diff` 必须**真的报出行号**；
-      ③ 生成器产物与**它自己**比 ⇒ 必须**无差异**（反向锁，防"永远报有差异"）。
+    在临时目录生成一份产物，改为手工修改版并确认 first_diff 报出行号；
+    再与自身比较确认无差异。
     """
     import tempfile
 
@@ -102,7 +81,7 @@ def selfcheck() -> tuple:
             produced = regenerate_into(module, Path(tmp) / "SOURCES.md")
             if not produced:
                 problems.append("生成器在临时目录里什么都没写出来（自证前提不成立）")
-            hand = produced + "\n> ★ 手改了一行\n".encode("utf-8")
+            hand = produced + "\n> 手工修改一行\n".encode("utf-8")
             # ③ 反向锁：与自身比必须无差异（防"永远报有差异"的恒真式）
             same = first_diff(produced, produced)
             if not same.startswith("（字节不同但逐行相同"):
@@ -126,7 +105,7 @@ def selfcheck() -> tuple:
 
 
 def main() -> int:
-    print("== P17-109 生成物必须与生成器逐字节一致（复审计 [Medium]，`04 F-07` 的漂移）==")
+    print("== 生成物必须与生成器逐字节一致 ==")
     print()
     print("-- 反例自证 --")
     self_ok, results = selfcheck()
@@ -156,9 +135,9 @@ def main() -> int:
         if drifted:
             print("   ✗ **漂了**：%s" % first_diff(backup, produced))
     finally:
-        TARGET.write_bytes(backup)          # ★ 无论结果都恢复
+        TARGET.write_bytes(backup)          # 无论结果都恢复
         restored = TARGET.read_bytes() == backup
-        print("   （已恢复原状：%s）" % ("是" if restored else "★ 否 —— 判据改了工作区，必须查！"))
+        print("   （已恢复原状：%s）" % ("是" if restored else "否，工作区被修改，必须检查"))
 
     print("-" * 66)
     if drifted:

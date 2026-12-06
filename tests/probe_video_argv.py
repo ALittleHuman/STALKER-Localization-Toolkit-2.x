@@ -1,12 +1,8 @@
-"""视频转码 argv 差分基线（判据本体）—— **参照就是 1.x 源码本身**。
+"""视频转码 argv 差分基线：以参照源码为基准。
 
-做法（与 XML 校对那条同族）：`ast.parse` 1.x `apps/video_ogm_app.py`，把含 `convert()` 的
-**ClassDef 整个摘出来**，`exec` 到一个自带桩的命名空间（`subprocess.Popen` 只记录 argv、
-`parse_video_info` 由用例喂、`log_summary`/`log_detail` 只打印），然后**真调 1.x 的
-`convert()`**，录下它构造的 ffmpeg 命令行。
-
-这样基线是"1.x 自己算出来的"，不是我照着源码手写的（转述误差为 0）。输出写
-`tests/golden/video_argv.json`，供 2.x 的 `engine::video` 实现逐项对拍。
+解析参照实现中的应用模块，摘出包含 convert 的类定义，在带桩的命名空间中执行，
+并调用 convert 记录其构造的 ffmpeg 命令行。
+基线由参照实现自身计算，写入 tests/golden/video_argv.json 供引擎逐项对拍。
 
 用法：python tests/probe_video_argv.py [--write]
 """
@@ -124,11 +120,7 @@ def cases():
     allenc = {"libtheora", "libxvid", "mpeg4"}
     noxvid = {"libtheora", "mpeg4"}
     onlympeg = {"mpeg4"}
-    # ★★ 2026-10-10（P17-9，审计 02 F-03 Medium）：**非整数参考帧率**（影视化片头的 23.976/29.97）。
-    #   1.x 是 `vf_parts.append(f"fps={ref_fps}")`（`video_ogm_app.py:302`）＝ Python 的
-    #   `repr(float)`（**最短往返**表示）⇒ `23.976023976023978`；我们修前用 `%.6g` 只给
-    #   `23.976` ⇒ `-vf fps=` 数值与参考 argv **不等**，而且帧率滤镜数值不同会改产物的时基。
-    #   基准由 `--write` 真调 1.x 的规划器生成，所以这两条是"1.x 真行为"而不是手算值。
+    # 非整数参考帧率：参照实现使用 float 的最短往返表示，基准由参照规划器生成
     ref_fps_23976 = VideoInfo(video=Stream(codec="theora", width=640, height=480,
                                            fps=24000.0 / 1001.0, bitrate=800000),
                               audio=Stream(sample_rate=44100, channels=2, bitrate=128000))
@@ -142,11 +134,7 @@ def cases():
         ("mpeg4_ref_fallback_noxvid", ref_mpeg4, src_same, noxvid),
         ("last_resort_only_mpeg4", ref_theora, src_same, onlympeg),
         ("ffprobe_failed_keeps_audio", ref_theora, None, allenc),
-        # ★★ P17-101（审计 `02 F-09`）：「**无参考 + 探针失败**」这一格原来**没被对拍过** ——
-        #   1.x 的判据是 `if src_info is None:`（`video_ogm_app.py:310-317`，只看探针成败、
-        #   **不看有没有参考**）且那一支**必发告警**；我们修前写成
-        #   `= src.parsed == false && request.has_reference` ⇒ 这一格上"1.x 告警、我们静默"。
-        #   期望 argv 由 `--write` 真调 1.x 本体算（不是手写）。
+        # 无参考且探针失败的组合：参照实现只看探针成败，该分支必须告警
         ("no_reference_and_probe_failed", None, None, allenc),
         ("no_reference_at_all", None, src_same, allenc),
         ("ref_fps_24000_1001_src_same", ref_fps_23976, src_same, allenc),
@@ -184,13 +172,10 @@ def main() -> int:
             "ok": ok,
             "argv": recorded["cmd"],
             "message": msg,
-            # ★★ P17-101（审计 `02 F-09`）：把这一格的**输入事实**也记下来 ——
-            #   1.x 的告警判据是 `if src_info is None:`（`video_ogm_app.py:310`）⇒
-            #   期望的 `probe_warn` = `0 if src is not None else 1`，可**从基线独立算**，
-            #   不必反查用例表（那会变成拿我们自己的表当期望）。
+            # 记录源探针结果与是否存在参考，供基线独立计算 probe_warn
             "src_parsed": src is not None,
             "has_ref": ref is not None,
-            # ★ P-787：`encoder_warning` 的期望从**参考 codec** 现算（1.x 的输入事实）
+            # encoder_warning 的期望由参考 codec 计算
             "ref_codec": (ref.video.codec if (ref is not None and ref.video is not None) else ""),
         })
         print("%-38s ok=%s  %s" % (name, ok, " ".join(recorded["cmd"] or [])))
@@ -198,8 +183,7 @@ def main() -> int:
     if args.write:
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
         BASELINE.write_text(json.dumps({
-            "note": "基线由 1.x apps/video_ogm_app.py 的 convert() 本体 exec 出来后**实调**得到"
-                    "（桩只替换 Popen/parse_video_info/日志）——不是我照着源码手写的",
+            "note": "基线由参照实现 convert() 执行得到，桩只替换 Popen、parse_video_info 与日志",
             "reference": str(REF_APP),
             "cases": rows,
         }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

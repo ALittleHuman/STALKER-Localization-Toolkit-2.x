@@ -1,29 +1,9 @@
 # -*- coding: utf-8 -*-
-"""**包选择与版本身份的唯一实现**（2026-10-23 收敛）。
+"""包选择与版本身份的唯一实现。
 
-为什么要有它
-------------
-修前有三个脚本各自实现"选哪个包"：
-  · `check_package_fixture_pages.py::newest_package()`（2026-10-23 已改成 current 优先）
-  · `check_package_platform.py::newest_package()`（**跨标记取最大序号**）
-  · `check_version_identity.py::newest_package()`（**跨标记取最大序号**）
-后果实测（`current` = BETA/1 时）：
-    fixture_pages → dist/2.0.0/**BETA/1**
-    platform      → dist/2.0.0/**BETA/258**   ← 跑的是"另一个包"
-    version_ident → dist/2.0.0/**BETA/258**   ← 同上
-⇒ 门禁的 `pkg-platform` / `version-identity` 两步**一直在验一个不是 current 的包**。
-   这比"判错结论"更糟：**判错了对象**。
-
-口径（本模块是唯一实现）
-------------------------
-1. **首选 `current`**（`version.json` 的 `prerelease` + `index`）—— 它就是"这一轮要验的那一个"；
-2. 兜底 A：同一标记下 `tree` 里最大序号（`current` 的目录不存在时）；
-3. 兜底 B：全 `tree` 最大序号（跨标记，**只应急**，会打印警告）；
-4. 每一步都**回报走了哪条路**（`reason`），调用方必须打印它 —— 选包路径可读，不许静默。
-
-★ 为什么现在可以依赖 `current`：2026-10-23 抓到并修掉了唯一一个"诊断写盘"的写入者
-  （`xrkit_build_gui --layout-report` 构造期 `--version-store set`），门禁里已**没有任何步骤**
-  改 `version.json`（逐步骤 sha 取证）；`run_ci.py` 收尾还会逐字节恢复三件套。
+优先选择 version.json 中 current 指向的包；
+目录不存在时依次回退到同一标记最大序号与全树最大序号。
+每次选择都返回 reason，调用方必须打印，不得静默。
 """
 from __future__ import annotations
 

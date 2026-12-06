@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""SquashFS 条目基线：用 **1.x 的实现**生成，再用 **2.x 的 CLI** 逐条对拍。
+"""SquashFS 条目基线：由参照实现生成，再用本项目 CLI 逐条对拍。
 
-为什么基线必须由 1.x 生成：2.0 的目标是"与 1.x 行为对齐"，基线就是 1.x 的输出本身，
-不是我以为应该长什么样。
+基线即参照实现的输出本身，用于验证行为对齐。
 
-    python tests/golden_sqfs.py --write                 # 生成/更新基线（用 1.x）
+    python tests/golden_sqfs.py --write                 # 从参照实现生成基线
     python tests/golden_sqfs.py                         # 对拍（跑 2.x CLI）
     python tests/golden_sqfs.py --id enc-sqz-wasteland # 只跑一个
 """
@@ -49,7 +48,7 @@ def corpus_path(sample_id: str) -> Path:
 
 
 def baseline_1x(image: Path) -> tuple[list[str], str]:
-    """用 1.x 的 stalker_fs 列出条目。返回 (行, 备注)。"""
+    """使用参照 stalker_fs 列出条目，返回行与备注。"""
     if str(TOOLKIT_1X) not in sys.path:
         sys.path.insert(0, str(TOOLKIT_1X))
     from file_system import stalker_fs  # noqa: PLC0415
@@ -57,12 +56,12 @@ def baseline_1x(image: Path) -> tuple[list[str], str]:
     stalker_fs.sqfs_last_error = None
     entries = stalker_fs.sqfs_list(str(image))
     if entries is None:
-        return [], "1.x sqfs_list 返回 None（%s）" % (stalker_fs.sqfs_last_error or "无原因")
+        return [], "参照 sqfs_list 返回 None（%s）" % (stalker_fs.sqfs_last_error or "无原因")
     rows = []
     for e in sorted(entries, key=lambda x: x["path"]):
         rows.append("%s\t%s\t%d" % ("d" if e.get("is_dir") else "f", e["path"],
                                     int(e.get("size_real") or 0)))
-    note = "1.x 备注：%s" % (stalker_fs.sqfs_last_error or "无")
+    note = "参照备注：%s" % (stalker_fs.sqfs_last_error or "无")
     return rows, note
 
 
@@ -116,7 +115,7 @@ def compare(base: dict, cand: dict) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="SquashFS 条目基线与对拍")
-    parser.add_argument("--write", action="store_true", help="用 1.x 生成基线")
+    parser.add_argument("--write", action="store_true", help="从参照实现生成基线")
     parser.add_argument("--id", default="", help="只处理 id 含该子串的样本")
     args = parser.parse_args()
 

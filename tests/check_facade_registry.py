@@ -1,48 +1,18 @@
 # -*- coding: utf-8 -*-
-"""门面**三份事实必须同名同数**核对器（声明 / 登记 / 判定三点闭环）。
+"""门面声明、登记与判定三份事实必须一致。
 
-为什么要它（P16-0，2026-10-08）
---------------------------------
-`copy_text` 这一个能力：头字段在（`widget_facade.h:110`）、Qt 实现在
-（`src/shell/widget_facade_qt.cpp`）、pybind 名在（`py_host.cpp:2899`）、
-能力表在（`check_ui_capability_table.py` 的 EXPECT 名单）——**四处齐全**，
-**唯独漏了 `kMethodNames` 与 `has_impl`**。后果是一条完整的静默链：
+结构体字段集合须与 kMethodNames 和 has_impl 分支集合双向相等，
+并满足 Ui、Engine 与 Host 的计数下限。
+缺失登记会导致能力恒不可用或 has 恒为假。
+自检以五种错误形状验证报红，以一份正确形状验证报绿。
 
-    `ui_facade_has("copy_text")` → `has_impl` 里没有这条分支 → 恒 false
-    → `PyUi::copy_text` 走 `available()` 拿不到门面（`py_host.cpp:2070-2076`）
-    → `api.ui.copy_text(...)` **恒返回 False**
-    → 而 `plugins/xml_page.py:296` 不看返回值、紧接着显示"已复制 ID：…"
-    ⇒ 用户点了没反应，还被**告知成功**（违反零静默红线）。
-
-两把现成的锁都判不出这一类：
-  · `check_ui_capability_table.py` 只看 `dir(xrkit.Ui)`（名字集合，来自 `.def`）；
-  · `check_facade_order.py` 只比"结构体 vs 聚合初始化"的**顺序**。
-⇒ 缺的正是"**结构体 ↔ kMethodNames ↔ has_impl** 三点闭合成环"这一步。
-
-判据（逐门面三条）
-------------------
-① 结构体字段集合 == `kMethodNames` 集合（**双向**：字段有而名单没有 ⇒ 该能力恒不可用，
-   正是 `copy_text` 的形状；名单有而字段没有 ⇒ 悬空名）；
-② 结构体字段集合 == `has_impl` 分支集合（**双向**：少一条分支 ⇒ `has` 恒 false）；
-③ 计数**下限**（空集不算通过；Ui≥90 / Engine≥70 / Host≥5）。
-
-输出与退出码
-------------
-    `FACADE-REG ok field=93/93 kmethods=93/93 hasimpl=93/93 三门面三点闭环`
-    `FACADE-REG fail <n> 项不成立（见上）`
-退出码：`0`=绿；`1`=有断言不成立（含"仓库自带文件缺失"——那是 FAIL，不是 SKIP）。
-
-自带反例自证（`selfcheck()`）
-----------------------------
-用合成文本喂同一个 `audit()`，**五种坏形状必须各自报红**（登记少一项 / 登记多一项 /
-分支少一条 / 分支多一条 / 低于计数下限），**一份好形状必须报绿**。
-没有这一段，本锁本身也可能是"恒绿"的假判据。
+输出 FACADE-REG ok 或 fail；退出码 0/1。
 """
 
 import sys
 from pathlib import Path
 
-# ★ Windows 控制台默认 GBK：判据里的 ✗/✓ 打不出来就会**自己崩**（那不是"有错"，是脚本错）
+# Windows 控制台默认 GBK，输出改用 UTF-8 以避免脚本崩溃
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(encoding="utf-8", errors="replace")

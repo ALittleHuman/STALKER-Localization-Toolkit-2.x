@@ -9,9 +9,8 @@
 | `2945` / `2215`（null 系） | `fields[dir_i]==0`（就是 offset 字段）**且** size 全零 | 目录标志为 0 但 size≠0 |
 | `11xx` | `offset==0` **且** `size==0` | `offset==0` 但 `size>0` |
 
-修前事实（台账 02 的 D2/E3）：`entries_fit_size` 对目录条目**直接 `continue`**，
-于是 `is_dir` 一旦判错，一个巨大的目录条目就能绕过全部算术检查；而 `unpack_db`
-（"显式选定格式 + 整包读"那条路）**完全不做自洽判定** ⇒ 用户在下拉里选个格式就能绕过。
+entries_fit_size 对目录条目直接 continue，目录判定错误时可能绕过算术检查；
+unpack_db 在显式格式与整包读路径上必须进行自洽判定。
 
 判据
 ----

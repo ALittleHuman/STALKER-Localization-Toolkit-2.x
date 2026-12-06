@@ -1,6 +1,6 @@
 // 本文件由 Python 的 cp1251 codec 生成，请勿手改。
 // 用途：DB 归档里的文件名字节是 cp1251，转成 UTF-8 必须逐码位准确。
-// 未定义字节（如 0x98）映到 U+FFFD —— 与 1.x 的 decode(cp1251, replace) 一致。
+// 未定义字节（如 0x98）映射为 U+FFFD，对应 replace 语义。
 
 // 0x80..0xFF 对应的 Unicode 码点（共 128 项）
 static const uint16_t kCp1251ToUnicode[128] = {

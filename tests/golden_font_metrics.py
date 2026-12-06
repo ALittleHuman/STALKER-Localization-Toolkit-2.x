@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""字库**几何/宽度**锁（M1-7 第③步）：2.x 的 C++ 查表与裁决 vs 1.x 的 `font_pack`。
+"""字库几何与宽度锁：C++ 查表与裁决结果必须与参照 font_pack 一致。
 
-判据：与 1.x **同输入产物逐字节一致**。而产物里的每个矩形都出自 `font_pack` 的那几张表与
-四条裁决函数，所以先把这一层钉死 —— 这层错了（推进宽差 1px），整张图集的槽位会一路挪位，
-到成品 DDS 上表现为"整片都对不上"，很难定位。
+C++ 侧 --font-metrics 按固定顺序导出全部查询，本脚本用参照实现逐条重算，
+裁决输入随导出数据提供，避免维护第二份用例表。
 
-对拍方式：C++ 侧 `--font-metrics` 把全部查询按**固定扫描顺序**导出，本脚本用 1.x 的
-`font_pack` 逐条重算。裁决用例的**输入**由 C++ 侧生成、随 dump 一起给出，本脚本只当裁判
-⇒ 两端没有第二份需要同步的用例表。
-
-参考实现的导入方式说明：1.x 的 `font_pack/` 是个没有 `__init__.py` 的目录、里面才叫
-`font_pack.py`，`import font_pack` 会先命中命名空间包（同名冲突）⇒ 这里用 importlib
-按**文件路径**装载（`_load_adv_tables` 用 `__file__` 定位 JSON，照常可用）。
+参照 font_pack 为无 __init__.py 的目录，直接导入会命中命名空间包，
+因此按文件路径装载。
 
     python tests/golden_font_metrics.py
 """
@@ -41,7 +35,7 @@ MAX_REPORT = 6  # 每节最多打印几条差异（不然一个错表能刷出�
 
 
 def load_reference():
-    """按文件路径装载 1.x 的 `font_pack`（见模块 docstring 的命名冲突说明）。"""
+    """按文件路径装载参照 font_pack，避免命名空间包冲突。"""
     spec = importlib.util.spec_from_file_location("font_pack_1x", FONT_PACK_PY)
     if spec is None or spec.loader is None:
         raise RuntimeError("装载失败：%s" % FONT_PACK_PY)
@@ -98,7 +92,7 @@ def main() -> int:
         print("GOLDEN-FONT-METRICS: SKIP (cli-missing)")
         return 2
     if not FONT_PACK_PY.is_file():
-        print("!! 找不到 1.x 的 %s" % FONT_PACK_PY)
+        print("!! 找不到参照实现 %s" % FONT_PACK_PY)
         print("GOLDEN-FONT-METRICS: SKIP (toolkit-1x-missing)")
         return 2
 
@@ -143,12 +137,12 @@ def main() -> int:
     for i, (size, cell, block) in enumerate(slots):
         want_size = fp.SIZES[i][0]
         if size != want_size:
-            bad.append("第 %d 档：size %d / 1.x %d" % (i, size, want_size))
+            bad.append("第 %d 档：size %d / 参照 %d" % (i, size, want_size))
             continue
         if cell != fp.CELL_HEIGHTS[size]:
-            bad.append("size %d：cell %d / 1.x %d" % (size, cell, fp.CELL_HEIGHTS[size]))
+            bad.append("size %d：cell %d / 参照 %d" % (size, cell, fp.CELL_HEIGHTS[size]))
         if block != fp.BLOCK_WIDTHS[size]:
-            bad.append("size %d：block %d / 1.x %d" % (size, block, fp.BLOCK_WIDTHS[size]))
+            bad.append("size %d：block %d / 参照 %d" % (size, block, fp.BLOCK_WIDTHS[size]))
     report("槽位表（cell 高 / 方块宽）", n_slots * 3, bad)
 
     # ── ② 表外字号的 cell 兜底 ────────────────────────────────────────
@@ -159,7 +153,7 @@ def main() -> int:
         rsize = i + 1
         want = fp.cell_height_for(rsize)
         if got != want:
-            bad.append("渲染字号 %d：%d / 1.x %d" % (rsize, got, want))
+            bad.append("渲染字号 %d：%d / 参照 %d" % (rsize, got, want))
     report("cell_height_for（含表外 1.40 比例兜底）", n_rsize, bad)
 
     # ── ③ 方块字符判定（全码位空间）────────────────────────────────────
@@ -171,7 +165,7 @@ def main() -> int:
         ch = chr(cp)
         want = unicodedata.east_asian_width(ch) in "FW" or ch in forced
         if bool(block_flags[cp]) != want:
-            bad.append("U+%04X：%d / 1.x %d（EAW=%s）"
+            bad.append("U+%04X：%d / 参照 %d（EAW=%s）"
                        % (cp, block_flags[cp], want, unicodedata.east_asian_width(ch)))
             if len(bad) > 40:
                 break
@@ -188,7 +182,7 @@ def main() -> int:
             want = ORDER[fp.punct_class(chr(cp))]
             got = punct_vals[base + cp]
             if got != want:
-                bad.append("size %d U+%04X：%d / 1.x %d" % (slots[i][0], cp, got, want))
+                bad.append("size %d U+%04X：%d / 参照 %d" % (slots[i][0], cp, got, want))
                 if len(bad) > 40:
                     break
         if len(bad) > 40:
@@ -208,7 +202,7 @@ def main() -> int:
             want = -1 if want is None else want
             got = rect_vals[base + cp]
             if got != want:
-                bad.append("size %d U+%04X：%d / 1.x %d" % (size, cp, got, want))
+                bad.append("size %d U+%04X：%d / 参照 %d" % (size, cp, got, want))
                 if len(bad) > 40:
                     break
         if len(bad) > 40:
@@ -223,7 +217,7 @@ def main() -> int:
         alt = fp.ST_FALLBACK.get(chr(cp))
         want = ord(alt) if alt else 0
         if st_vals[cp] != want:
-            bad.append("U+%04X：%s / 1.x %r" % (cp, hex(st_vals[cp]), alt))
+            bad.append("U+%04X：%s / 参照 %r" % (cp, hex(st_vals[cp]), alt))
             if len(bad) > 40:
                 break
     report("st_fallback（简→繁单字）", n_st, bad)
@@ -249,7 +243,7 @@ def main() -> int:
             rw = cell_h
         ink = fp.ink_draw_w(gw, rw, pl)
         if (got_pl, got_rw, got_ink) != (pl, rw, ink):
-            bad.append("U+%04X raw=%d left=%d gw=%d cell=%d：我们 (%d,%d,%d) / 1.x (%d,%d,%d)"
+            bad.append("U+%04X raw=%d left=%d gw=%d cell=%d：我们 (%d,%d,%d) / 参照 (%d,%d,%d)"
                        % (cp, raw_rw, left0, gw, cell_h, got_pl, got_rw, got_ink, pl, rw, ink))
             if len(bad) > 40:
                 break

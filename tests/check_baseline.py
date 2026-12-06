@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
-"""追更加速器：`--track ... --baseline <old.json>` / `--rehash`（DSH/HA 2026-11-04）。
+"""追更加速器的基线复用判据。
 
-钉死的三条硬约束：
-  ① 复用条件保守：**size 且 mtime 都相等**才复用旧 sha256；
-  ② 逃生口 `--rehash`：忽略缓存全部重算，且结果必须与"无 baseline"逐字节相同；
-  ③ root 指纹（绝对路径 + 文件数 + 总字节数）不符 ⇒ 报错。
-另加（HA）：old_root 内容与快照不一致 ⇒ 报错，不许静默用旧 hash。
+仅当 size 与 mtime 均相等时复用既有 sha256；
+--rehash 忽略缓存重新计算，结果须与不提供 baseline 时一致；
+root 指纹或 old_root 内容不符时报错，不得静默复用哈希。
 """
 from __future__ import annotations
 
@@ -80,7 +78,7 @@ def main() -> int:
         (ok if rc5 != 0 and "指纹不符" in out5 else fail)("指纹不符 ⇒ 报错")
         (td / "old" / "gamedata" / "extra.txt").unlink()
 
-        # 旧树被动过（同大小、mtime 变）⇒ 报错，指出文件
+        # 原树发生变化（大小相同、mtime 改变）时报错并指出文件
         p = td / "old" / "gamedata" / "keep.txt"
         st = p.stat()
         p.write_text("KEEP", encoding="utf-8")
@@ -90,7 +88,7 @@ def main() -> int:
          else fail)("old_root 被动过 ⇒ 报错并指出文件")
         # --rehash 下允许（明确要求全量重算）
         rc7, out7 = run("--track", td / "old", td / "new", td / "out_rehash2", "--baseline", td / "old.json", "--rehash")
-        (ok if rc7 == 0 else fail)("--rehash 时允许旧树变化（全部重算，rc=%d）" % rc7)
+        (ok if rc7 == 0 else fail)("--rehash 时允许原树变化并全部重算（rc=%d）" % rc7)
 
     if PROBLEMS:
         print("BASELINE: FAIL（%d 处）" % len(PROBLEMS))

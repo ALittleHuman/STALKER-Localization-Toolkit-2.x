@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""**能红的锁**：SquashFS 元数据 **跨块逻辑偏移**（2026-09-27 真机整树跑抓到的缺陷）。
+"""SquashFS 元数据跨块逻辑偏移锁。
 
 缺陷现场：`gamedata.sqzy_patch` 里的 `textures/verg/masks/hud_sci_1_5.dds` —— 它的 inode
 起始偏移是 **8200 > 8 KiB**，参照 reader 会"减掉整块、顺 next 指针跳过去"，我们原先直接报

@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
-"""静态锁：`fs::path(窄字符串)` 必须绝迹（DSH 2026-11-05）。
+"""禁止从窄字符串直接构造 fs::path。
 
-同一个坑咬了两次：
-  ① `core::sha256_file()` 用 `fopen(path)`（ANSI）⇒ 中文路径打不开；
-  ② 日志崩溃保留名 `fs::path("…_异常退出")` ⇒ 抛 "No mapping for the Unicode character…"。
-根因都是 **`fs::path(std::string)` 按 ACP 解释**，必须走 `path_from_utf8()`。
-
-判据：下面这些"从窄字符串直接构造 path"的写法，在 `src/` 与 `tools/cli/` 里出现即红。
-（合法例外：参数本身就是 `std::filesystem::path` 的场景，不在此列表里。）
+fs::path(std::string) 按 ACP 解释，中文路径会失败，必须使用 path_from_utf8。
+检查 src 与 tools/cli 中的此类写法；参数本身为 filesystem::path 的场景除外。
 """
 from __future__ import annotations
 
@@ -63,8 +58,7 @@ def main() -> int:
             if f.suffix not in (".cpp", ".h", ".hpp"):
                 continue
             uses += f.read_text(encoding="utf-8", errors="replace").count("path_from_utf8(")
-    # ★ 下界而不是精确值（DSH 2026-11-05）：精确计数会随正常增删常红，
-    #   常红最后一定被改成 >=1 或删掉。下界表达的是"别把这条路删空"。
+    # 使用下界而非精确计数，避免正常增删导致长期失败
     (ok if uses >= 200 else fail)(
         "`path_from_utf8(` 仍在广泛使用（%d 处，下界 200）—— 不是把调用点删了糊弄" % uses)
     if PROBLEMS:

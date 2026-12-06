@@ -59,15 +59,13 @@ namespace {
 
 QString utf8(const std::string& text) { return QString::fromStdString(text); }
 
-// user.ltx 里记住上次字体用的段名/键名（1.x `_CFG_SECTION = "font"` / `"path"`，`:23`/`:135`）
+// user.ltx 中保存字体路径、家族名和字重的键名。
 constexpr const char* kFontSection = "font";
 constexpr const char* kFontKey = "path";
-// ★★ 2026-10-25：**再记一项"玩家选择的字体"**（家族名，如 `NotoSansSC`）——
-//   路径会因移动/改名失效，名字不会。与 `path` 在**同一次** `save_user_values` 里写（不做两次写盘）。
 constexpr const char* kFontNameKey = "name";
 constexpr const char* kFontWeightKey = "weight";
 
-// 字体后缀白名单（1.x `:501-503`：**小写比较**，逐个 fnmatch）
+// 支持的字体后缀，比较时统一转小写。
 const char* kFontExts[] = {".ttf", ".ttc", ".otf"};
 
 bool font_ext_ok(const QString& name) {
@@ -82,7 +80,7 @@ bool font_ext_ok(const QString& name) {
 
 FontPackPage::FontPackPage(QWidget* parent)
     : PageBase(QStringLiteral("fontpack"), xrkit::shell::tr_zh("汉化包生成"), parent) {
-    // ★ 用户 2026-09-27：「先把我截图的文字全删了」—— 页内说明整段删（六页统一）
+    // 页面内不保留说明文字
     xml_edit_ = new QLineEdit;
     xml_edit_->setObjectName(QStringLiteral("font_xml_dir"));
     xml_edit_->setPlaceholderText(
@@ -100,34 +98,32 @@ FontPackPage::FontPackPage(QWidget* parent)
     result_label_ = new QLabel;
     result_label_->setObjectName(QStringLiteral("font_result"));
 
-    // ★ 2026-10-04 用户第 2 条（"目录定向"）：判据只有成员函数那一份（自检断言同一份）
+    // 选择对话框的起点判据来自成员函数
     const auto xml_judge = [this]() { return xml_dialog_start(); };
     const auto font_judge = [this]() { return font_dialog_start(); };
     const auto out_judge = [this]() { return out_dialog_start(); };
 
     const auto path_row = [this](const QString& label, QLineEdit* edit, bool directory,
                                  const QString& title, std::function<DialogStart()> judge) {
-        // ★ 2026-10-04 用户第 1 条：整行成容器 ⇒ "拖到相应区域"
+        // 整行作为拖放区域
         auto* container = ui::make_transparent_row();
         auto* layout = new QHBoxLayout(container);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(new QLabel(label), 0);
         layout->addWidget(edit, 1);
         auto* browse = new QPushButton(xrkit::shell::tr_zh("选择…"));
-        // ★ P8a：给按钮一个名字 —— 自检要**点真按钮**打开选择器（不是去调 private 方法）
+        // 为按钮设置对象名，便于自检定位
         browse->setObjectName(directory ? QStringLiteral("pick_dir_button")
                                         : QStringLiteral("pick_font_button"));
         layout->addWidget(browse, 0);
         QObject::connect(browse, &QPushButton::clicked, this,
                          [this, edit, directory, title, judge] {
             if (!directory) {
-                // ★ D2 批：字体那一行的「选择…」走 **1.x 的自建系统字体选择器**
-                //   （`_browse_font`：列系统字体 + 预览 + 缩放 + 记住上次选择）。
-                //   这里不再直接弹裸文件框 —— 那正是用户说的"字体默认从系统字体里找"缺的那半。
+                // 字体选择使用系统字体选择器，而不是裸文件对话框。
                 open_font_picker();
                 return;
             }
-            // ★ 2026-10-04 用户第 2 条：①上次的选择 → ②唯一输入目录 → ③工具自身所在文件夹
+            // 起点依次为当前值、唯一输入目录、工具所在目录
             const QString start = resolve_dialog_start(judge ? judge() : DialogStart{});
             const QString picked = QFileDialog::getExistingDirectory(this, title, start);
             if (!picked.isEmpty()) edit->setText(QDir::toNativeSeparators(picked));
@@ -187,11 +183,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     body_layout()->addWidget(path_row(xrkit::shell::tr_zh("输出目录："), out_edit_, true,
                                       xrkit::shell::tr_zh("选择输出目录"), out_judge));
 
-    // ★★★ 2026-10-27（用户）：参照包这一行**必须走同一个 `path_row`** ——
-    //   我第一版手搓了一行，结果两个毛病：
-    //     ① 没调 `drop_zones_.attach_row(...)` ⇒ **拖不进去**（其它三行都能拖）；
-    //     ② 容器没变成拖放区域 ⇒ 少了区域那层样式（用户看到的"一个有一个黑底、一个没有"）。
-    //   修法就是**别再手搓**：同一份 helper 造行，拖放与样式一起继承。
+    // 参照包行也使用 path_row，以继承拖放区域和样式。
     pack_edit_ = new QLineEdit;
     pack_edit_->setObjectName(QStringLiteral("font_ixr_pack"));
     pack_edit_->setPlaceholderText(
@@ -202,24 +194,17 @@ FontPackPage::FontPackPage(QWidget* parent)
     {
         QWidget* pack_row = path_row(xrkit::shell::tr_zh("参照包："), pack_edit_, true,
                                      xrkit::shell::tr_zh("选择参照整包目录"), pack_judge);
-        // 按钮改回它自己的名字（`pick_dir_button` 已被上面三行占用；
-        // 同名会让"按名字点按钮"的自检点到别人身上）
+        // 使用独立按钮名，避免与上面的选择按钮重名。
         for (QPushButton* button : pack_row->findChildren<QPushButton*>()) {
             button->setObjectName(QStringLiteral("font_ixr_pack_browse"));
         }
-        // ★★★ 2026-10-27（用户：「他妈的自己看看颜色」）：**别再给这一行 setObjectName** ——
-        //   `DropZones::attach_row` 会给容器挂 `field_row`，QSS 里
-        //   `QWidget#field_row { background: transparent; }` 才让它"不涂底"。
-        //   我上一版把它改名成 `font_ixr_pack_row` ⇒ 命中泛化规则
-        //   `QWidget { background: @{bg}; }` ⇒ 标签背后出现一块深灰底板（用户截图那一条）。
-        //   要定位这一行就用动态属性，别动 objectName。
+        // 不要修改这一行的 objectName，否则会失去 field_row 的透明背景样式。
+        // 定位这一行应使用动态属性。
         pack_row->setProperty("ixr_pack_row", true);
         pack_row_ = pack_row;
         body_layout()->addWidget(pack_row);
 
-        // ★★ 2026-10-27（用户：「那扫描生成的怎么弄？」）：**扫描参照包** ——
-        //   与 CLI `--langpack-scan` / 插件页同一个引擎实现（`scan_lang_pack`）。
-        //   扫描结果直接写在状态行：profile / lang / 段数 / ttf 数（缺什么也写）。
+        // 扫描参照包，与 CLI 和插件页共用 scan_lang_pack 实现。
         auto* scan_row = ui::make_transparent_row();
         scan_row->setObjectName(QStringLiteral("font_ixr_scan_row"));
         auto* scan_layout = new QHBoxLayout(scan_row);
@@ -234,7 +219,7 @@ FontPackPage::FontPackPage(QWidget* parent)
             }
             const engine::font::LangPackModel model =
                 engine::font::scan_lang_pack(pack.toUtf8().toStdString());
-            // ★ 自动判断档位：ixr → IX-Ray；cop → CoP；cis → ClS；soc → SoC
+            // 根据扫描结果自动选择游戏档位
             const char* detected = engine::font::profile_name(model.profile);
             if (std::string(detected) != "unknown") {
                 const QString want = QString::fromStdString(detected) == QStringLiteral("ixr")
@@ -260,7 +245,7 @@ FontPackPage::FontPackPage(QWidget* parent)
             for (const std::string& line : model.evidence) {
                 text += QStringLiteral("｜") + QString::fromStdString(line);
             }
-            // ★ 2026-11-09：语言下拉**从扫描结果生成**（不再只有固定的 eng/rus/chs）。
+            // 语言下拉根据扫描结果追加实际语言。
             if (lang_combo_ != nullptr) {
                 QStringList langs;
                 if (!model.lang.empty()) langs << QString::fromStdString(model.lang);
@@ -285,20 +270,16 @@ FontPackPage::FontPackPage(QWidget* parent)
         scan_row_ = scan_row;
         body_layout()->addWidget(scan_row);
         scan_row->setVisible(true);
-        // ★★ 2026-10-27（用户）：「扫描是对全局生效的」—— 参照包行与扫描按钮**始终可见**，
-        //   不跟 IX-Ray 绑定；扫描结果会**自动判断** SoC/ClS/CoP/IX-Ray 并切下拉。
+        // 参照包行和扫描按钮始终可见，扫描结果会自动切换游戏档位。
         pack_row->setVisible(true);
     }
     game_combo_ = new QComboBox;
     game_combo_->setObjectName(QStringLiteral("font_game"));
-    // ★★ 2026-10-27（用户：「汉化包生成现在还是没有 IX-Ray 的选项」）：
-    //   第四项 = IX-Ray（**矢量**）。它不是位图模板，走外部 fonttools 助手
-    //   （见 engine::font::ixr_build 与 tools/ixr_run.py），需要用户给一个"参照整包"。
+    // IX-Ray 使用矢量模式，调用外部 fonttools 助手，需要参照包目录。
     for (const char* game : {"SoC", "ClS", "CoP", "IX-Ray"}) {
         game_combo_->addItem(utf8(game), utf8(game));
     }
-    // ★ 2026-11-10（实测缺陷）：这段 connect 原来写在 `game_combo_` 创建**之前** ⇒
-    //   `QObject::connect(nullptr, …)` 静默失败 ⇒ 切 IX-Ray 时字号/西里尔从未置灰。
+    // 连接游戏下拉框变化，用于更新字号和西里尔选项状态。
     QObject::connect(game_combo_, &QComboBox::currentTextChanged, this,
                      [this](const QString&) {
                          const bool ixr = game_combo_->currentData().toString() ==
@@ -313,7 +294,7 @@ FontPackPage::FontPackPage(QWidget* parent)
                          refresh_weight_controls();
                          if (cyrillic_box_ != nullptr) cyrillic_box_->setEnabled(!ixr);
                      });
-    // 1.x `:71-82`：加载语言初始给 eng/rus/chs；**扫描后从参照包追加实际语言**（自定义才显示输入框）
+    // 初始语言为 eng/rus/chs，扫描后追加参照包中的语言。
     lang_combo_ = new QComboBox;
     lang_combo_->setObjectName(QStringLiteral("font_lang"));
     for (const char* lang : {"eng", "rus", "chs"}) lang_combo_->addItem(utf8(lang), utf8(lang));
@@ -324,7 +305,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     lang_edit_->setPlaceholderText(xrkit::shell::tr_zh("自定义"));
     lang_edit_->setMaximumWidth(xrkit::core::px(120));
     lang_edit_->setVisible(false);
-    // 1.x `:91-102`：字体后缀 = 无/_chs/**自定义**
+    // 字体后缀选项：无、_chs 和自定义。
     suffix_combo_ = new QComboBox;
     suffix_combo_->setObjectName(QStringLiteral("font_suffix"));
     suffix_combo_->addItem(xrkit::shell::tr_zh("无"), QString());
@@ -335,8 +316,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     suffix_edit_->setPlaceholderText(xrkit::shell::tr_zh("自定义"));
     suffix_edit_->setMaximumWidth(xrkit::core::px(120));
     suffix_edit_->setVisible(false);
-    // ★ 2026-11-10：字号改多选；与其它下拉**同一个 QComboBox 实现**，只是 mode=Multi。
-    //   标准（0）始终生成，额外档位生成独立补丁；小字体负 offset，大字体正 offset。
+    // 字号使用多选下拉；标准字号始终生成，额外档位生成独立补丁。
     size_combo_ = new MultiSelectComboBox;
     size_combo_->setObjectName(QStringLiteral("font_size_multi"));
     size_combo_->setMode(MultiSelectComboBox::Mode::Multi);
@@ -382,14 +362,10 @@ FontPackPage::FontPackPage(QWidget* parent)
     status_pane->content_layout()->addStretch(1);
     body_layout()->addWidget(status_pane, 1);
 
-    // ★★ 2026-10-06（② 用户拍板）：「**封包和字库的取消，在这里本质是完全没有的，故直接删除
-    //   即可。**」⇒ 本页按 `CancelButton::No` 造任务壳：**连取消按钮都不创建**。
-    //   事实依据：字库打包 + 原子写盘不可中途停止（修前那段"已取消（请求已记录）：…不可中途
-    //   停止"就是在如实说明这件事）⇒ 这颗按钮在本页"本质是完全没有的"。
+    // 字库打包和原子写盘不可中途停止，因此本页不创建取消按钮。
     task_ = new TaskShell(this, TaskShell::CancelButton::No);
     task_->set_idle_status(xrkit::shell::tr_zh("就绪"));
-    // ★★ P17-1（03 F-01）：worker 算完的结果由**主线程收尾回调**画到控件上。
-    //   这条回调在 `TaskShell::apply_finish` 的最后、于主线程执行 ⇒ 可以碰控件。
+    // 工作线程结果由主线程收尾回调应用到界面。
     task_->set_finish_handler([this] {
         if (std::shared_ptr<const BuildOutcome> outcome = take_pending_outcome()) {
             apply_result(*outcome);
@@ -401,7 +377,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     auto* detect = add_action(xrkit::shell::tr_zh("检测字体"));
     detect->setObjectName(QStringLiteral("font_detect"));
     QObject::connect(detect, &QPushButton::clicked, this, [this] { refresh_state(); });
-    // 1.x `:155`：`打开输出目录`（原来 2.x 没有这颗 —— 用户没入口去看产物）
+    // 打开输出目录
     open_out_button_ = add_action(xrkit::shell::tr_zh("打开输出目录"));
     open_out_button_->setObjectName(QStringLiteral("font_open_out"));
     QObject::connect(open_out_button_, &QPushButton::clicked, this, [this] {
@@ -418,19 +394,12 @@ FontPackPage::FontPackPage(QWidget* parent)
             result_label_->setText(xrkit::shell::tr_zh("请把三个路径都填上"));
             return;
         }
-        // ★★ 2026-10-10（P17-1，审计 03 F-01 Critical）：**主线程先把控件读成值**
-        //   （`prepare`），worker 只拿这份冻结值与引擎打交道；算完由**主线程收尾回调**
-        //   画到控件上（`apply_result`）。修前 worker 直接调 `build()` ⇒ 跨线程读下拉框、
-        //   写 `result_label_`/`state_label_`、裸 `++refused_count_`（数据竞争），
-        //   并且页析构时 `result_label_` 先于 `task_` 被删 ⇒ 访问违例。
-        // ★ IX-Ray：参照包在**主线程**快照（worker 不许读控件）
+        // 主线程读取控件并冻结参数，工作线程只调用引擎，结果由主线程应用。
+        // IX-Ray 的参照包路径在主线程快照。
         ixr_pack_at_start_ = pack_edit_ != nullptr ? pack_edit_->text().trimmed() : QString();
-        // ★★ 2026-10-27（用户：「生成结果是俄语包而非汉化包」）：**字符集来自「文本 XML」**——
-        //   那一栏才是"要汉化的文本"。参照包只提供字体与 fonts.ltx（结构），
-        //   字符集若只读参照包的 `configs/text/<lang>`，出来的永远是俄语字形集。
+        // 字符集来自文本 XML 目录，参照包只提供字体结构和 fonts.ltx。
         ixr_text_at_start_ = xml_edit_ != nullptr ? xml_edit_->text().trimmed() : QString();
-            // ★★ 2026-10-30（审计 P1-34）：语言选择也在主线程快照 —— worker 读控件会被
-            //   线程契约判红（实测抓到 run_build 里读 lang_combo_->currentText）。
+            // 语言选择也在主线程快照，工作线程不得读取控件。
             ixr_lang_at_start_.clear();
             if (lang_combo_ != nullptr) {
                 const QString picked = lang_combo_->currentData().toString();
@@ -451,10 +420,10 @@ FontPackPage::FontPackPage(QWidget* parent)
                                         [this, options, outcome, out](const ProgressSink& progress,
                                                                       const MessageSink& message) {
             progress(0);
-            // ★ worker 里**只调引擎**：`run_build` 不碰任何控件（碰了会被 UI 线程守卫拒）。
+            // 工作线程只调用引擎，run_build 不操作控件。
             *outcome = run_build(options);
             if (outcome->refused) {
-                // 11.9：拒绝式检查 —— 这里**没有**任何目录被建出来
+                // 拒绝式检查不会创建任何目录
                 message(outcome->reason.toUtf8().toStdString());
                 progress(100);
                 publish_outcome(outcome);
@@ -476,19 +445,14 @@ FontPackPage::FontPackPage(QWidget* parent)
         }
     });
 
-    // ★ D2 批：默认字体（1.x `:129-149` 的三级优先级）—— 上次用过的 → 系统雅黑 → 仓库根。
+    // 默认字体依次尝试上次使用的字体、系统雅黑和仓库根目录字体。
     const QString saved = utf8(xrkit::core::load_user_value(kFontSection, kFontKey));
     const QString initial = default_font_path(saved);
     if (!initial.isEmpty()) font_edit_->setText(initial);
     refresh_state();
 }
 
-// ★★ P17-1（03 F-01）：**先把 worker 收干净，再让子控件被删**。
-//   `result_label_`/`state_label_` 是页的子控件，Qt 按登记顺序删 ⇒ 它们**先于** `task_`
-//   被删除（`task_` 是后造的）；`~TaskShell` 的 join 发生在 `task_` 被删的那一刻 ——
-//   修前 worker 还在往那些已经被删的 QLabel 上 setText（访问违例）。现在 worker 一个字
-//   都不碰控件（见 prepare/run_build/apply_result 三步），这里再把"析构期还有线程在跑"
-//   这个窗口也关掉：析构函数体里就置取消位 + join。
+// 析构时先停止并等待任务线程，再让子控件被销毁。
 FontPackPage::~FontPackPage() {
     if (task_ != nullptr) task_->stop_and_wait();
 }
@@ -523,9 +487,7 @@ void FontPackPage::update_size_button_text() {
 }
 
 QDialog* FontPackPage::open_font_picker() {
-    // ★★ P8a：选择器是**宿主唯一一份**（`font_picker.cpp`）—— 页面与 `api.ui.pick_font` 共用它。
-    //   "选中之后怎么办"由这里回调决定（页面：写进输入框 + 记住到 user.ltx + 报账）。
-    //   返回对话框**是为了自检能驱动它**（双击＝选择那条链要验的就是页面这份接线）。
+    // 使用 font_picker 中的共享选择器；选中后由回调写入输入框并记录到 user.ltx。
     const QString current = font_edit_ != nullptr ? font_edit_->text().trimmed() : QString();
     if (QDialog* dialog = make_font_picker(
             this, current, [this]() { return font_dialog_start(); },
@@ -544,10 +506,9 @@ QDialog* FontPackPage::open_font_picker() {
 }
 
 bool FontPackPage::remember_font(const QString& path, QString* problem) {
-    // 1.x `:598-607`：记住这次选的字体（写 user.ltx 的 `[font] path`，**保留其它段**）。
-    // 失败**必须明确告警**（"下次启动需重新选择字体"），绝不静默。
+    // 将字体路径写入 user.ltx，保留其它段落；失败时明确告警。
     if (path.isEmpty()) return true;
-    // ★★ 2026-10-25：`path` + `name` **一次写**（保留其它段；失败整条回滚不落半份）。
+    // path 和 name 一次写入，失败时整条回滚。
     const QString family = xrkit::shell::font_family_name(path);
     const std::vector<std::pair<std::string, std::string>> values = {
         {kFontKey, path.toUtf8().toStdString()},
@@ -575,12 +536,12 @@ bool FontPackPage::apply_font_choice(const QString& path, QString* problem) {
 bool FontPackPage::open_output(QString* problem) {
     const QString dir = out_edit_ != nullptr ? out_edit_->text().trimmed() : QString();
     if (dir.isEmpty() || !QFileInfo(dir).isDir()) {
-        // 1.x `:649-654`：目录无效要明确说，不是点了没反应
+        // 目录无效时明确返回原因
         if (problem != nullptr) *problem = xrkit::shell::tr_zh("输出目录无效：") + dir;
         return false;
     }
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir))) {
-        // 1.x `:656-659`：`open_in_explorer` 失败原先忽略返回值 ⇒ 点了没反馈
+        // 打开失败时返回原因，避免按钮没有反馈
         if (problem != nullptr) {
             *problem = xrkit::shell::tr_zh("打开失败：%1（可能缺少文件管理器关联或权限不足，请手动打开）")
                            .arg(QDir::toNativeSeparators(dir));
@@ -725,11 +686,11 @@ void FontPackPage::preview_weight() {
 engine::font::PackageOptions FontPackPage::options_for(const QString& xml_dir,
                                                        const QString& font_path,
                                                        const QString& out_dir) const {
-    // ★★ P17-1：这是"读控件"的一条路 ⇒ 必须过 UI 线程守卫（worker 里调 = 拒绝 + 记账）。
+    // 读取控件必须通过 UI 线程守卫。
     if (!ui_thread_guard("FontPackPage::options_for")) return engine::font::PackageOptions{};
     engine::font::PackageOptions options;
     options.game = game_combo_->currentData().toString().toUtf8().toStdString();
-    // 语言：选"自定义"时用输入框里的值（1.x `_generate` `:667-672` 的口径）
+    // 自定义语言使用输入框中的值
     if (lang_combo_->currentData().toString() == QStringLiteral("__custom__")) {
         options.lang = lang_edit_->text().trimmed().toUtf8().toStdString();
     } else {
@@ -738,14 +699,13 @@ engine::font::PackageOptions FontPackPage::options_for(const QString& xml_dir,
     options.xml_dir = xml_dir.toUtf8().toStdString();
     options.font_path = font_path.toUtf8().toStdString();
     options.out_dir = out_dir.toUtf8().toStdString();
-    // 后缀：无 ⇒ 空串；_chs ⇒ `_chs`；自定义 ⇒ 输入框（1.x `:674-679`）
+    // 后缀：无为空串，_chs 使用固定值，自定义使用输入框
     if (suffix_combo_->currentData().toString() == QStringLiteral("__custom__")) {
         options.suffix = suffix_edit_->text().trimmed().toUtf8().toStdString();
     } else {
         options.suffix = suffix_combo_->currentData().toString().toUtf8().toStdString();
     }
-    // 1.x `:692`：`offset = int(off_txt[1:]) if off_txt.startswith("+") else 0`
-    // ★ 2026-11-10：base 永远标准档（0）；额外档位进 patch_offsets（多选）。
+    // 基础包始终使用标准档位，额外档位写入 patch_offsets。
     options.offset = 0;
     options.patch_offsets = size_offsets();
     options.font_weight = weight_combo_ != nullptr ? weight_combo_->currentData().toInt() : 700;
@@ -753,22 +713,20 @@ engine::font::PackageOptions FontPackPage::options_for(const QString& xml_dir,
     return options;
 }
 
-// ★★ P17-1（03 F-01）：主线程冻结控件值 —— worker 只拿这一份（见 fontpack_page.h）。
+// 在主线程读取控件参数并冻结。
 engine::font::PackageOptions FontPackPage::prepare(const QString& xml_dir, const QString& font_path,
                                                    const QString& out_dir) const {
     return options_for(xml_dir, font_path, out_dir);
 }
 
-// ★★ P17-1：**worker 可调**的那一步 —— 只做引擎的事（判字形 + 出包），一个字都不碰控件。
-//   因此它可以在工作线程里跑（重活就该在这儿跑），而"画到控件上"留给主线程的 apply_result。
-// ★ 2026-11-10（用户）：base 标准包 + 每个选中档位一个字号补丁。
-//   补丁只含字体纹理（引擎 patch_only）；任一失败 ⇒ 整体失败（base 已产出，理由里点名档位）。
+// 工作线程可调用的构建步骤，只调用引擎，不操作控件。
+// 先生成标准包，再按选中档位生成字号补丁；任一补丁失败则整体失败。
 FontPackPage::BuildOutcome FontPackPage::run_build(
     const engine::font::PackageOptions& options) const {
     BuildOutcome base = run_build_one(options);
     if (!base.ok || base.refused || options.patch_offsets.empty()) return base;
     if (base.ixr) {
-        // ★ IX-Ray 矢量：补丁只改 configs/fonts.ltx 的 size（TTF 矢量，不重烘）。
+        // IX-Ray 补丁只修改 fonts.ltx 中的字号，不重新烘焙字体。
         for (int off : options.patch_offsets) {
             engine::font::FontSizePatchRequest req;
             req.ref = ixr_pack_at_start_.toStdString();
@@ -809,9 +767,8 @@ FontPackPage::BuildOutcome FontPackPage::run_build(
 FontPackPage::BuildOutcome FontPackPage::run_build_one(
     const engine::font::PackageOptions& options) const {
     BuildOutcome outcome;
-    // ★★ 2026-11-06（HA 打回点 ①）：页面**不许**直接调 build_package / ixr_build。
-    //   游戏名只决定**默认来源**：IX-Ray ⇒ 参照包快照（矢量）；原版三作 ⇒ 内置模板（位图）。
-    //   选哪条 writer 由引擎的统一入口 `engine::font::build_font_pack()` 决定（唯一一处）。
+    // 页面不直接调用 build_package 或 ixr_build，由 build_font_pack 统一选择实现。
+    // IX-Ray 使用参照包，原版游戏使用内置模板。
     engine::font::FontPackRequest request;
     request.ref = ixr_pack_at_start_.isEmpty() ? std::string("builtin")
                                               : ixr_pack_at_start_.toStdString();
@@ -819,8 +776,7 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
     request.text_root = request.use_ref ? ixr_text_at_start_.toStdString() : options.xml_dir;
     request.font = options.font_path;
     request.out = options.out_dir;
-    // ★ 2026-11-06（复核意见）：矢量路径**不读 game** ⇒ 显式置空，别把 "IX-Ray" 静默归一成 "CoP"
-    //   （否则哪天矢量路径开始读 game，会拿到一个并非用户选择的档位）。
+    // 矢量路径不使用 game，显式置空，避免误用用户未选择的档位。
     request.game = request.use_ref ? std::string() : options.game;
     request.lang = options.lang;
     if (request.use_ref && !ixr_lang_at_start_.isEmpty()) {
@@ -876,9 +832,7 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
             if (parse_error.error == QJsonParseError::NoError && doc.isObject()) {
                 const QJsonObject obj = doc.object();
                 outcome.ixr_added = obj.value(QStringLiteral("added")).toInt();
-                // ★★ 2026-11-08（统一性）：**缺字账目只认引擎那一份**（`build_font_pack`
-                //   已经按最终产物复扫过），页面不再自己解析 JSON 的 missing —— 否则两处
-                //   口径又会漂（上一轮 249 vs 194 就是这么来的）。
+                // 缺字统计以引擎的最终结果为准，页面不解析 JSON 的 missing 字段。
                 for (const QJsonValue& value : obj.value(QStringLiteral("reports")).toArray()) {
                     const QJsonObject one = value.toObject();
                     outcome.ixr_fonts += one.value(QStringLiteral("fonts")).toArray().size();
@@ -898,7 +852,7 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
     return outcome;
 }
 
-// ★★ P17-1：**主线程**把结果画到控件上（守卫保证它不在 worker 里被调）。
+// 在主线程将构建结果应用到界面。
 void FontPackPage::apply_result(const BuildOutcome& outcome) {
     if (!ui_thread_guard("FontPackPage::apply_result")) return;
     if (outcome.refused) {
@@ -924,8 +878,7 @@ void FontPackPage::apply_result(const BuildOutcome& outcome) {
                 xrkit::shell::tr_zh("；字号补丁 %1 个（_patches/…，只含 fonts.ltx）")
                     .arg(outcome.patch_count));
         }
-        // ★★ 2026-11-08（用户："缺字不要紧，要紧的是缺了字怎么办"）：
-        //   缺字不阻断出包，但必须**弹窗**讲清影响与三条处置（离屏自检里不弹，避免阻塞）。
+        // 缺字不阻止出包，但需要弹窗说明影响和处理方式；离屏自检不弹窗。
         if (outcome.ok && outcome.ixr_missing > 0 && !qEnvironmentVariableIsSet("XRKIT_SMOKE")) {
             QStringList cps = outcome.ixr_missing_cps;
             if (cps.size() > 12) {
@@ -973,7 +926,7 @@ void FontPackPage::apply_result(const BuildOutcome& outcome) {
     }
 }
 
-// ★★ P17-1：worker 算完 ⇒ 交给主线程收尾（`TaskShell::set_finish_handler`，见构造函数）。
+// 工作线程结果交给主线程收尾回调。
 void FontPackPage::publish_outcome(std::shared_ptr<const BuildOutcome> outcome) {
     std::lock_guard<std::mutex> lock(outcome_mutex_);
     pending_outcome_ = std::move(outcome);
@@ -988,8 +941,7 @@ std::shared_ptr<const FontPackPage::BuildOutcome> FontPackPage::take_pending_out
 
 bool FontPackPage::build(const QString& xml_dir, const QString& font_path, const QString& out_dir,
                          QString* reason) {
-    // ★★ P17-1：本方法＝三步合一，**主线程专用**（自检与单线程调用走它）。
-    //   worker 里调它 ⇒ 守卫在第一句就拒绝并记账，控件一个字都不许变（smoke 有这条判据）。
+    // 三步合一的便捷方法，只能在主线程调用；工作线程调用会被守卫拒绝。
     if (!ui_thread_guard("FontPackPage::build")) {
         if (reason != nullptr) {
             *reason = xrkit::shell::tr_zh("线程纪律：本方法只许在主线程调用");
@@ -1002,20 +954,19 @@ bool FontPackPage::build(const QString& xml_dir, const QString& font_path, const
     return outcome.ok;
 }
 
-// ★ 2026-10-04 用户第 2 条（"目录定向"）：这三个函数是各"选择"调用点的判据唯一实现 ——
-//   按钮 lambda 绑它们（见构造期的 `*_judge`），自检也断言它们。
+// 三个选择对话框的起点判据，按钮和自检共用。
 DialogStart FontPackPage::xml_dialog_start() const {
-    // 文本 XML 是这一页的**第一输入** ⇒ 空时落到"工具自身所在文件夹"
+    // 文本 XML 是第一输入，为空时使用工具所在目录。
     return dialog_start_for(xml_edit_->text(), QStringList(), false);
 }
 
 DialogStart FontPackPage::font_dialog_start() const {
-    // 字体 ← 文本 XML 所在目录（唯一才用；XML 是目录输入）
+    // 字体起点使用文本 XML 所在目录。
     return dialog_start_for(font_edit_->text(), QStringList{xml_edit_->text()}, false);
 }
 
 DialogStart FontPackPage::out_dialog_start() const {
-    // 输出目录 ← 文本 XML 目录（唯一才用）
+    // 输出目录起点使用文本 XML 目录。
     return dialog_start_for(out_edit_->text(), QStringList{xml_edit_->text()}, false);
 }
 

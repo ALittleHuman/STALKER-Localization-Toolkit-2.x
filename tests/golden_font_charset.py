@@ -1,26 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""字符集提取锁（M1-7 第⑦步）：2.x `--extract-chars` vs 1.x `font_pack.extract_chars`。
+"""字符集提取锁：--extract-chars 的结果必须与参照 extract_chars 逐码位一致。
 
-判据：字符集**逐码位相同**（顺序是 `sorted(chars)`，所以按行比就行）。
-字符集错一个字的后果特别隐蔽：引擎对缺失码位不是留空，而是画成**同一个重复字形**
-（`TCMap[i] = vFirstValid`），日志里毫无痕迹。
-
-语料两类：
-  ① **真语料**：`build/golden_text_extract/**/ours/*_texts.xml`（我们自己提取出来的翻译 XML，
-     与 1.x 逐字节一致 ⇒ 拿它当输入最贴近真实用法）；
-  ② **合成边界**：单根 / 多根 / 畸形 XML / 实体与数字引用 / CDATA / 注释 / PI / DOCTYPE /
-     GBK / UTF-16(BOM) / 无 BOM cp1251 / 空文件 / 非 XML 文件 / 子目录递归。
-两类都跑 `full_cyrillic=True/False`。
-
-三种结论（**第三态必须是非零退码**）：
-  · 全一致                     ⇒ `PASS`，退 0；
-  · 有非台账差异               ⇒ `FAIL`，退 1；
-  · 差异**全部**来自已知分歧台账 ⇒ `LEDGER`（**不是** PASS），退 2；门禁侧按「差异台账」单独汇总（与 [16] 能力缺口台账同口径），**不当作已通过**。
-★ 2026-10-06（T-H1 修假绿）：这里原来是"`failures -= 1` 把已知分歧抵消掉" ⇒ 当**唯一**
-差异正好是那一条 GBK 判定链缺口时 `failures==0` ⇒ 打印 `PASS`、退 0 —— 判据的第三态
-被减没了。**已知分歧只许进台账**（独立可见 + 进未覆盖 + 非零退码），绝不许改失败计数。
-本文件自带一条回归锁（`selfcheck_no_failure_cancellation`）钉住"用减法抵消"这个写法。
+语料包括真实翻译 XML 与合成边界样本，均覆盖 full_cyrillic 两档。
+三种结论：一致返回 0，非台账差异返回 1，差异全部属于已知分歧返回 2。
+已知分歧只进入台账，不计入失败数；selfcheck 固定该行为。
 
     python tests/golden_font_charset.py
 """
@@ -82,11 +66,11 @@ def make_corpus(root: Path) -> None:
         '\t<string id="a"><text>Hello &amp; &lt;世界&gt; &#20013;&#x6587;</text></string>\n'
         '\t<string id="b"><text>第二行\t制表符</text></string>\n'
         '</string_table>\n', encoding="utf-8")
-    # 多根（ET 单根解析会失败 → 1.x 走"补根"回退）
+    # 多根：单根解析失败时参照实现走补根回退
     (root / "multi.xml").write_text(
         '<string id="a"><text>多根一</text></string>\n<string id="b"><text>多根二</text></string>\n',
         encoding="utf-8")
-    # 畸形（未闭合标签 → 1.x 走"去标签"回退；& 未转义也是畸形）
+    # 畸形：未闭合标签走去标签回退，未转义 & 同样属于畸形
     (root / "broken.xml").write_text(
         '<?xml version="1.0"?>\n<string id="a"><text>未闭合 & 特殊</text>\n', encoding="utf-8")
     # CDATA / 注释 / PI / DOCTYPE
@@ -94,7 +78,7 @@ def make_corpus(root: Path) -> None:
         '<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE table [<!ENTITY x "y">]>\n'
         '<!-- 注释里的字不该进集 ZZZ -->\n<?php 处理指令也不该进 QQQ ?>\n'
         '<table><text><![CDATA[CDATA正文数据]]></text></table>\n', encoding="utf-8")
-    # GBK（1.x：chardet 探到 GB2312；我们第 5 步未移植 ⇒ **台账分歧**，见 KNOWN_DIVERGENCES）
+    # GBK：参照使用 chardet 探测，本实现未移植该步，记入台账分歧
     (root / "gbk.xml").write_bytes(
         '<?xml version="1.0"?>\n<text>中文汉化测试</text>\n'.encode("gb18030"))
     # GBK **带声明**：判定链第 4 步（XML 声明被字节证实）就能定下来 ⇒ 应当一致
@@ -103,8 +87,8 @@ def make_corpus(root: Path) -> None:
     # UTF-16 LE with BOM
     (root / "utf16.xml").write_bytes(
         '<?xml version="1.0" encoding="utf-16"?>\n<text>宽字符文件</text>\n'.encode("utf-16"))
-    # 无声明 cp1251（1.x 落到默认 windows-1251）
-    (root / "cp1251.xml").write_bytes("<text>Привет мир</text>\n".encode("windows-1251"))
+    # 无声明 cp1251：参照实现落到默认 windows-1251
+    (root / "legacy_text.xml").write_bytes("<text>Привет мир</text>\n".encode("windows-1251"))
     # 空文件 / 非 XML / 子目录里的 XML（递归）
     (root / "empty.xml").write_bytes(b"")
     (root / "notxml.txt").write_text("这行不该被扫到 QQQ\n", encoding="utf-8")
@@ -113,7 +97,7 @@ def make_corpus(root: Path) -> None:
 
 
 def blame_files(fp, corpus_dir: Path, full_cyrillic: bool):
-    """把整目录的差异归到具体文件：返回"与 1.x 不同的文件名"集合（无法归属返回 None）。"""
+    """把整目录差异归到具体文件，返回与参照不同的文件名集合；无法归属时返回 None。"""
     import tempfile
     blamed = set()
     for path in sorted(corpus_dir.rglob("*.xml")):
@@ -175,7 +159,7 @@ def main() -> int:
         print("GOLDEN-FONT-CHARSET: SKIP (cli-missing)")
         return 2
     if not FONT_PACK_PY.is_file():
-        print("!! 找不到 1.x 的 %s" % FONT_PACK_PY)
+        print("!! 找不到参照实现 %s" % FONT_PACK_PY)
         print("GOLDEN-FONT-CHARSET: SKIP (toolkit-1x-missing)")
         return 2
 
@@ -204,7 +188,7 @@ def main() -> int:
 
     failures = 0
     cases = 0
-    ledger = []          # ★ T-H1：已知分歧**独立记账**（不许抵消 failures）
+    ledger = []          # 已知分歧独立记账，不计入 failures
     for name, corpus_dir in corpora:
         for full_cyrillic in (True, False):
             cases += 1
@@ -232,27 +216,24 @@ def main() -> int:
             # 差异归属：逐个文件比一次，看是不是**台账里**那几条（只有台账内的才算已知）
             blamed = blame_files(fp, corpus_dir, full_cyrillic)
             if blamed is not None and all(name in KNOWN_DIVERGENCES for name in blamed):
-                # ★★ T-H1：已知分歧**不进 failures**（它确实没通过），但也**绝不许用减法
-                #   把失败抵消掉**（旧写法 `failures -= 1` 会在"唯一差异恰好是已知分歧"时
-                #   把第三态减成 PASS）。它走**独立的差异台账**：照实记、照实打，
-                #   脚本走第三态、退 2；门禁侧按「差异台账」单独汇总（不当作已通过）。
-                #   失败计数只在这一支**之外**自增 —— 一处真值。
+                # 已知分歧不进入 failures，也不能用减法抵消失败；
+                # 它们进入独立台账，脚本返回第三态 2。
                 ledger.append((tag, sorted(blamed)))
                 print("  ! %s：%d 条差异**全部**来自已知分歧（记入差异台账 ⇒ 脚本第三态、"
                       "退码 2；**不抵消** failures）" % (tag, len(blamed)))
                 for name in sorted(blamed):
                     print("      %s —— %s" % (name, KNOWN_DIVERGENCES[name]))
                 continue
-            failures += 1     # ★ 只在这一支自增（已知分歧在上面 continue 掉了）
-            print("  ✗ %s：我们 %d / 1.x %d" % (tag, len(ours), len(want)))
+            failures += 1     # 仅非台账差异在此累加
+            print("  ✗ %s：我们 %d / 参照 %d" % (tag, len(ours), len(want)))
             print("      只在我们的：%s" % " ".join("U+%04X" % c for c in only_ours[:20]))
-            print("      只在 1.x 的：%s" % " ".join("U+%04X" % c for c in only_ref[:20]))
+            print("      只在参照的：%s" % " ".join("U+%04X" % c for c in only_ref[:20]))
             if blamed is not None:
                 print("      超出台账的文件：%s"
                       % " ".join(n for n in blamed if n not in KNOWN_DIVERGENCES))
 
     print("")
-    # 三种结论（**第三态必须有非零退码** —— 修前那个 `failures -= 1` 把第三态减成了 PASS）
+    # 三种结论：第三态必须返回非零退出码
     if failures:
         verdict = "FAIL"
     elif ledger:

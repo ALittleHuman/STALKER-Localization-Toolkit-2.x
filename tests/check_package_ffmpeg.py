@@ -1,16 +1,10 @@
 # -*- coding: utf-8 -*-
-"""包内 ffmpeg 的**产物断言**（DSH 2026-11-02 ③：堵住"悄悄回滚到 83 MB"的假绿）。
+"""包内 ffmpeg 的产物断言。
 
-为什么必须有这条：
-  `check_ffmpeg_min.py` 在缺 `build/ffmpeg_min/ffmpeg.exe` 时 skip（返回 2）；
-  而 `package.ps1` 找不到自建构建就**回退**到旧的全量 exe。
-  ⇒ 换台没编过的机器：门禁全绿，包体积悄悄回到 175 MB。
-
-断言：
-  1. 包内 `bin\\ffmpeg.exe` 存在且 **≤ 8 MB**（这是"自建 minimal 真被用上"的判据）；
-  2. 包内**没有** `bin\\ffprobe.exe`（P-798）；
-  3. `third_party\\ffmpeg\\{LICENSE.txt, BUILD.txt}` 在（LGPL 合规件），
-     且 BUILD.txt 里写明了版本与 `--disable-ffprobe`。
+检查 bin/ffmpeg.exe 存在且不超过 8 MB，确认使用自建最小构建；
+bin/ffprobe.exe 不得存在；
+third_party/ffmpeg 下的 LICENSE.txt 与 BUILD.txt 必须存在，
+BUILD.txt 需写明版本与 --disable-ffprobe。
 """
 from __future__ import annotations
 

@@ -1,46 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""真机样本的封包对拍：把**真实镜像**里的文件抽出来，当成输入树，两套链路各打一次。
+"""真机样本封包对拍：从真实镜像抽取输入树，两套链路各打包一次。
 
-为什么单列一个（合成夹具已经有了）：合成夹具只覆盖"我想得到的组合"。2026-09-24
-这一轮就是被**真机抽验**抓出一个合成夹具漏掉的**真缺陷** —— 数据块去重命中后的
-"截断"把刚写的 fragment 块删掉了（frag 表还指着它）：镜像小 700 KB、碎片去重从
-206 掉到 136、被删块上的文件读出来是垃圾（`fragflush` 夹具就是照这个缺陷补的）。
+判据在运行前按可测能力选择：compared 与参照实现逐字节比较；
+equivalent 使用官方 rdsquashfs 读回并逐文件校验 sha256；
+无法执行时记为 uncovered，release 档仅将 uncovered 视为失败。
+准入判断失准时当场记录实测证据并转入 equivalent，不静默切换。
 
-    python tests/golden_sqfs_pack_real.py                 # 默认取 corpus 里最小的明文镜像
-    python tests/golden_sqfs_pack_real.py --id enc-sqzy-patch
-    python tests/golden_sqfs_pack_real.py --sample 150    # 只抽前 150 个文件（省时间）
-
-★★ 2026-10-06（A 批）：判据**先验选择**，两条都是"真判据"，第三态才是"未覆盖"
-────────────────────────────────────────────────────────────────────────────────
-问题（同 HEAD 上"红一次、绿一次"）：参照侧 1.x `sqfs_pack` 的成本不是常数 ——
-  ① 调用方 `[(rel, p.read_bytes(), False) …]` 把**整棵树读进内存**（常驻 ≈ 树体积）；
-  ② `tar2sqfs.exe` 子进程里做 xz，而 1.x 给这个子进程挂了**硬 120 秒 timeout**
-     ⇒ 同一棵树在"机器忙/不忙"时会**跑完或超时**（超时被 1.x 内部 `except: return False`
-     吞掉，只剩一个 `False`）⇒ 旧脚本"试着跑参照、跑不动就降级" ⇒ 结论随运行期资源状态
-     漂移 ⇒ `--release` 档不可信（能红在一件与代码无关的事上）。
-
-现在：**跑之前**就按可测的能力决定用哪条判据，选定的那条**必须真跑并给出结论**。
-  判据选择（`choose_criterion()`，同一输入 + 同一内存状态 ⇒ 同一结论）：
-    · 输入树 ≤ `REF_TREE_BUDGET_BYTES`（声明的参照侧可信上限）且
-      预计常驻（树体积 × `REF_RAM_FACTOR`）≤ 可用物理内存 × `REF_AVAIL_RATIO`
-      ⇒ **compared**：与 1.x 参照**逐字节**对拍（两边 sha256 相等，headline）。
-    · 否则 ⇒ **equivalent**：**官方第三方读回**（`rdsquashfs` 读回条目表 + 类型，
-      **整树解包**后逐文件 sha256 与输入树比）。
-      ★ 这是**等价判据，不是"降级"**：它不依赖"参照同源"（1.x 的 `sqfs_pack` 恰好同源，
-      换成 `tar2sqfs` 就不再成立 —— 实测超级块 @34 的 root_inode 布局不同），而"产物内容
-      对不对"这件事**本来就不依赖参照同源**；何况读回用的是**官方第三方工具**，
-      独立性比"1.x 参照"更高。equiv 的理由**逐样本打印**（树多大 / 内存多少 / 为什么没用 1.x）。
-    · **uncovered**：连内容层都跑不了（样本缺失 / `rdsquashfs` 缺失 / CLI 缺失 /
-      该走 compared 而 1.x 参照实现缺失）⇒ 进「本次未覆盖」，`--release` 档**只**把这一态
-      当失败。
-  准入判据失准（先验说能扛、实测没跑完）**不静默**：当场把实测当成能力证据落到
-  `equivalent` 并打 `!!` 大声记账 —— 绝不是"悄悄把判据换掉还报 PASS"。
-
-纪律：**不删任何断言**。compared 档保留①sha256 +②条目表 +③抽样内容三条；
-equivalent 档没有①，所以②的**类型**也校、③升级成**整树逐文件 sha256**（不然它才真是降级）。
-
-退出码：0=判据跑过且结论一致，1=判据不一致（红），2=uncovered 非空。
+退出码：0=一致，1=不一致，2=uncovered 非空。
 """
 
 from __future__ import annotations
@@ -71,16 +38,8 @@ RDSQUASHFS = (TOOLKIT_1X / "deps" / "squashfs-tools-ng-1.3.2-mingw64" / "bin"
 # 明文、体积可控的镜像（加密的 sq_base 走插件路径，不在这条链路上）
 REAL_IDS = ["enc-sqz-autumn", "enc-sqz-wasteland", "enc-sqzy-patch"]
 
-# ── 参照侧（1.x `sqfs_pack`）能力模型：声明式预算，不是运行期试探 ──────────────
-# 口径来源：`file_system/stalker_fs.py::sqfs_pack` 的实现（2026-10-06 读源码 + 实测定标）：
-#   · 调用方把整棵树 read_bytes 进内存拼 `items` ⇒ 常驻 ≥ 树体积；
-#   · 每写一个文件再 `io.BytesIO(data)` 拷一份，tarfile 的块缓冲几 MB；
-#   · tar 落成一份**未压缩的** %TEMP% 临时文件（磁盘 ≈ 树体积）；
-#   · 压缩在 `tar2sqfs.exe` 子进程里（xz 默认、单作业），1.x 给它挂了 `timeout=120`。
-# 所以"能不能扛" = min(内存余量 / RAM_FACTOR, 压缩时间预算) 的函数；这里取
-#   ① 声明的树体积上限 1 GiB（超过它：x 1 GiB 树的 xz 单作业必然顶到 120 s 上限，
-#      实测 3.9 GB 树必然超时 ⇒ 不再让参照侧白跑一趟）；
-#   ② 内存准入：预计常驻 ≤ 可用物理内存 × 40%（留出 60% 给并行构建/其它门禁步骤）。
+# 参照侧能力模型：声明式预算，不使用运行期试探。
+# 树上限 1 GiB，预计常驻不超过可用物理内存的 40%。
 REF_TREE_BUDGET_BYTES = 1024 * 1024 * 1024
 REF_RAM_FACTOR = 2.0
 REF_AVAIL_RATIO = 0.4
@@ -124,20 +83,19 @@ def choose_criterion(tree_bytes: int, avail_bytes: int | None,
     need = int(tree_bytes * REF_RAM_FACTOR)
     if tree_bytes > budget_bytes:
         return "equivalent", (
-            "输入树 %s > 参照侧可信上限 %s（1.x `sqfs_pack` 把整棵树 read_bytes 进内存拼 "
-            "items、再让单作业 tar2sqfs/xz 在 120 s 超时里压完 %s 的 tar）⇒ 不用 1.x 参照，"
-            "改用**等价判据**（官方第三方 rdsquashfs 读回 + 整树逐文件 sha256）"
-            % (mb(tree_bytes), mb(budget_bytes), mb(tree_bytes)))
+            "输入树 %s 超过参照侧可信上限 %s（参照实现需整树读入内存并受压缩超时限制）"
+            "⇒ 改用等价判据（rdsquashfs 读回并逐文件校验 sha256）"
+            % (mb(tree_bytes), mb(budget_bytes)))
     if avail_bytes is not None and need > avail_bytes * REF_AVAIL_RATIO:
         return "equivalent", (
-            "参照侧预计常驻 %s（树体积 × %.1f）> 可用物理内存 %s × %.0f%% ⇒ 不用 1.x 参照，"
-            "改用**等价判据**（官方第三方 rdsquashfs 读回 + 整树逐文件 sha256）"
-            % (mb(need), REF_RAM_FACTOR, mb(avail_bytes), REF_AVAIL_RATIO * 100))
+            "参照侧预计常驻 %s 超过可用物理内存 %s 的 %.0f%% ⇒ 改用等价判据"
+            "（rdsquashfs 读回并逐文件校验 sha256）"
+            % (mb(need), mb(avail_bytes), REF_AVAIL_RATIO * 100))
     avail_txt = ("可用物理内存 %s（预计常驻 %s ≤ 其 %.0f%%）"
                  % (mb(avail_bytes), mb(need), REF_AVAIL_RATIO * 100)
                  if avail_bytes is not None else "可用物理内存取不到（只按树体积判）")
     return "compared", (
-        "输入树 %s ≤ 参照侧可信上限 %s，%s ⇒ 用 1.x 参照逐字节对拍（headline：两边 sha256 相等）"
+        "输入树 %s 未超过参照侧可信上限 %s，%s ⇒ 与参照实现逐字节对拍（sha256 相等）"
         % (mb(tree_bytes), mb(budget_bytes), avail_txt))
 
 
@@ -179,8 +137,7 @@ def extract_tree(image: Path, tree: Path, sample: int) -> list[tuple[str, Path, 
             files.append((parts[1], int(parts[2])))
     if sample > 0:
         files = files[:sample]
-    # ★ 审计 G1-9（补）：`--dump` 解析器被打死/格式变了 ⇒ `files` 空集
-    #   ⇒ "逐字节对拍"会**静默退化成对空集比较**还报 PASS。空输入树一律判红（零静默）。
+    # 空输入树必须判红，避免对空集比较仍报通过
     if not files:
         raise RuntimeError("--dump 没解析出任何普通文件条目（%d 字节输出）⇒ 空输入树不许"
                            "退化成对空集比较" % len(text))
@@ -215,8 +172,7 @@ def describe_entries(tool: Path, artifact: Path) -> dict[str, str] | None:
             continue
         kind, rest = line.split(" ", 1)
         rest = rest.strip()
-        # ★ 带空格的路径 rdsquashfs 会用双引号包起来（真机里就有
-        #   "1rees_vetkagreen 1.dds"），按空格切会把一条拆成两条。
+        # 带空格的路径会被双引号包裹，需整体解析，不能按空格切分
         if rest.startswith('"'):
             end = rest.find('"', 1)
             path = rest[1:end] if end > 0 else rest[1:]
@@ -319,8 +275,7 @@ def main() -> int:
 
     ids = [args.id or "tree-fixture"] if tree_arg else ([args.id] if args.id else REAL_IDS)
 
-    # ★ A 批：外部前提缺件也走**同一个三态收尾行**（旧版这里是 `SKIP (...)` 特例，
-    #   退码同为 2，但三态计数不可见）—— 结论行与退码口径只许一份。
+    # 外部前提缺件也使用同一个三态收尾行，结论与退出码口径只保留一份
     missing_tools = []
     if not CLI.exists():
         missing_tools.append("%s（先跑 python tests/run_ci.py --only build）" % CLI)
@@ -335,7 +290,7 @@ def main() -> int:
         return 2
 
     failures = 0
-    # ★ A 批：三态计数（compared / equivalent / uncovered），全部**可见**。
+    # 三态计数全部可见：compared、equivalent 与 uncovered
     compared = 0
     equivalent = 0
     skipped = 0
@@ -368,16 +323,16 @@ def main() -> int:
                 failures += 1
                 continue
         total = sum(p.stat().st_size for _, p, _ in files)
-        # ★ 审计 G1-9（补）：空输入树 ⇒ 判据退化成"对空集比较"，一律判红（零静默）。
+        # 空输入树会导致对空集比较，必须判红
         if not files:
-            print("  ✗ 输入树 0 个文件 ⇒ 判据会退化成对空集比较（审计 G1-9）⇒ 判红")
+            print("  ✗ 输入树 0 个文件，判据会退化成对空集比较，判红")
             failures += 1
             continue
         print("  输入树：%d 个文件，%.1f MB" % (len(files), total / 1048576))
 
-        # ★★ 判据**先验**选择：这一行必须在任何"参照尝试"之前打出来（自检锁顺序）。
+        # 判据先验选择，输出必须出现在任何参照尝试之前
         criterion, why = choose_criterion(total, avail, budget)
-        label = ("compared（与 1.x 参照逐字节）" if criterion == "compared"
+        label = ("compared（与参照逐字节）" if criterion == "compared"
                  else "equivalent（官方第三方读回，等价判据）")
         print("  判据：%s" % label)
         print("        理由：%s" % why)
@@ -388,16 +343,16 @@ def main() -> int:
         ref_ok = False
         ref_data = b""
         if criterion == "compared":
-            # 参照：1.x 的 sqfs_pack（tar2sqfs，默认 xz）
+            # 参照实现：sqfs_pack（tar2sqfs，默认 xz）
             try:
                 if str(TOOLKIT_1X) not in sys.path:
                     sys.path.insert(0, str(TOOLKIT_1X))
                 from file_system import stalker_fs  # noqa: PLC0415
             except Exception as exc:  # noqa: BLE001
-                print("  !! 1.x 参照实现不可用（%s：%s）⇒ 本样本记未覆盖"
+                print("  !! 参照实现不可用（%s：%s）⇒ 本样本记未覆盖"
                       % (type(exc).__name__, str(exc)[:120]))
                 unrunnable += 1
-                reasons.append("%s：1.x 参照实现不可用（%s）" % (sample_id, type(exc).__name__))
+                reasons.append("%s：参照实现不可用（%s）" % (sample_id, type(exc).__name__))
                 continue
             ref = work / "ref.sqfs"
             ref.unlink(missing_ok=True)
@@ -410,11 +365,10 @@ def main() -> int:
             if ref_ok:
                 ref_data = ref.read_bytes()
             else:
-                # ★ 准入判据失准：先验说能扛、实测没跑完。**不静默**：当场把实测当成能力证据，
-                #   落到等价判据，并把这件事大声记账（不是"试着跑→悄悄换判据还报 PASS"）。
+                # 准入判断失准：先验认为可运行但实测未完成，记录证据并转入等价判据
                 criterion = "equivalent"
-                print("  !! 准入判据失准（记账）：先验判据说参照侧能扛，实测没跑完"
-                      "（1.x `sqfs_pack` 内部把 tar2sqfs 的失败/120 s 超时吞成 `False`）")
+                print("  !! 准入判断失准（记账）：先验认为参照侧可运行，实测未完成"
+                      "（参照实现将 tar2sqfs 失败与 120 秒超时统一吞为 False）")
                 print("     ⇒ 本样本按**等价判据**判（官方第三方 rdsquashfs 读回 + 整树逐文件 sha256）")
                 label = "equivalent（官方第三方读回，等价判据）"
                 why = ("准入判据失准：参照侧实测没跑完（树 %s）⇒ 等价判据" % mb(total))
@@ -523,8 +477,8 @@ def main() -> int:
             reasons.append("%s：%s" % (sample_id, why))
 
     print("")
-    # ★ A 批：三态**同口径**：`compared` / `equivalent` 都"真跑并给出结论"；
-    #   `uncovered` = 连内容层都跑不了（样本缺失 + 内容层不可用）⇒ 只有它进「本次未覆盖」。
+    # 三态同口径：compared 与 equivalent 都实际运行并给出结论；
+    # uncovered 表示内容层无法执行，只有它计入本次未覆盖。
     uncovered = skipped + unrunnable
     verdict = "FAIL" if failures else ("PARTIAL" if uncovered else "PASS")
     print("GOLDEN-SQFS-PACK-REAL: %s (compared=%d equivalent=%d skipped=%d uncovered=%d)"

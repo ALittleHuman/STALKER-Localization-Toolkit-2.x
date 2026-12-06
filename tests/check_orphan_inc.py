@@ -1,25 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`.inc` 生成物的**孤儿检测**（审计 2026-10-06 补充 H1-1 的判据原文）。
+"""检测 .inc 生成物中的孤儿。
 
-审计原文（H1-1，标 S1）：
-  · `src/engine/fs/cp1251_tables.inc`（手写/历史：0x98 → `0xFFFD`）与
-    生成物 `src/engine/text/cp1251_tables.inc`（0x98 → `0xFFFF`，严格解码必须失败）
-    **是同名两份副本、内容不同**；
-  · 生成器只写 text/（`tools/gen_encoding_tables.py` 的 `OUT_DIR`），门禁只查 text/，
-    而 `src/engine/fs/db.cpp` 用的是**引号 include** ⇒ 先命中同目录的 fs 版；
-    把 fs 版删掉/改名，db.cpp 会**静默**改用 0xFFFF 那份且编译不报错（0x98 的语义就此改变）；
-  · 判据（原文）：**遍历 `src/**/*.inc`，要求每个都能被某生成器声明产出** ⇒ 直接抓 orphan。
+遍历 src/**/*.inc，每份必须登记在 GENERATED 清单中，
+且对应生成器仍需写出该文件名。
+两份 cp1251 表均由生成器产出，差异仅允许为 0x98 一处。
+各分析器均需反例自证。
 
-本步落地三件事：
-  ① **孤儿检测**：`src/**/*.inc` 每一份都必须在 `GENERATED` 清单里，且清单里的产出者
-     （`tools/gen_*.py`）**确实还写着**那个文件名 —— 删掉生成器里的那行也红；
-  ② 两份 cp1251 表**都由生成器产出**（fs 版不再是手写孤儿）；
-  ③ 两份的差异**只许是有意的那一处**：数值表逐项比，除 `0x98`（下表第 24 项）外
-     必须**完全一致** —— 防"同族数据悄悄各改一处"（H1-1 的根因就是这种分叉）。
-  ④ 上面三条的分析器都要**自证**：喂反例必须报红。
-
-退出码：0 = 全绿；1 = 有判据不成立。
+退出码 0=通过，1=断言不成立。
 """
 
 from __future__ import annotations
@@ -38,7 +26,7 @@ GENERATED: dict[str, str] = {
     "src/engine/font/eaw_tables.inc": "tools/gen_font_tables.py",
     "src/engine/font/ltx_templates.inc": "tools/gen_font_templates.py",
     "src/engine/font/st_fallback.inc": "tools/gen_font_tables.py",
-    # ★ H1-1 的主角：fs 版从"手写孤儿"改成**同一个编码表生成器**的产物
+    # fs 版改为同一编码表生成器的产物，不再手写
     "src/engine/fs/cp1251_tables.inc": "tools/gen_encoding_tables.py",
     "src/engine/text/cp1251_tables.inc": "tools/gen_encoding_tables.py",
     "src/engine/text/cp1252_tables.inc": "tools/gen_encoding_tables.py",
@@ -49,6 +37,7 @@ GENERATED: dict[str, str] = {
     "src/engine/text/gbk_tables.inc": "tools/gen_encoding_tables.py",
     "src/engine/text/shift_jis_tables.inc": "tools/gen_encoding_tables.py",
     "src/engine/text/sniff_profiles.inc": "tools/gen_sniff_profiles.py",
+    "src/engine/plugin/contract_tables.inc": "tools/gen_plugin_contract.py",
 }
 
 FAILURES: list[str] = []
@@ -110,7 +99,7 @@ def run_orphan_check() -> None:
           "\n      ".join(problems))
     say("  （扫描 %d 份 .inc；清单 %d 条）" % (len(files), len(GENERATED)))
 
-    # ★ 自证：同一个分析器吃三组反例必须报红（防"判据恒真"）
+    # 自证：同一分析器对三组反例必须判红
     bad1 = analyze_orphans(["src/engine/fs/orphan.inc"], {}, {})
     check(bool(bad1), "自证：孤儿 .inc 必须被判红", str(bad1))
     bad2 = analyze_orphans(["src/a.inc"], {"src/a.inc": "tools/gen_x.py"},
@@ -146,7 +135,7 @@ def compare_cp1251(fs_text: str, text_text: str) -> list[str]:
         problems.append("两份表的差异不止 0x98 一处：下标 %s（字节 %s）"
                         % (diff, ["0x%02X" % (0x80 + i) for i in diff]))
     if left[0x98 - 0x80] != 0xFFFD:
-        problems.append("fs 版 0x98 应该是 0xFFFD（1.x `decode(cp1251, replace)` 语义），实得 0x%04X"
+        problems.append("fs 版 0x98 应为 0xFFFD（replace 语义），实得 0x%04X"
                         % left[0x98 - 0x80])
     if right[0x98 - 0x80] != 0xFFFF:
         problems.append("text 版 0x98 应该是 0xFFFF（严格解码必须失败），实得 0x%04X"
@@ -166,7 +155,7 @@ def run_cp1251_check() -> None:
     check(not problems, "两份 cp1251 表**只差 0x98 一处**（其余 127 项必须逐项相同）",
           "\n      ".join(problems))
 
-    # ★ 自证：把一项无关的值改掉 ⇒ 必须报红
+    # 自证：修改一项无关值必须判红
     tampered = (fs_path.read_text(encoding="utf-8")
                 .replace("0x0402, 0x0403", "0x0403, 0x0403", 1))
     check(bool(compare_cp1251(tampered, text_path.read_text(encoding="utf-8"))),

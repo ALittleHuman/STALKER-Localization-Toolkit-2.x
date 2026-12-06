@@ -1,25 +1,11 @@
 # -*- coding: utf-8 -*-
-"""判据 B-6：**构建残留**不许进仓库；机器上的残留要能一眼看见并能清（审计 B-6）。
+"""构建残留不得进入仓库，机器上的残留应可查看并清理。
 
-事实（审计原话 + 我的实测）
---------------------------
-审计点名：`dist/FAIL/`、`build/` 下大量临时脚本、`__pycache__` 留存。
-实测（2026-10-18，`ec17370`）：`dist/FAIL` **39** 个目录、`build/logs/_*` **943** 个文件、
-`build/commit_msg*.txt` **13** 个 —— 但 **`git ls-files build dist` = 0**：
-它们是**未跟踪的运行期产物**（`.gitignore` 的 `/build/`、`/dist/` 挡住了）。
+仓库层：build 与 dist 下的文件不得被跟踪，.gitignore 必须有效。
+机器层：统计 dist/FAIL、build/logs 与 commit_msg 残留数量并指向清理脚本，不判红。
+清理脚本默认只列出，-Apply 才删除，白名单限于三处且不触碰 dist/<版本>。
 
-⇒ 判据**分两层**（这是本条的要害，别写成"开发机 `build/` 必须干净"）：
-
-* **A 仓库层（可判红）**：仓库里**不许跟踪**任何 `build/`、`dist/` 下的文件；
-  `.gitignore` 必须**真的挡住**这两处（规则在、`git check-ignore` 也认）。
-  这一层是"仓库卫生"，与开发机状态无关 —— 有人 `git add -f` 一个残留文件就红。
-* **B 机器层（只报数，不判红）**：`dist/FAIL/`、`build/logs/_*`、`commit_msg*.txt` 的**计数**
-  打印出来 ＋ 指路 `scripts/clean.ps1`。**不判红**的理由：批次进行中必然有残留
-  （取证脚本/日志就在里面），判红等于逼人删掉证据 —— 那会把"零静默"变成"零材料"。
-* **C 清理脚本的锁**：`scripts/clean.ps1` 在、**默认只列不删**（`-Apply` 才删）、
-  白名单只三处、且**不碰** `dist\\<版本>`；`.ps1` 必须有 UTF-8 BOM（PS 5.1 读中文的前提）。
-
-退出码：0=绿 / 1=红 / 2=缺输入（git 不可用或脚本缺失）。
+退出码 0=通过，1=失败，2=缺输入。
 """
 
 from __future__ import annotations
@@ -81,7 +67,7 @@ def main() -> int:
     has_dist = any(re.fullmatch(r"/?dist/?|/?dist/\*\*|\*\*/dist/", p) for p in pats)
     want(has_build, "A2 `.gitignore` 里有挡住 `build/` 的规则")
     want(has_dist, "A2b `.gitignore` 里有挡住 `dist/` 的规则")
-    # ★ 逐个路径问（`git check-ignore -q` 一次给两个路径时，退出码语义与"全都被忽略"不同，
+    # 逐个路径检查，check-ignore 一次传入多个路径时退出码语义不同，
     #   本判据要的是"两处都真的挡得住" ⇒ 分开问，谁没被挡就点名谁）。
     rc_build, _ = git(["check-ignore", "-q", "build/probe.bin"])
     rc_dist, _ = git(["check-ignore", "-q", "dist/probe.bin"])

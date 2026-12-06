@@ -1,39 +1,11 @@
 # -*- coding: utf-8 -*-
-"""P17-81（甲）：**夹具定性 + "默认可见页＝六个内置页" + "把 `_fixtures\\` 抬上来才验插件页"**。
+"""包内夹具页检查：确认夹具标记、发行包不含夹具、默认页与抬升后的插件页。
 
-为什么要有它（用户转来的 P17-78 致命项："验收物 ≠ 交付物"）
-----------------------------------------------------------
-事实（已核）：`Hub` 启动时按 `app_dir()/plugins` 加载插件（`hub.cpp:814`），而插件页用
-`replaces` **顶掉**内置页 ⇒ **同一个 exe，目录里有没有 `plugins\\*.py`，决定它跑哪一份实现**：
-开发包跑**插件页**（被反复验证的那份）、发行包跑**内置页**（用户拿到的那份）。
-用户 2026-10-10 拍板 **甲**：**产品实现＝C++ 内置六页（唯一真源）**；
-`plugins/*_page.py` ＋ `hello.py` 降级为**插件 API 能力验证夹具（非产品）**。
+产品实现是 C++ 内置页，plugins 下的页面仅为插件 API 验证夹具。
+本脚本检查四件事：夹具文件头标记、发行口径包内无夹具、默认可见页为内置页、
+以及把夹具抬入临时副本后插件页确实生效。
 
-本脚本把甲落成**可判红**的四件事（前两件静态、后两件跑产物）：
-
-  ① **夹具带固定标记串**（文件头 `NON-PRODUCT-FIXTURE`）—— "非产品"不能只写在文档里
-     （文档会烂），要能被机器查；8 枚（六页 ＋ `toolchain_page.py` ＋ `hello.py`）逐枚点名。
-  ② **发行口径包里不含夹具**（`version.txt` 的 `version=` 里标记 ∈ {RC, FINAL} ⇒
-     `plugins\\` 顶层与 `plugins\\_fixtures\\` 都必须为空）。ALPHA/BETA 是开发版：
-     夹具**随包携带**但落 `_fixtures\\`（加载器**非递归**：`loader.cpp:108` /
-     `py_host.cpp:107/3428` 三处都是 `directory_iterator` ⇒ 子目录默认不加载）。
-  ③ **默认可见页＝六个内置页**：在**产物副本**里跑 `xrkrkit_app.exe --smoke`
-     （`QT_QPA_PLATFORM=offscreen`），读 `PLUGIN-PAGES 可见页集合=…` 那一行 ⇒ 逐名比对六个内置 id。
-     ⇒ 这就是 P17-78 第四条的止血：**发行口径那一份被真的跑过**（开发包默认也跑同一份实现）。
-  ④ **把 `_fixtures\\` 显式抬上来跑一次**（P17-79 §十·2 的"同机制"）：同一次运行里
-     **既取"抬上来之后的包内插件计数"、又断"插件页真的生效"** —— 六个插件页 id 逐个点名、
-     且**不再有内置页**。这一条**不依赖"开发包默认加载夹具"**，所以与 ③ 不打架。
-     ★ 抬起来只动**临时副本**（原产物一个字节都不动）——`--py-plugins` 那条链在
-       `package.ps1` 的包内自检里已经跑过（它读 `plugins\\`，那里是空的、加载不到东西）。
-
-外部前提与第三态（口径同 `check_package_platform.py`）：
-  · `dist/` 是 gitignore 的运行期产物 ⇒ **没有包**时 ③④ 不执行，退出码 **2**（调用方记台账；
-    release 档由调用方按"前提缺失"判 FAIL —— 不许把"没跑"读成"绿"）。
-  · 有包但没有可执行文件 ⇒ 明确判红（不是台账）。
-
-输出：`PKG-PAGES ok …` / `PKG-PAGES fail …`；退出码 0=绿 / 1=判据不成立 / 2=本次没有产物可跑。
-自带反例自证（`selfcheck()`）：喂"夹具缺标记""发行包里带夹具""可见页是插件页"三种反例必须报红，
-一份干净样本必须报绿（**判据自己先要可信**）。
+dist 是运行期产物，没有可用包时返回 2；有包但缺少可执行文件时判红。
 """
 
 from __future__ import annotations
@@ -58,8 +30,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SMOKE = ROOT / "build" / "msvc-shell" / "src" / "shell" / "xrkit_smoke.exe"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# 夹具＝六页插件版（各自 replaces 一个内置页）＋ 三插件同页 ＋ 最小 `.py` 加载链夹具。
-#   ★ 显式清单（不挂 glob）：`plugins/` 下多一枚 `.py` 而这里没登记 ⇒ 红（见 ① 的"多一枚"那条）。
+# 夹具清单：六页插件版、三插件同页与最小 .py 加载链夹具。
+# 使用显式清单，多出未登记的 .py 会判红。
 FIXTURE_PAGES = [
     "plugins/fs_page.py",
     "plugins/convert_page.py",
@@ -83,14 +55,11 @@ NOTES: list[str] = []
 
 # `SHELL-SMOKE note PLUGIN-PAGES 可见页集合=7 页（内置=0 / 插件py=7）[1=fs_py 2=convert_py] 结束 · …`
 PAGES_RE = re.compile(r"PLUGIN-PAGES 可见页集合=(\d+)\s*页（内置=(\d+)\s*/\s*插件py=(\d+)）\[(.*?)\]\s*结束")
-# ★★ B-4（第三方只读审计 2026-10-18）：**新 ASCII 行**（`KEY k=v`）—— 迁移期与上面那条并存，
-#   本判据**优先认新行**、认不到再退回旧行（老包只发旧行）。固定骨架全是 ASCII，值里允许非 ASCII。
+# 新 ASCII 行与历史中文行并存，优先识别新行，识别失败再退回历史行。
 PAGES_ASCII_RE = re.compile(
     r"PLUGIN-PAGES pages=(\d+) builtin=(\d+) plugin_py=(\d+) owner_matches_id=(\d) names=\[(.*?)\]")
 SMOKE_OK_RE = re.compile(r"SHELL-SMOKE ok checks=(\d+) failed=0")
-# ★★ 2026-10-23（用户口径）：**第三态 not_covered 必须可见、不许静默算通过**。
-#   `--smoke` 的收尾行现在带 `not_covered=K`（未覆盖的判据条数）；K>0 ⇒ 记台账（脚本退码 2），
-#   既不算 PASS 也不算产品 FAIL。
+# not_covered 必须可见：K 大于零时记台账并返回 2，既不算通过也不算产品失败。
 NOT_COVERED_RE = re.compile(r"SHELL-SMOKE ok checks=\d+ failed=\d+ not_covered=(\d+)")
 
 
@@ -102,8 +71,7 @@ def parse_pages_any(text: str):
         return (int(m.group(1)), int(m.group(2)), int(m.group(3)), ids, "ascii")
     m = PAGES_RE.search(text)
     if m:
-        # 旧行：条目形如 `1=fs=`（内置，尾部带"内置标记"串）或 `2=fs_py`（插件）——
-        #   ★ 两种都要认（`.rstrip("=")` 是原来那段的语义，别用"必须带尾等号"的正则）。
+        # 历史行条目可能是 1=fs= 或 2=fs_py，两种都要识别
         ids = []
         for item in m.group(4).split():
             naming = re.match(r"^\d+=(.+)$", item)
@@ -132,7 +100,7 @@ def brief(text: str, lines: int = 4) -> str:
 
 # ── ① 夹具标记串（静态、可自证）────────────────────────────────────────────
 def marker_problems(sources: dict) -> list:
-    """sources: {相对路径: 源码文本} ⇒ 问题清单（空＝全绿）。★ 会被喂反例自证。"""
+    """sources 为相对路径到源码文本的映射，返回问题清单，空表示通过。"""
     problems = []
     for name in FIXTURE_PAGES:
         if name not in sources:
@@ -146,7 +114,7 @@ def marker_problems(sources: dict) -> list:
 
 # ── ② 发行包里不许有夹具（静态、可自证）────────────────────────────────────
 def release_package_problems(marker: str, top_files: list, fixture_files: list) -> list:
-    """marker: 'ALPHA'/'BETA'/'RC'/'FINAL'/''；两份清单＝包内实测文件名。★ 会被喂反例自证。"""
+    """marker 为通道标记，两份清单为包内实测文件名。"""
     problems = []
     if marker in RELEASE_MARKERS:
         if top_files:
@@ -160,9 +128,7 @@ def release_package_problems(marker: str, top_files: list, fixture_files: list) 
 
 # ── ③④ 产物面：跑一次自检，比对可见页 ──────────────────────────────────────
 def parse_pages(out: str):
-    """返回 (页数, 内置数, 插件py数, [逐页 id])；两行都不匹配 ⇒ None。
-    ★★ B-4（第三方只读审计 2026-10-18）：**新 ASCII 行优先**（`PLUGIN-PAGES pages=…`），
-    认不到再退回旧中文行（迁移期两种都在；老包只发旧行）。"""
+    """返回页数、内置数、插件页数与逐页 id，两种格式都不匹配时返回 None。"""
     parsed = parse_pages_any(out)
     if parsed is None:
         return None
@@ -171,7 +137,7 @@ def parse_pages(out: str):
 
 
 def _kill_leftover_smoke() -> int:
-    """★ 隔离：先清掉上一轮残留的 `xrkit_app.exe`（P17-176 的教训：残留进程会占用文件/目录）。"""
+    """清理上一轮残留的 xrkit_app.exe 进程，避免占用文件或目录。"""
     try:
         r = subprocess.run(["taskkill", "/F", "/T", "/IM", "xrkit_app.exe"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
@@ -185,9 +151,7 @@ PHASE = ["default"]
 
 
 def _prune_kept_dirs(keep: int = 3) -> None:
-    """★ 2026-10-20 现场教训：`XRKIT_KEEP_PKG_PAGES_TMP` 一开，失败的临时副本就**不删**；
-    连跑几十次后把 C 盘撑到 0.1 GB ⇒ 之后每次 `copytree` 都 `[WinError 112] 磁盘空间不足`，
-    表现为"判据几乎全红"。这里只保留最新 `keep` 份现场，其余删掉（现场仍在日志里）。"""
+    """保留最近 keep 份临时现场，其余删除，避免磁盘被占满。"""
     try:
         dirs = []
         for base in (ROOT / "build", Path(tempfile.gettempdir())):
@@ -208,9 +172,7 @@ def _free_gb(path: Path) -> float:
 
 
 def disk_space_ok(need_gb: float = 2.0) -> bool:
-    """★ 2026-10-20 现场教训：本判据要往 %TEMP% 复制整包（~250 MB/次）。C 盘被"保留现场"
-    撑到 0.1 GB 之后，每次 `copytree` 都 `[WinError 112] 磁盘空间不足` ⇒ **判据几乎全红**，
-    而那是环境问题、不是产品问题。这里先做**前置检查**：不够就按"未覆盖"如实说，不产出假红。"""
+    """检查临时盘余量，不足时报告未覆盖而不是产生假红。"""
     free = _free_gb(Path(tempfile.gettempdir()))
     if free < 0:
         return True
@@ -227,33 +189,13 @@ PHASE4_ONLY = [False]         # `--phase4-only`：只跑 ④（定向复测，�
 
 def run_smoke(pkg: Path, timeout: int = 900):
     env = dict(os.environ)
-    env["QT_QPA_PLATFORM"] = "offscreen"   # ★ 只给子进程，不设持久变量
+    env["QT_QPA_PLATFORM"] = "offscreen"   # 仅对子进程生效
     env.setdefault("PYTHONUTF8", "1")
-    # ★★ 用户 2026-10-19/20：间歇红先查"是不是和共享目录撞车"。
-    #   包内 `--smoke` 会往 `%TEMP%\xrkit_smoke_*` 写日志与插件夹具；整档门禁里前面几步也在用
-    #   同一批 `%TEMP%` 目录，一旦有残留进程/残留文件就会撞。⇒ 这里给**本次自检一个独占的 TEMP**，
-    #   并在起跑前清掉残留进程。这是**测试隔离**，不是"重试把它改绿"。
+    # 为本次自检分配独占 TEMP，并清理残留进程，避免与其他步骤互相干扰。
+    # 私有 TEMP 保持短路径，默认位于用户 Temp 下；XRKIT_PKTMP_DIR=repo 可切换位置用于对照。
     killed = _kill_leftover_smoke()
     if killed:
         print("   [隔离] 起跑前清掉 %d 个残留 xrkit_app.exe" % killed)
-    # ★ 私有 TEMP 要**短**：放进包副本里会把路径拉长（`…\p1781_pkg_pages_xxxx\pkg\_smoke_temp\…`），
-    #   插件夹具那条链在长路径上会出问题（实测：取消探针页的按钮找不到）。
-    #   用系统 TEMP 下的短随机目录 ⇒ 既隔离、路径长度又与以前一致。
-    # ★★ 用户 2026-10-20 的取证要求：「查干扰 —— 杀软扫描」。实测线索：③ 的偶发红全是
-    #   **插件页没建出来**（P17-1 取消探针页 / P5 插件页视口为 0），而插件是**刚写进 %TEMP% 的 .py**。
-    #   今天 360 把仓库加白之后，把私有 TEMP 也挪进**仓库内**（= 白名单路径）做对照实验：
-    #   若失败率从 8/20 掉到 0/20，就说明是"杀软扫刚写的 .py 导致 import 偶发失败"。
-    # ★ 2026-10-21：私有 TEMP 的位置可以换（默认在 `build/`＝仓库内＝360 白名单内）。
-    #   用 `XRKIT_PKTMP_DIR=system` 可切到 `%TEMP%`，用来做"路径/杀软"对照实验。
-    # ★★★ 2026-10-27（实测反证）：私有 TEMP 放 `build/`（E: 盘）之后，包内 `--smoke` 会
-    #   **在 ⑫12.4 之后静默返回 0**（stdout 一行都没有、stderr 停在 bad_plugin，事件日志无崩溃）。
-    #   取证矩阵（同一 exe）：
-    #     TEMP=%LOCALAPPDATA%\Temp\pktmp_…  ⇒ PASS（914/940 条检查照跑）
-    #     TEMP=C:\_pktmp_…（新空目录）        ⇒ 静默 0（无 ok 行）
-    #     TEMP=E:\_pktmp_…（新空目录）        ⇒ 静默 0（无 ok 行）
-    #     TEMP=<repo>\build\pktmp_…（E: 盘）  ⇒ 静默 0（无 ok 行）
-    #   ⇒ 结论：**别把私有 TEMP 放到用户 Temp 之外**（原因未查明，但不该在判据里赌它）。
-    #   要复现"repo 内 TEMP"的老形态：`XRKIT_PKTMP_DIR=repo`。
     _pktmp_parent = str(ROOT / "build") if os.environ.get("XRKIT_PKTMP_DIR") == "repo" else None
     private_temp = Path(tempfile.mkdtemp(prefix="pktmp_", dir=_pktmp_parent))
     LAST_SMOKE_TEMP[0] = private_temp
@@ -274,8 +216,7 @@ def run_smoke(pkg: Path, timeout: int = 900):
     except OSError as exc:
         return None, "起不来 `--smoke`：%s" % exc
     out = proc.stdout.decode("utf-8", errors="replace")
-    # ★★ 用户 2026-10-19/20：间歇红要**先抓证据**（不许先用重试把它改绿）。
-    #   失败时把"跑了哪个包 / 退出码 / 失败的具体检查名"一起落到文件，便于事后定性。
+    # 失败时记录包路径、退出码与失败检查名，便于事后定位。
     if proc.returncode != 0:
         fails = [l.strip() for l in out.splitlines() if "SHELL-SMOKE fail" in l]
         diag = ROOT / "build" / "logs" / "pkg_pages_fail.txt"
@@ -293,14 +234,7 @@ def run_smoke(pkg: Path, timeout: int = 900):
 
 
 def package_looks_complete(pkg: Path) -> str:
-    """★ 判据的**前提**：这个包是"打完了的"，不是被打包过程改写了一半/被中断的残包。
-
-    来由（P17-181 的取证）：`build/logs/pkg_pages_fail.txt` 显示抬夹具形态的 6~9 条失败全是
-    "门面控件 0 个 / entry 关键字没生效" —— 那次 `package-pages` 判的是**上一次被中断的
-    `_pkg.py` 留在 `dist/` 里的半成品**（版本已 bump、包目录已建、但打包流程没跑完）。
-    判据本身没错，是**输入**不完整 ⇒ 这里先验完整性，不完整返回 rc=2（未覆盖），
-    **不判红、也不重试**。
-    """
+    """检查包是否完整，不完整时返回原因并按未覆盖处理。"""
     if not (pkg / "xrkit_app.exe").is_file():
         return "缺 xrkit_app.exe"
     exe = pkg / "xrkit_app.exe"
@@ -322,12 +256,7 @@ def package_looks_complete(pkg: Path) -> str:
 
 
 def newest_package():
-    """★ 2026-10-23：**包选择收敛到 `tests/package_select.py`**（唯一实现）。
-
-    修前这里、`check_package_platform.py`、`check_version_identity.py` 各写一份；
-    实测 `current=BETA/1` 时后两个选到 **BETA/258**（跨标记最大序号）⇒ 门禁在验**另一个包**。
-    现在三处都调 `resolve_current_package()`，并把它回报的 `reason` 打印出来（选包路径必须可读）。
-    """
+    """通过 tests/package_select.py 的唯一实现选择当前包，并输出选择理由。"""
     from package_select import resolve_current_package
     pkg, _marker, _index, reason = resolve_current_package()
     print("   [选包] %s ⇒ %s" % (reason, pkg if pkg is not None else "<无>"))
@@ -348,7 +277,7 @@ def package_marker(pkg: Path) -> str:
     return ""
 
 
-# ★ 依赖插件页夹具的检查（默认形态必然为 0）——见本文件头与用户 2026-10-20 的定性。
+# 依赖插件页夹具的检查，默认形态下计数必然为 0。
 FIXTURE_DEPENDENT = ("P17-82", "P16-3b-2", "P16-3c", "P4 虚拟列表", "P4 拖入", "P4 任务壳",
                      "P4 worker")
 
@@ -362,12 +291,7 @@ def fixture_only_failures(out: str) -> tuple:
 
 
 def capture_phase4_artifacts(pkg: Path, out: str) -> Path:
-    """④ 失败时把现场**拷出来**（在删 pktmp 之前调用）。
-
-    用户 2026-10-21 口径：不只两个文件 —— 还要 plugin_errors / 宿主页诊断 / 日志尾部 /
-    文件大小·mtime·sha256；`l2_trace.txt` 单独留（判"builder 没跑完"还是"判据读太早"）。
-    **缺文件也要写一行"缺失"**（缺失本身就是证据），单文件截断 64 KB。
-    """
+    """失败时在删除临时目录前复制现场，缺失文件也记录为证据。"""
     ts = time.strftime("%Y%m%d_%H%M%S")
     dest = ROOT / "build" / "logs" / ("pkg_pages_phase4_artifacts_" + ts)
     dest.mkdir(parents=True, exist_ok=True)
@@ -391,7 +315,7 @@ def capture_phase4_artifacts(pkg: Path, out: str) -> Path:
             continue
         dst = dest / name
         try:
-            # ★ 2026-10-21：日志类文件要留**尾部**（关键事件都在最后），只留头部等于把现场截掉。
+            # 日志类文件保留尾部，关键事件通常在最后
             raw = found.read_bytes()
             data = raw[-262144:] if found.suffix in (".txt", ".log") else raw[:65536]
             dst.write_bytes(data)
@@ -403,8 +327,7 @@ def capture_phase4_artifacts(pkg: Path, out: str) -> Path:
                                digest, "（已截断 64KB）" if st.st_size > 65536 else ""))
         except OSError as exc:
             manifest.append("%-24s 拷贝失败：%s" % (name, exc))
-    # ★ 2026-10-21：把 smoke 里所有**诊断类**行单独抽出来（`诊断` / `plugin_errors` / `插件问题`），
-    #   这样"页没注册"那类红不用去 200 行尾巴里翻（下一轮就看这个文件）。
+    # 单独抽取诊断类行，便于快速定位页面注册失败
     try:
         diag_lines = [ln for ln in out.splitlines()
                       if ("诊断" in ln or "plugin_errors" in ln or "插件问题" in ln
@@ -429,13 +352,7 @@ def capture_phase4_artifacts(pkg: Path, out: str) -> Path:
 
 
 def repo_write_allowed() -> bool:
-    """★ 用户 2026-10-21 的前置探针：**先证明仓库路径能写 DLL**，再跑判据。
-
-    为什么必须探：本机 360「主动防御」会按"文件名＋仓库路径"拦 `vcruntime140.dll`
-    （实测：改名片/换路径/先写 `.tmp` 再改名都被拒，`%TEMP%` 可写）。它一旦生效，
-    打包/自检会出现**一片红**，而那是环境问题、不是产品问题。
-    探针不过 ⇒ 判据按**未覆盖**记账（return 2），绝不产出假红。
-    """
+    """前置探针：确认仓库路径可以写入 DLL，失败时按未覆盖处理。"""
     probe_dir = ROOT / "build" / "probe_av"
     src = ROOT / "third_party" / "python-embed" / "vcruntime140.dll"
     try:
@@ -472,7 +389,7 @@ def audit_package(pkg: Path) -> None:
     problems = release_package_problems(marker, top_files, fixture_files)
     check(not problems, "产物 %s：夹具不进发行口径包（ALPHA/BETA 走 `_fixtures\\`）" % rel,
           "\n      ".join(problems))
-    # ★★ 2026-10-27（用户）：「这些插件如果没用，就可以删掉了」⇒ **开发版包内也不带夹具**
+    # 开发版包内同样不携带插件夹具
     if marker not in RELEASE_MARKERS:
         check(not top_files and not fixture_files,
               "产物 %s：开发版包内也不带插件夹具（夹具只留在仓库）" % rel,
@@ -484,9 +401,7 @@ def audit_package(pkg: Path) -> None:
         check(False, "产物 %s：xrkit_app.exe 在包里（③④ 要跑它）" % rel)
         return
 
-    # ★ 只动**临时副本**：原产物一个字节都不许改（④ 要把夹具抬到顶层）
-    # ★★ 用户 2026-10-21：包副本**落在仓库里**（`build/`），这样只要仓库目录在安全软件里放行，
-    #   复制品就不会再被单独扫（不用把整个 `%TEMP%` 放开）。
+    # 只操作临时副本，原产物保持不变；副本放在仓库 build 下，便于安全软件放行。
     tmp = Path(tempfile.mkdtemp(prefix="p1781_pkg_pages_", dir=str(ROOT / "build")))
     try:
         work = tmp / "pkg"
@@ -499,8 +414,7 @@ def audit_package(pkg: Path) -> None:
         else:
             rc, out = run_smoke(work)
         if rc != 0:
-            # ★★ 用户 2026-10-20：「失败时能读出是哪个页、childCount 多少、等了多久」——
-            #   ③ 也要留**全量输出**与现场（原来只留末 40 行，读不出页/控件细节）。
+            # 失败时保留全量输出与现场，便于分析页面与控件细节
             diag3 = ROOT / "build" / "logs" / "pkg_pages_phase3_fail.txt"
             try:
                 fails3 = [l for l in out.splitlines() if "SHELL-SMOKE fail" in l]
@@ -528,7 +442,7 @@ def audit_package(pkg: Path) -> None:
             return
         smoke_ok = SMOKE_OK_RE.search(out)
         only_fx, rest_fx = fixture_only_failures(out)
-        # ★ 第三态：未覆盖条数（>0 ⇒ 记台账 ⇒ 本脚本退 2，不冒充 PASS）
+        # 未覆盖条数大于零时记台账并返回 2
         _nc = NOT_COVERED_RE.search(out)
         if _nc is not None and int(_nc.group(1)) > 0:
             say("   !! ③ 自检报 not_covered=%s 条未覆盖（不是产品红；见 --smoke 的 NOT-COVERED note）"
@@ -537,8 +451,7 @@ def audit_package(pkg: Path) -> None:
         if smoke_ok is not None and rc == 0:
             check(True, "产物 %s（默认形态）：`SHELL-SMOKE ok … failed=0` 且退出码 0" % rel)
         elif not rest_fx and only_fx:
-            # ★ 用户 2026-10-20 定性：这些检查**需要插件页夹具**，默认形态拿不到控件 ⇒ 必然 0。
-            #   记 **未覆盖**（NOTE），不是产品红；④ 抬夹具后照旧全跑。
+            # 这些检查依赖插件页夹具，默认形态记未覆盖，抬入夹具后再验证
             check(True, "产物 %s（默认形态）：%d 条**夹具依赖**检查按未覆盖记账（④ 抬夹具后验）"
                   % (rel, len(only_fx)), "例：" + only_fx[0][:80])
             NOTES.append("%s 默认形态：%d 条夹具依赖检查未覆盖（%s）"
@@ -560,8 +473,7 @@ def audit_package(pkg: Path) -> None:
                   "期望 %s，实得 %s" % (BUILTIN_IDS, ids))
 
         # ── ④ 从**仓库**把夹具抬到包副本的 plugins/ 再跑一次 ──────────────
-        # ★★ 2026-10-27（用户）：「这些插件如果没用，就可以删掉了」⇒ 包里不再带夹具；
-        #   但"插件页真的生效"这条判据不能丢 ⇒ 抬的来源改成仓库 `plugins/` + `hello.py`。
+        # 包内不再携带夹具，抬升来源改为仓库 plugins/ 与 hello.py
         lifted = []
         _t_lift = time.time()
         fixture_total = len(FIXTURE_PAGES)
@@ -576,7 +488,7 @@ def audit_package(pkg: Path) -> None:
         lift_seconds = time.time() - _t_lift
         say("  ④ 显式抬起 %d/%d 个夹具到顶层（%.2fs）：%s"
             % (len(lifted), fixture_total, lift_seconds, ", ".join(lifted)))
-        # ★ lift 必须搬完：少一个 ⇒ 现场就不对，别把它当"smoke 飘"
+        # 夹具必须全部抬入，少一个则现场不完整
         check(len(lifted) == fixture_total,
               "产物 %s：夹具**全部**抬到顶层（lifted=%d / 目录 %d）" % (rel, len(lifted), fixture_total),
               "少搬 %d 个" % (fixture_total - len(lifted)))
@@ -594,7 +506,7 @@ def audit_package(pkg: Path) -> None:
             say("   !! ④ 自检报 not_covered=%s 条未覆盖（不是产品红）" % _nc2.group(1))
             NOTES.append("%s ④ not_covered=%s" % (rel, _nc2.group(1)))
         if smoke_ok2 is None or rc2 != 0:
-            # ★★ 用户 2026-10-20：④ 失败必须**留完整现场**（不只末 40 行），并保留临时目录。
+            # ④ 失败时保留完整现场与临时目录
             diag = ROOT / "build" / "logs" / "pkg_pages_phase4_fail.txt"
             try:
                 diag.parent.mkdir(parents=True, exist_ok=True)
@@ -623,7 +535,7 @@ def audit_package(pkg: Path) -> None:
         check(smoke_ok2 is not None and rc2 == 0,
               "产物 %s（抬夹具形态）：`SHELL-SMOKE ok … failed=0` 且退出码 0" % rel,
               "rc=%s\n      %s" % (rc2, brief(out2)))
-        # ★★ B-4：**新 ASCII 行优先**（`PKG-PLUGINS files=… dll=… py=…`），认不到再退回旧中文行。
+        # 新 ASCII 行优先，识别失败再退回历史中文行
         note = re.search(r"PKG-PLUGINS files=(\d+) dll=(\d+) py=(\d+)", out2)
         if note is not None:
             total, dlls, pys = int(note.group(1)), int(note.group(2)), int(note.group(3))
@@ -764,7 +676,7 @@ def main() -> int:
                          "package.ps1 的包内自检里，每次打包都会跑）" % (ROOT / "dist").relative_to(ROOT))
             say("  LEDGER 本次没有 dist 产物 ⇒ ②③④ 未执行（每次打包时 package.ps1 会跑同一套断言）")
         else:
-            # ★★ 前提检查（P17-181 的取证）：包必须是"打完了的"。
+            # 前提检查：包必须是完整打出的产物
             #   那次 `package-pages` 判的是**上一次被中断的 `_pkg.py` 留在 dist/ 里的半成品**
             #   （版本已 bump、目录已建、流程没跑完）⇒ 抬夹具形态 9 条假红（门面控件 0 个）。
             #   输入不完整 ⇒ rc=2（未覆盖），**不判红、也不重试**。

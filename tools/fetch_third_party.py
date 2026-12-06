@@ -80,7 +80,7 @@ SOURCES = [
         "url": "https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz",
         "archive": "lzo-2.10.tar.gz",
         "extract_to": "lzo",
-        "note": "SquashFS lzo 块（1.x 的已知缺口，2.0 补齐）",
+        "note": "SquashFS lzo 块",
     },
     {
         "name": "freetype",
@@ -105,10 +105,8 @@ SOURCES = [
     {
         "name": "pybind11",
         "version": "3.1.0",
-        # 插件改装 P2（用户 2026-10-07 拍板：Python 模块接口 + C ABI 退役）：
-        # 引擎要用 pybind11 把 C++ 能力暴露给随包自带的 CPython（插件＝`.py`）。
-        # 规格要求 **vendored 进 third_party/**（原本写的是 `SOURCES.md` + `sources.lock.json`
-        # 记来源与许可 —— 就是本脚本 + 本表）。
+        # 引擎使用 pybind11 向随包 CPython 暴露 C++ 能力，插件为 .py 文件。
+        # 依赖 vendored 到 third_party/，来源与许可由本脚本和 sources.lock.json 记录。
         "url": "https://gh-proxy.com/https://github.com/pybind/pybind11/archive/refs/tags/v3.1.0.tar.gz",
         # 备用源：阿里云 PyPI 镜像的 **sdist**（仓库已在用的镜像，实测 200；
         # 官方 files.pythonhosted.org / pypi.org 本机全超时，见 SOURCES.md 的说明）。
@@ -122,9 +120,7 @@ SOURCES = [
     },
     {
         "name": "python-embed",
-        # ★★ P2c（2026-10-07，用户口径「**发布随包自带 embeddable Python**」）：
-        #   版本必须与**构建期那个 Python 一致**（引擎链的是它的 import lib；当前 3.14.6）——
-        #   门禁 `[python-embed]` 会拿 `sys.version_info` 与它对账。
+        # 版本必须与构建期 Python 一致（引擎链接其 import lib）；门禁会用 sys.version_info 对账
         "version": "3.14.6",
         "url": "https://mirrors.aliyun.com/python-release/windows/python-3.14.6-embed-amd64.zip",
         # 备用源：华为云 python 镜像（python.org 官方布局的另一个国内镜像）
@@ -188,10 +184,7 @@ def load_lock() -> dict:
 
 def save_lock(lock: dict) -> None:
     TP.mkdir(parents=True, exist_ok=True)
-    # ★ 逐字节写 **LF**（`.gitattributes` 规定源码 LF）：`Path.write_text()` 在 Windows 上
-    #   会把 `\n` 翻成 CRLF ⇒ 同一份锁在"刚生成"与"刚检出"两种状态下字节不同
-    #   （本批实测：git status 里 SOURCES.md/sources.lock.json 立刻显示 CRLF 警告）。
-    #   纪律同 `gen_encoding_tables.py`：生成物一律 bytes + LF。
+    # 使用 bytes 写入并保持 LF，避免 Windows 文本模式把换行转成 CRLF
     text = json.dumps(lock, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     LOCK.write_bytes(text.encode("utf-8"))
 
@@ -208,8 +201,7 @@ def download(url: str, dest: Path) -> None:
             return
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             last = exc
-            # ★ 失败必须删掉半截文件：否则下一轮会看到"文件已存在"而当成功，
-            #   把残留物当成依赖（本轮真踩过：873 字节的 USTC 拦截页进了锁）。
+            # 失败时删除半截文件，避免下次误把残留物当成有效依赖
             dest.unlink(missing_ok=True)
             say("      第 %d/%d 次失败：%s" % (attempt, MAX_TRIES, str(exc)[:70]))
             time.sleep(2 * attempt)
@@ -242,9 +234,8 @@ def fetch_archive(src: dict, archive: Path) -> bool:
 def extract(archive: Path, dest: Path, strip_top: bool = True) -> None:
     """解包并按需剥掉顶层目录（源码包都是单顶层目录）。
 
-    ★ 2026-10-07（P2c）：新增 **zip** 支持与 `strip_top=False` —— 随包的 embeddable Python
-      就是**扁平** zip（`python314.dll` / `python314.zip` / `*.pyd` 全在根），没有顶层目录，
-      剥一层就什么都没了。判据靠**归档魔数**（`sniff_archive`），不靠扩展名猜。
+    支持 zip 与 strip_top=False：embeddable Python 是扁平 zip，没有顶层目录可剥。
+    归档类型由魔数判断，不依赖扩展名。
     """
     if dest.exists():
         shutil.rmtree(dest)
@@ -281,17 +272,10 @@ def write_sources_md(lock: dict) -> None:
         "# 第三方依赖 provenance",
         "",
         "> 本文件由 `tools/fetch_third_party.py` 生成；改动请改脚本后重跑，不要手改。",
-        "> 源码不入库（体积），锁文件 `sources.lock.json` 是复现依据：",
-        "> `python tools/fetch_third_party.py --check` 会逐个校验**归档 tarball** 的 sha256，",
-        "> 并断言解包目录存在且非空。",
-        "> ★ 2026-10-10（P17-24，审计 04 F-07）：**措辞已收紧** —— 原文写「逐个校验 sha256」",
-        "> 容易被读成「连解包后的源码树一起校验」，实际**不比对** `third_party/<dep>` 树的内容；",
-        "> 另：锁里若**没有** sha256，`--check` 会明说「本次无法校验」并**非零退出**（不许当 ok）。",
-        "> ★★ **这一段必须留在本函数里**（2026-10-12 复审计 [Medium] 抓到）：P17-24 当时只把收紧后的",
-        "> 措辞**手改进生成物**、忘了改生成器 ⇒ 谁重跑一次生成器就把更正**静默抹掉**",
-        "> （实测：生成器给 46 行、库里是 47 行，首差在第 5 行。★ 本批修这句话时，我自己就**又**踩了一次：",
-        "> 先跑生成器、后改生成器 ⇒ 当场把更正抹掉，再从 git 取回）。",
-        "> 现在生成器与生成物**逐字节一致**，且门禁 `gen-drift` 步**真的重算一遍再比对**（漂了就红）。",
+        "> 源码不入库，锁文件 `sources.lock.json` 是复现依据：",
+        "> `--check` 校验归档 tarball 的 sha256，并断言解包目录存在且非空。",
+        "> 它不比对解包后的源码树内容；锁中缺少 sha256 时会明确报告无法校验并返回非零。",
+        "> 这段文字必须由生成器写出，且门禁会重新生成并逐字节比对。",
         "",
         "| 依赖 | 版本 | sha256 | 源 | 用途 |",
         "|---|---|---|---|---|",
@@ -301,10 +285,7 @@ def write_sources_md(lock: dict) -> None:
         lines.append("| %s | %s | `%s` | %s | %s |" % (
             src["name"], src["version"], (entry.get("sha256") or "未拉取")[:16] + "…",
             entry.get("url", src["url"]), src["note"]))
-    # ★★ 2026-10-07（P2 批踩到）：这一段**必须**由生成器写出来 —— 它原先是手工加在
-    #   SOURCES.md 里的，而本脚本每次都会**整文件重写** ⇒ 我跑一次 `--only pybind11`
-    #   就把它整段抹掉了（git diff 里 17 行消失）。生成物里凡是"人写的"部分，
-    #   都得搬进生成器，否则"重跑生成器 = 静默删内容"。
+    # 生成物中的所有文字都必须由生成器产出，避免重跑时静默删除手工内容
     lines += [
         "",
         "## 另一类\"来源\"：编码表（不入 third_party，随仓库走）",
@@ -373,12 +354,7 @@ def main() -> int:
                 continue
             actual = sha256_of(archive)
             if not recorded:
-                # ★★ 2026-10-10（P17-24，审计 04 F-07 Low）：**锁里没有 sha 时不许报 ok**。
-                #   事实（修前）：`if recorded and actual != recorded` ⇒ `recorded` 为空时
-                #   **跳过比对**，随后照样打 `ok tarball…` 并以 0 退出 ⇒ "校验过了"是假的
-                #   （`SOURCES.md` 还写着"`--check` 会逐个校验 sha256"）。现在：明说"锁里没有 sha、
-                #   本次**无法校验**"并计一次失败（**非零退出**，理由可见）—— 要么锁里补 sha，
-                #   要么这条就是"没校验过"，不许当通过。
+                # 锁中没有 sha256 时不得报 ok，而是明确说明无法校验并计为失败
                 say("      !! 锁里没有 sha256 ⇒ **本次无法校验**（不是 ok）；"
                     "要么往锁里补 sha，要么先跑一次拉取生成")
                 failures += 1
@@ -387,11 +363,7 @@ def main() -> int:
                 say("      !! sha256 不符：锁 %s / 实际 %s" % (recorded[:16], actual[:16]))
                 failures += 1
                 continue
-            # ★★ P17-24（04 F-07）：**tarball 对了，还要看解包树在不在** ——
-            #   修前这里只打一行 `已解包=True/False` 就算过：`--check` 对"解包目录被清掉 /
-            #   内容与归档不一致"完全无感。现在至少断言"解包目标存在且非空"（归档内容级比对
-            #   需要逐文件解包再比，属另一笔；本条先把"存在性"这一档钉住，并把 SOURCES.md 的
-            #   措辞限定为"校验归档 tarball 的 sha256"）。
+            # tarball 匹配后还需确认解包目录存在且非空
             if not dest.exists() or not any(dest.iterdir()):
                 say("      !! tarball 对，但解包目录不存在或是空的：%s（重跑一次拉取解包）" % dest)
                 failures += 1
@@ -423,8 +395,7 @@ def main() -> int:
                 failures += 1
                 continue
 
-        # ★ 只有**下载正确 + 解包成功**之后才写锁：锁是从"可用产物"里长出来的，
-        #   不是从"下载动作发生过"里长出来的。
+        # 仅在下载正确且解包成功后写入锁
         if not recorded or name in args.update_lock:
             lock[name] = {"version": src["version"], "url": src["url"],
                           "archive": src["archive"], "sha256": actual, "note": src["note"]}

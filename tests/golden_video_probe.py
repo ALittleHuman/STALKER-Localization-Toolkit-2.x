@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""视频参数解析对拍：2.x `parse_ffprobe_json` / `parse_encoder_list` vs **1.x 本体**。
+"""视频参数解析对拍：parse_ffprobe_json 与 parse_encoder_list 与参照实现比较。
 
-做法（与 `golden_video_argv.py` / `probe_video_argv.py` 同族）：
-  · 夹具是**真 ffprobe / 真 `ffmpeg -encoders` 的输出字节**（`tests/probe_video_probe.py --write`
-    用真 exe 录下来；`tests/golden/video_probe/ffprobe_*.json` 每个都是一份真实样本）；
-  · 期望值现算：把 1.x `apps/video_ogm_app.py` 里的 `VideoInfo/VideoStream/AudioStream` +
-    `parse_video_info`（以及 `Converter._ensure_encoders`）`ast` 摘出来，桩掉 `subprocess.run`
-    让它吃**同一份字节**，真调 1.x 的解析代码；
-  · 我们的 CLI（`--video-probe` / `--video-encoders`）吃同一份字节，逐字段比。
-
-所以"字段名/单位/字符串数字/图例行"这些坑都是 1.x 自己说了算，不是我照源码手写的。
+夹具为真实 ffprobe 与 ffmpeg -encoders 的输出字节。
+期望值由参照实现按同一份字节现场计算，CLI 使用相同输入逐字段比较。
 
 用法：python tests/golden_video_probe.py [--cli <xrkit_cli.exe>] [--fixtures <夹具目录>]
 退出码：0=一致 / 1=不一致 / 2=夹具或 CLI 缺失（外部前提）。
@@ -37,7 +30,7 @@ FIXTURES = DEFAULT_FIXTURES
 
 
 def load_reference_nodes():
-    """把 1.x 的 VideoStream/AudioStream/VideoInfo/parse_video_info/Converter 摘出来。"""
+    """摘出参照实现的视频流、音频流、视频信息、解析函数与转换器。"""
     tree = ast.parse(REF_APP.read_text(encoding="utf-8"))
     wanted = {"VideoStream", "AudioStream", "VideoInfo", "Converter"}
     body = []
@@ -84,11 +77,11 @@ def make_namespace(probe_text: str, encoders_text: str) -> dict:
 
 
 def reference_fields(probe_text: str) -> dict:
-    """1.x 的解析结论 → 与 CLI `PROBE` 行同形态的字符串表格。"""
+    """将参照解析结论转换为与 CLI PROBE 行同形态的字符表格。"""
     ns = make_namespace(probe_text, "")
     module = ast.Module(body=load_reference_nodes(), type_ignores=[])
     exec(compile(ast.fix_missing_locations(module), str(REF_APP), "exec"), ns)  # noqa: S102
-    # 1.x 在跑 ffprobe 之前会先 `os.path.isfile` 两道 ⇒ 造两个真存在的空文件给它，
+    # 参照实现会先检查输入文件是否存在，因此创建两个空文件，
     # 真正被喂进去的字节由上面的 `subprocess.run` 桩决定（就是那份夹具）。
     stub_dir = ROOT / "build" / "video_probe_tmp"
     stub_dir.mkdir(parents=True, exist_ok=True)
@@ -98,7 +91,7 @@ def reference_fields(probe_text: str) -> dict:
     stub_probe.write_bytes(b"")
     info, err = ns["parse_video_info"](str(stub_in), str(stub_probe))
     if info is None:
-        raise SystemExit("1.x parse_video_info 失败：%s" % err)
+        raise SystemExit("参照 parse_video_info 失败：%s" % err)
     video = getattr(info, "video", None)
     audio = getattr(info, "audio", None)
     fields = {
@@ -123,7 +116,7 @@ def reference_fields(probe_text: str) -> dict:
 
 
 def reference_encoders(encoders_text: str) -> list:
-    """1.x `Converter._ensure_encoders` 的结论（它是 set ⇒ 比的时候排序）。"""
+    """返回参照 _ensure_encoders 的结论，比较时排序。"""
     ns = make_namespace("", encoders_text)
     module = ast.Module(body=load_reference_nodes(), type_ignores=[])
     exec(compile(ast.fix_missing_locations(module), str(REF_APP), "exec"), ns)  # noqa: S102
@@ -181,7 +174,7 @@ def main() -> int:
     fixtures = sorted(FIXTURES.glob("ffprobe_*.json"))
     encoders_fixture = FIXTURES / "ffmpeg_encoders.txt"
     if not fixtures or not encoders_fixture.is_file() or not REF_APP.is_file():
-        print("!! 缺夹具（python tests/probe_video_probe.py --write）或缺 1.x 参照 %s" % REF_APP)
+        print("!! 缺夹具（python tests/probe_video_probe.py --write）或缺参照实现 %s" % REF_APP)
         print("GOLDEN-VIDEO-PROBE: SKIP (fixture-missing)")
         return 2
 
@@ -198,11 +191,11 @@ def main() -> int:
                 print("[%s.%s] 我们没输出这个字段" % (probe_path.name, key))
                 diffs += 1
             elif got[key] != want[key]:
-                print("[%s.%s] 不一致：1.x=%r 我们=%r" % (probe_path.name, key, want[key], got[key]))
+                print("[%s.%s] 不一致：参照=%r 我们=%r" % (probe_path.name, key, want[key], got[key]))
                 diffs += 1
         extra = sorted(set(got) - set(want))
         if extra:
-            print("注意：%s 多输出了 %s（1.x 参照里没有）" % (probe_path.name, extra))
+            print("注意：%s 多输出了 %s（参照实现中没有）" % (probe_path.name, extra))
         if diffs:
             failed += diffs
         else:
@@ -228,9 +221,9 @@ def main() -> int:
     want_enc = reference_encoders(encoders_text)
     got_enc = sorted(cli_encoders(encoders_fixture))
     if want_enc == got_enc:
-        print("[encoders] ok %d 个（含图例行那类垃圾，1.x 收什么我们收什么）" % len(want_enc))
+        print("[encoders] ok %d 个（与参照接收范围一致）" % len(want_enc))
     else:
-        print("[encoders] 不一致：1.x 独有 %s；我们独有 %s"
+        print("[encoders] 不一致：参照独有 %s；我们独有 %s"
               % (sorted(set(want_enc) - set(got_enc)), sorted(set(got_enc) - set(want_enc))))
         failed += 1
 

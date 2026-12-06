@@ -1,18 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据：**重复生成要清掉旧字库**（已知问题 §7，2026-11-21 修）。
+"""重复生成字库时必须清理上一次的产物。
 
-修前事实：同一输出目录换了 `--suffix`（或字号档位）再生成时，上一次的
-`ui_font_*.dds/.ini` 不会被删，会一起被打进包（用户会拿到两套字库）。
-另外还发现一条更糟的：合并到既有 `gamedata` 时，本次**新文件名**会让
-`is_regular_file` 置 `ERROR_FILE_NOT_FOUND`，旧代码当"检查失败"整批回滚。
+使用 CLI --font-pack 验证：首次生成 20 个文件；更换后缀后
+stale_removed=20 且目录仅保留新一套；不得误报回滚；
+字号补丁在既有产物上运行时 stale_removed=0。
 
-本判据走真实产品路径（CLI `--font-pack`），钉四条：
-  ① 第一次（`--suffix _chs`）写出 20 个文件；
-  ② 第二次（无 suffix）成功、`stale_removed=20`，目录里**只剩**无后缀那一套；
-  ③ 第二次不再报"提交前检查失败 / 已回滚"（新文件名不再被误判成错误）；
-  ④ 字号补丁（`--patch-offsets`）跑在既有产物上：`stale_removed=0`（只增不删）。
-
-用法：python tests/check_fontpack_stale.py   （0=全过 / 1=红 / 2=缺构建产物）
+用法：python tests/check_fontpack_stale.py
+退出码 0=通过，1=失败，2=缺构建产物。
 """
 from __future__ import annotations
 
@@ -76,14 +70,14 @@ def main() -> int:
         check(len(names) == 20, "① 写出 20 个字体文件", str(names[:4]))
         check(all("_chs" in n for n in names), "① 文件名都带 _chs", str(names[:4]))
 
-        print("== ② 第二次：无 suffix（旧字库要被清掉） ==")
+        print("== ② 第二次：无 suffix，上一次字库应被清理 ==")
         second = run(base)
         names2 = fonts(ui)
         check("FONTPACK ok" in second, "② 第二次成功", second.strip()[-300:])
         check(field(second, "stale_removed") == "20", "② stale_removed=20",
               second.strip()[-300:])
         check(len(names2) == 20, "② 目录里仍是 20 个", str(names2[:4]))
-        check(all("_chs" not in n for n in names2), "② 旧的 _chs 字库已删干净", str(names2[:4]))
+        check(all("_chs" not in n for n in names2), "② 先前生成的 _chs 字库已删除", str(names2[:4]))
 
         print("== ③ 不再误报「提交前检查失败 / 回滚」 ==")
         check("提交前检查" not in second and "已回滚" not in second,

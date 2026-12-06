@@ -1,24 +1,12 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""判红锁：严格解码/编码的**边界域**（审计 2-1 / 2-2 / H1-3 / A1-1 / A1-2）。
+r"""严格解码与编码的边界判据。
 
-为什么需要它：严格路径此前**没有任何黑盒入口**能打这两条边界 ——
-  · `--decode-text` 走六编码链（latin-1 兜底 ⇒ 永不失败）；
-  · `--codec-lossy` 走 replace 语义。
-⇒ `gb18030`/`gbk`/`gb2312` 严格解码对首字节 `0xFF` 的**越界读表**、`utf32_encode_impl`
-有损分支的**死循环**，谁都判不了红（门禁的 `golden_lossy_codec` 用 `bytes(range(0x80,0x100))`，
-`0xFF` 落在末尾先被"截断"挡掉，正好覆盖不到）。
+严格解码对 gb18030、gbk 与 gb2312 的 0xFF 起始序列必须失败；
+合法序列与不可解码尾字节的既有语义不得被误拒；
+utf-32 有损编码非法 UTF-8 必须返回，产物形态与 utf-16 分支一致。
 
-判据（每条都断言）：
-  ① `0xFF`/`0xFF 0x40`/`0xFF 0xFE` 的**严格**解码对 gb18030/gbk/gb2312 **必须失败**
-     （Python 同名 codec 一律 `UnicodeDecodeError`；修前实测 gb18030 `FF 40` → `ef a6 a1`、
-     gbk → `00`，都是越界读到的垃圾被当成合法解码结果）；
-  ② 反向：合法序列（中文/ASCII/空）与合法对 + 非法尾字节的**既有语义**不许被误拒；
-  ③ `utf-32` 有损编码非法 UTF-8 **必须返回**（修前死循环 + 无限增长），
-     且产物形态与 utf-16 兄弟分支同口径（有效前缀 + 一个 `?`，然后收尾）。
-
-输出：`✓`/`✗` 行 + 收尾行 `CODEC-STRICT ok …` / `CODEC-STRICT fail …`；退出码 0/1/2。
-夹具一律 `%TEMP%`，每次调用带**硬超时**（挂死就是判据本身）。
+夹具位于 %TEMP%，每次调用带硬超时。退出码 0/1/2。
 """
 import pathlib
 import shutil
@@ -95,14 +83,14 @@ def main() -> int:
                      "\u2461 strictly %s 的合法输入 %s 必须成功" % (codec, name),
                      "exit=%d out=%s" % (rc, out.strip()[:160]))
 
-        # ── ③ utf-32 有损编码非法 UTF-8：必须返回（修前死循环）───────────────
+        # ③ utf-32 有损编码非法 UTF-8 必须返回
         bad_utf8 = work / "bad_utf8.txt"
         bad_utf8.write_bytes(b"ok\xe4\xb8bad")
         for codec in ("utf-32", "utf-32-le", "utf-32-be"):
             rc, out = call(["--codec-lossy", "encode", codec, str(bad_utf8), str(out_file), "--force"],
                            timeout=20)
             want(rc == 0 and "CODEC ok" in out,
-                 "\u2462 utf-32 家族有损编码非法 UTF-8 必须返回（修前：死循环 + 无限增长）"
+                 "\u2462 utf-32 有损编码非法 UTF-8 时必须返回"
                  " [%s]" % codec,
                  "exit=%d out=%s" % (rc, out.strip()[:200]))
         # 产物形态与 utf-16 兄弟分支同口径：有效前缀 "ok" + 一个 `?`，然后收尾

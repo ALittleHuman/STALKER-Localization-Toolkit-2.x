@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""视频转码 argv 对拍：2.x `engine::video::plan_transcode` vs 1.x 实调录下的基线。
+"""视频转码 argv 对拍：plan_transcode 与参照实现实调录下的基线比较。
 
-基线 `tests/golden/video_argv.json` 由 `tests/probe_video_argv.py --write` 生成 —— 它
-**exec 1.x `convert()` 本体并实调**，所以期望值现算自 1.x 源码，不是我手写的。
+基线由 tests/probe_video_argv.py --write 调用参照实现生成。
 
 退出码：0=全一致 / 1=不一致 / 2=基线或 CLI 缺失（按外部前提处理）。
 """
@@ -37,12 +36,8 @@ def main() -> int:
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     want = {row["case"]: row["argv"] for row in baseline["cases"]}
 
-    # ★★ P-782：**有意分歧**（1.x 的死路，2.0 明令不同）。基线是 1.x 实调产物，
-    #   不改它；在这里登记"2.0 的期望"，并说明理由。判据照样逐段比。
-    #   · mpeg4_ref_no_bitrate_src_noaudio：1.x 输出 `-c:v libxvid`，而基线里这条
-    #     `ok=false`、`message="输出文件不存在或为空"` —— **1.x 当场产不出文件**（不是"可能不可播"）；
-    #     2.0 只出 Theora（P-782）。
-    #   · last_resort_only_mpeg4：只有 mpeg4、没有 libtheora ⇒ 2.0 **硬失败**（argv 为空）。
+    # P-782：有意分歧登记。参照实现对 libxvid 用例无法产出文件，本实现只输出 Theora；
+    # 仅有 mpeg4 时判为硬失败。基线保持不变，判据仍逐段比较。
     DIVERGENT_ARGV = {
         "mpeg4_ref_no_bitrate_src_noaudio": [
             "FFMPEG", "-y", "-i", "IN.avi", "-c:v", "libtheora", "-q:v", "7", "-pix_fmt",
@@ -60,10 +55,7 @@ def main() -> int:
     }
     for name, argv in DIVERGENT_ARGV.items():
         want[name] = argv
-    # ★★ P17-101（审计 `02 F-09`）：**告警位的期望值来自基线的"输入事实"**，
-    #   不是反推 argv、更不是照我们的实现写 —— 1.x 的判据是 `if src_info is None:`
-    #   （`video_ogm_app.py:310`，只看探针成败、**不看有没有参考**）⇒
-    #   期望 `probe_warn` = `0 if src_parsed else 1`。
+    # probe_warn 期望来自基线记录的源探针结果，只看探针成败，不看是否存在参考。
     want_src_parsed = {row["case"]: bool(row.get("src_parsed", True)) for row in baseline["cases"]}
     want_ref_codec = {row["case"]: row.get("ref_codec") for row in baseline["cases"]}
 
@@ -90,8 +82,7 @@ def main() -> int:
             _, name, reason = line.split("\t", 2)
             errors[name] = reason
 
-    # ★ P-786：硬失败**必须**有理由行；非 error 用例**不许**有理由行。
-    #   只比"argv 为空"不够 —— 别的早退路径也可能让 argv 空（那就是假绿）。
+    # 硬失败必须有理由行，非 error 用例不得有理由行
     EXPECT_ERROR = {"last_resort_only_mpeg4"}
 
     compared = 0
@@ -101,13 +92,13 @@ def main() -> int:
         if name in EXPECT_ERROR:
             if not has_err:
                 failed += 1
-                print("[%s] ★ 期望硬失败（PLANERR），但没输出理由行" % name)
+                print("[%s] 期望硬失败（PLANERR），但没输出理由行" % name)
             elif "libtheora" not in errors[name]:
                 failed += 1
-                print("[%s] ★ PLANERR 理由没提 libtheora（无法归因）：%s" % (name, errors[name]))
+                print("[%s] PLANERR 理由没提 libtheora（无法归因）：%s" % (name, errors[name]))
         elif has_err:
             failed += 1
-            print("[%s] ★ 非 error 用例却输出了 PLANERR：%s" % (name, errors[name]))
+            print("[%s] 非 error 用例却输出了 PLANERR：%s" % (name, errors[name]))
 
     for name, expected in want.items():
         if name not in got:
@@ -118,23 +109,22 @@ def main() -> int:
         if got[name] != expected:
             failed += 1
             print("[%s] argv 不一致" % name)
-            print("   1.x : %s" % " ".join(expected))
+            print("   参照: %s" % " ".join(expected))
             print("   我们: %s" % " ".join(got[name]))
             for i, (a, b) in enumerate(zip(expected, got[name])):
                 if a != b:
-                    print("   首个不同 @%d：1.x=%r 我们=%r" % (i, a, b))
+                    print("   首个不同 @%d：参照=%r 我们=%r" % (i, a, b))
                     break
         else:
             print("[%s] ok %d 段" % (name, len(expected)))
 
     extra = sorted(set(got) - set(want))
     if extra:
-        failed += 1   # ★ P-783：基线里没有的用例 ⇒ 基线过期或夹具漂了，必须红
-        print("[★] 我们多输出了基线里没有的用例 %s（基线过期？）" % extra)
+        failed += 1   # 基线中没有的用例说明基线过期或夹具漂移
+        print("[extra] 我们多输出了基线里没有的用例 %s（基线过期？）" % extra)
 
     # ── PLANSUM：界面「视频参数」面板读的那几个值的判据 ─────────────────────
-    # 期望值**从 1.x 录下来的 argv 反推**（哪个开关真在命令行里 ⇒ 摘要该报什么），
-    # 不是我照实现手写的 —— 否则"面板说的"和"真正交给 ffmpeg 的"能一起错。
+    # 期望值从基线 argv 反推，确保面板值与实际命令行一致
     def summary_from_argv(name, argv):
         def value_after(flag):
             if flag in argv:
@@ -149,20 +139,14 @@ def main() -> int:
         audio_bitrate = value_after("-b:a") or "0"
         sample_rate = value_after("-ar") or "0"
         channels = value_after("-ac") or "0"
-        # ★★ P17-101（审计 `02 F-09`）：`probe_warn` 的期望值**从基线的输入事实算**：
-        #   1.x 是 `if src_info is None:` 那一支必告警 ⇒ 期望 = "这一格的源探针失败了吗"。
-        #   （不反推 argv、不查我们的用例表 —— 那两种都是"拿自己当期望"。）
+        # probe_warn 期望来自基线记录的源探针结果
         probe_warn_expected = 0 if want_src_parsed.get(name, True) else 1
-        # ★ P-787：enc_warn 的期望从**基线记的 ref_codec** 现算（不是查我们的实现）。
-        # ★ P-785：err=1 的用例里面板值仅供参考；判据只断言 err 位本身。
+        # enc_warn 期望由基线 ref_codec 计算；err 用例只断言错误位
         ref_codec = want_ref_codec.get(name)
         if ref_codec is None:
             raise SystemExit("基线过期：缺 ref_codec（重跑 tests/probe_video_argv.py --write）")
-        # ★ P-787/P-789：`enc_warn` 是 **2.0 的新定义**（参考属于 1.x `CODEC_MAP` 会走 libxvid
-        #   的那一族：mpeg4/xvid/msmpeg4v3，而 2.0 恒出 Theora）。**1.x 没有这个位**，
-        #   所以期望不可能从 1.x argv 反推（它那条 fallback 用例自己就选了 theora ⇒ 反推得 0，
-        #   与 2.0 定义冲突）⇒ 只能用"基线 ref_codec + 2.0 定义"算。
-        #   ※ 这份三元组与 transcode.cpp 的 kMap 是**同源两份**（P-789 已记；加新 codec 两处同改）。
+        # enc_warn 为 2.0 新定义：参考编码属于 mpeg4/xvid/msmpeg4v3 时置位。
+        # 该三元组与 transcode.cpp 的映射需同步修改。
         ENC_WARN_CASES = {"mpeg4_ref_no_bitrate_src_noaudio", "mpeg4_ref_fallback_noxvid"}
         expected_from_codec = ref_codec in ("mpeg4", "xvid", "msmpeg4v3")
         if expected_from_codec != (name in ENC_WARN_CASES):
@@ -185,28 +169,24 @@ def main() -> int:
         expected = DIVERGENT_SUMMARY.get(name) or summary_from_argv(name, argv)
         if summaries[name] != expected:
             failed += 1
-            print("[%s] PLANSUM 与 1.x argv 反推的不一致" % name)
-            print("   1.x argv 反推: %s" % expected)
+            print("[%s] PLANSUM 与基线 argv 反推结果不一致" % name)
+            print("   基线 argv 反推: %s" % expected)
             print("   我们:          %s" % summaries[name])
         else:
             print("[%s] PLANSUM ok %s" % (name, summaries[name]))
 
-    # ★★ P17-101（审计 `02 F-09`）：把那一格**单独点名**判一次。
-    #   修前 `transcode.cpp:200-201` 是 `= src.parsed == false && request.has_reference`
-    #   ⇒「无参考 + 探针失败」时告警位是 **0**（1.x 在 `src_info is None` 那一支**必告警**）
-    #   ⇒ 这一条会红，而它就是审计那条判定的**唯一考点**。
+    # 单独判「无参考且探针失败」这一格：必须置告警位
     probe_case = "no_reference_and_probe_failed"
     if probe_case in summaries:
         if "probe_warn=1" not in summaries[probe_case]:
             failed += 1
-            print("[%s] ★ 无参考 + 探针失败时**必须置告警位**（1.x 在 `src_info is None` 那一支必告警）；"
-                  "实测 %s" % (probe_case, summaries[probe_case]))
+            print("[%s] 无参考且探针失败时必须置告警位，实测 %s"
+                  % (probe_case, summaries[probe_case]))
         else:
-            print("[%s] ★ 探针失败告警位 = 1（判据 02 F-09 的考点）" % probe_case)
+            print("[%s] 探针失败告警位等于 1" % probe_case)
     else:
         failed += 1
-        print("[%s] ★ 基线里缺这一格（`probe_video_argv.py` 的用例表与 CLI 的用例表要对齐）"
-              % probe_case)
+        print("[%s] 基线缺少这一格（probe_video_argv.py 与 CLI 的用例表需对齐）" % probe_case)
 
     verdict = "FAIL" if failed else "PASS"
     print("")

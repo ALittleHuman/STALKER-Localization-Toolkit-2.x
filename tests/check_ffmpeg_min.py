@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""自建 minimal ffmpeg 的验收（P-798 之后体积的主解）。
+"""自建最小 ffmpeg 的验收判据。
 
-HA/DSH 复核后的口径（2026-11-02）：
-  · 白名单**逐项**断言（解析 -muxers/-demuxers/-decoders/-filters，不抽样、不 grep 关键字）；
-  · `dumpbin /dependents` 进脚本（只许系统 DLL；找不到 dumpbin 就红，不静默）；
-  · 真转矩阵按**UI 承诺的扩展名**：mp4/mov/m4v/avi/mkv/webm/ogm；
-  · "故意全不同"样本（640x480 yuv422p 48k stereo → 320x240 yuv420p 44.1k mono）
-    把 scale/swscale/aresample 真跑一遍（同参数时它们是空转）；
-  · 旧全量 ffmpeg 固定放 `build/ffmpeg_full/ffmpeg.exe`；缺了**红**，不"信息后继续绿"。
+逐项解析 muxer、demuxer、decoder 与 filter 白名单；
+使用 dumpbin /dependents 检查依赖 DLL，缺少 dumpbin 时判红；
+真转矩阵覆盖 mp4、mov、m4v、avi、mkv、webm 与 ogm；
+使用参数差异明显的样本触发缩放与重采样；
+全量 ffmpeg 固定位于 build/ffmpeg_full/ffmpeg.exe，缺失判红。
 """
 from __future__ import annotations
 

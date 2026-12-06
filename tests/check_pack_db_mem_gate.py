@@ -1,33 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据 T-05：**DB 封包不许无上限地吃内存**（第三方只读审计 T-05）。
+"""DB 封包内存上限判据。
 
-修前事实（审计原话 + 我的逐行核）
---------------------------------
-`run_pack_job()` 把每个文件读进 `DbPackItem.data`，`pack_db()` 再拼一份连续的 `data`，
-最后 `write_file_atomic` 又拷一份 `vector` ⇒ **峰值约 2–3 倍总大小，且没有任何内存闸**。
-只有"头字段 4 GiB"的检查。1.9 GB 级包会直接 OOM。**SquashFS 分支是流式的**（逐块读逐块写），
-两条路不对称。
+上限由 XRKIT_DB_MAX_PACK_BYTES 定义，环境变量只能向下调整。
+调用方在读取文件前统计总量，引擎 pack_db 再次校验。
+断言覆盖超限拒绝且不产出文件、稀疏大文件快速拒绝、正常包不受影响，
+以及上限解析仅允许调小。
 
-修法（两条闸，共享同一条上限）
-----------------------------
-* 上限：`untrusted_limits.h` 的 `XRKIT_DB_MAX_PACK_BYTES`（2 GiB，与既有上限同族）；
-  `db_pack_max_bytes()` 返回生效值，环境变量 `XRKIT_DB_PACK_LIMIT` **只能往小改**
-  （与 `01 F-09` 的整包读闸门同一套解析规则）。
-* ① **调用方在读文件之前**量总量（CLI / 官方 fs 页）⇒ 超限时**一个字节都不读**；
-* ② **引擎 `pack_db` 再量一次**（公开 API 的兜底；那一条由 `--smoke` 的 T-05 三条锁覆盖，
-  见 `src/shell/smoke.cpp`）。
-
-断言
-----
-A 超上限（env 压到 1 MiB、树 2 MiB）⇒ `--pack-db` **rc=1**、理由同时写出**待封字节数**与**上限**
-  （零静默：两个数都要能读出来），且**不产出任何文件**（目标与 `.part` 都不许留）；
-B **没被读进去**：给一个**逻辑 4 GiB 的稀疏文件**（物理≈0）＋ 1 MiB 上限 ⇒ 必须在**短超时内**
-  返回拒绝（修前会把 4 GiB 啃进内存）；这条是"读之前就挡住了"的间接证据；
-C **没误伤**：上限 8 MiB 时同一棵树必须正常出包，且 `--dump` 能回读条目；
-D **只能往小改**（静态）：`db_pack_max_bytes()` 的解析必须带 `parsed <= XRKIT_DB_MAX_PACK_BYTES`
-  这一条上界（写坏/想放宽都保持默认），且 `pack_db` 里那道闸必须存在。
-
-退出码：0=绿 / 1=红 / 2=缺前提（CLI 产物或源码）。
+退出码 0=通过，1=失败，2=缺前提。
 """
 
 from __future__ import annotations
@@ -122,17 +101,17 @@ def main() -> int:
         huge = huge_dir / "huge.bin"
         with open(huge, "wb") as fh:
             fh.write(b"X")
-            fh.seek(HUGE_LOGICAL)      # ★ 稀疏：逻辑 4 GiB、物理几乎为 0
+            fh.seek(HUGE_LOGICAL)      # 稀疏文件：逻辑 4 GiB，实际占用极小
             fh.write(b"\x00")
         huge_out = base / "huge.out.db0"
         rc2, text2, dt2 = run_cli(["--pack-db", str(huge_out), "xdb", str(huge_dir)], TINY,
                                   timeout=FAST_S)
-        # ★ 只判 `rc==1` 不够：修前 4 GiB 会**分配失败/崩掉**，rc 也 ≠0 —— 那是"崩了"不是"拒了"。
+        # 仅判断 rc==1 不足：分配失败也会产生非零退出码，需区分拒绝与崩溃
         #   所以这条必须同时要求**理由行**（说明是闸门拒绝，不是崩溃）。
         want(rc2 == 1 and "超过 DB 封包上限" in text2,
              "B1 4 GiB 稀疏文件 ⇒ 被**闸门明确拒绝**（rc=1 且有理由行，不是崩溃）",
              "rc=%s 输出=%s" % (rc2, text2.strip().splitlines()[0][:80] if text2.strip() else "(无输出)"))
-        want(dt2 < FAST_S, "B2 **在 %.0fs 内返回**（修前会把 4 GiB 啃进内存）" % FAST_S,
+        want(dt2 < FAST_S, "B2 在 %.0fs 内返回拒绝" % FAST_S,
              "实测 %.1fs" % dt2)
         want(not huge_out.exists(), "B3 不产出半成品")
         print("     原始行：%s" % (text2.strip().splitlines()[0][:120] if text2.strip() else "(无输出)"))

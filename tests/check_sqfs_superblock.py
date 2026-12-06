@@ -1,24 +1,10 @@
 # -*- coding: utf-8 -*-
-"""P17-100 判据：SquashFS **超块版本/块对数**与**元数据块长度**必须有校验（审计 `01 F-17`）。
+"""SquashFS 超块版本、块对数与元数据块长度校验。
 
-事实（修前，`src/engine/fs/squashfs.cpp`）
-----------------------------------------
-* `:220-221` 把 `sb.s_major = rd16(d + 28)` / `s_minor` **读出来就再没被比较过** ⇒
-  一个 `s_major=99` 的坏镜像会一路被当成 SquashFS 4.x 解析，报出来的是**下游**的
-  "某个表读不动"，而不是"这不是我认识的版本"（排障最贵的就是这种错位）；
-* `block_log` 同样是**读了不校**：它和 `block_size` 是同一件事的两种写法
-  （`block_size == 1 << block_log`），两者矛盾时下游所有"按 log 算"的路径都会算到别处；
-* `:272-274`（未压缩元数据块那一支）**直接采信** `comp_size`（15 位掩码）——
-  而未压缩块的**解压后**大小上限就是 `kMetaBlockSize`（8192）⇒ 声明得比它还大只能是坏镜像。
+判据使用 --pack-sqfs 现造镜像：基线镜像应被接受；
+s_major 非法、block_log 与 block_size 矛盾、未压缩元数据块长度过大都必须被拒绝。
 
-判据（**自带夹具**：用 `--pack-sqfs` 现打一个镜像，不依赖任何外部样本）
---------------------------------------------------------------------
-① **基线**：现打的镜像必须照旧被接受（`--dump` rc=0 且列出条目）；
-② `s_major` 改成 99 ⇒ 必须**拒绝**，理由里带「版本」；
-③ `block_log` 改成与 `block_size` 矛盾 ⇒ 必须**拒绝**，理由里同时出现 `block_log` 与 `block_size`；
-④ 把某个**未压缩**元数据块的 `comp_size` 改大 ⇒ 必须**拒绝**，理由里带「未压缩元数据块」。
-
-输出：`SQFS-SB ok …` / `SQFS-SB fail …`；退出码 0=绿 / 1=有断言不成立（2=外部前提缺失）。
+输出 SQFS-SB ok 或 fail；退出码 0=通过，1=断言不成立，2=外部前提缺失。
 
 用法：`python tests/check_sqfs_superblock.py [xrkit_cli.exe]`
 """
@@ -107,7 +93,7 @@ def make_fixture(cli: Path, work: Path) -> Path:
 
 def main() -> int:
     cli = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CLI
-    print("== P17-100 超块/元数据块校验（审计 `01 F-17`）==")
+    print("== 超块与元数据块校验 ==")
     if not cli.is_file():
         print("!! 缺构建产物 xrkit_cli.exe：%s（外部前提）" % cli)
         print("SQFS-SB skip 缺构建产物")
@@ -126,9 +112,9 @@ def main() -> int:
               % (base.name, len(original), sb["be"], sb["block_size"], sb["block_log"],
                  sb["s_major"], sb["s_minor"]))
 
-        # ① 基线：现打的镜像必须照旧被接受
+        # 基线：新打包的镜像必须被接受
         rc, text = run_dump(cli, base)
-        want(rc == 0 and "hello.txt" in text, "① 基线：现打的镜像照旧被接受（rc=0 且列出条目）",
+        want(rc == 0 and "hello.txt" in text, "① 基线：新打包的镜像被接受且列出条目",
              "rc=%d" % rc)
 
         # ② s_major = 99 ⇒ 必须拒绝，理由里要有「版本」
@@ -138,7 +124,7 @@ def main() -> int:
         bad.write_bytes(d)
         rc, text = run_dump(cli, bad)
         want(rc != 0 and "版本" in text,
-             "② `s_major=99` ⇒ 拒绝且理由点名「版本」（修前：读了不校 ⇒ 会被当 4.x 解析下去）",
+             "② s_major=99 时必须拒绝并在理由中点明版本问题",
              "rc=%d 理由=%s" % (rc, text.strip().splitlines()[-1][:90] if text.strip() else "（空）"))
 
         # ③ block_log 与 block_size 矛盾 ⇒ 必须拒绝，理由里两者都要出现
@@ -152,8 +138,7 @@ def main() -> int:
              "rc=%d" % rc)
 
         # ④ 未压缩元数据块的 comp_size 改大 ⇒ 必须拒绝，理由里要有「未压缩元数据块」
-        #    ★ 找一个**未压缩**（bit15==0）且**不是这块表最后一块**的元数据块：
-        #      改它的 size 不能把"下一块"的起点算出界（否则会先撞上"读不到"那条错，判据就测偏了）。
+        #    选择未压缩且非末块的元数据块，避免修改长度后把下一块起点算到界外
         d = bytearray(original)
         u16 = sb["u16"]
         picked = -1
@@ -204,7 +189,7 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("SQFS-SB ok %d 项全绿（基线 + 版本 + 块对数 + 元数据块长度 + 反向锁；审计 01 F-17）" % CASES)
+    print("SQFS-SB ok %d 项全绿（基线、版本、块对数、元数据块长度与反向锁）" % CASES)
     return 0
 
 

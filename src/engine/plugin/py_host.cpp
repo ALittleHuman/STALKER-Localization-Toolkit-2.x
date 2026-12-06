@@ -1,25 +1,20 @@
 #include "xrkit/engine/plugin/py_host.h"
 #include "xrkit/core/plugin_disabled.h"
 
-// ★ P3：控件门面（`api.ui.*` 的实现入口）—— 引擎层只持有外壳注入的表
+// 控件门面：api.ui.* 的实现入口。
 #include "xrkit/engine/plugin/widget_facade.h"
-// ★ P7a：引擎调用门面（`api.engine.*`；用户拍板的方案 3）
+// 引擎调用门面：api.engine.*。
 #include "xrkit/engine/plugin/engine_facade.h"
-// ★★ P17-122：插件侧的**确认器注入通道**要直接用引擎的确认注册槽
-//   （`xrkit::engine::text::set_encoding_confirm`）⇒ 必须包含引擎的 text 头。
-//   ★ 本批踩的坑：先前这里**没有**这个 include，而 `py_host.cpp` 里出现的 `TextHooks`
-//     是**门面**那个同名结构（`xrkit::plugin::TextHooks`），**不是**引擎的 ⇒ 编译器
-//     找不到 `xrkit::engine::text::*`，报了一串 "不是 xrkit::engine 的成员"。
+// 插件确认器使用引擎的确认注册槽，需要包含 text 头。
 #include "xrkit/engine/text/convert.h"
-// ★ P7b：宿主服务门面（`api.host.*`：偏好读写 / exe 目录 / 系统字体目录）
+// 宿主服务门面：api.host.*。
 #include "xrkit/engine/plugin/host_facade.h"
 #include "xrkit/engine/plugin/net_prompt.h"
 
 #include "xrkit/core/log.h"
 #include "xrkit/core/download.h"
 #include "xrkit/core/http.h"
-// `app_dir()`（exe 所在目录）住在 core/theme.h —— **不是** path.h：
-// 实测按 path.h 写会报 `"app_dir": 不是 "xrkit::core" 的成员`（本片第一次编译就踩到）。
+// app_dir() 声明在 core/theme.h，不在 path.h。
 #include "xrkit/core/path.h"
 #include "xrkit/core/theme.h"
 
@@ -50,8 +45,7 @@
 
 namespace xrkit::plugin {
 
-// ── 插件联网授权钩子（BETA.270）───────────────────────────────────
-// 外壳在 UI 线程装入 Qt 实现；没有界面时保持空 ⇒ gate 一律拒绝（fail closed）。
+// 插件联网授权钩子：外壳在 UI 线程注入实现；没有界面时保持空，默认拒绝。
 namespace net_prompt_detail {
 std::mutex& prompt_mutex() {
     static std::mutex* instance = new std::mutex();
@@ -73,12 +67,7 @@ NetworkPrompt network_prompt() {
     return net_prompt_detail::prompt_storage();
 }
 
-// ★★ P17-98（审计 `05 PLG-08`）：插件日志缓冲（`api.log()` 的近期行）的**唯一两个入口**。
-//   **必须定义在文件作用域、且在下面那个匿名命名空间之前** —— `PyPluginApi::log`（在匿名命名空间里）
-//   要调它，而一个匿名命名空间从第 40 行一直开到三千多行：
-//     · 声明写在匿名命名空间里、定义写在文件作用域 ⇒ **两个不同的函数** ⇒ `LNK2019`；
-//     · 声明写在文件作用域、调用点在匿名命名空间里且在声明之前 ⇒ `C3861 找不到标识符`。
-//   ★ 这两条都是我**真踩过的**（P17-97 回退一次、P17-98 再踩一次），所以写在这里当路标。
+// 插件日志缓冲的入口必须定义在文件作用域，并位于匿名命名空间之前。
 #ifdef XRKIT_WITH_PYTHON
 namespace log_buffer_detail {
 std::mutex& plugin_log_mutex() {
@@ -93,12 +82,9 @@ std::vector<std::string>& plugin_log_storage() {
 constexpr size_t kPluginLogCap = 200;
 }  // namespace log_buffer_detail
 
-// 写侧的**唯一入口**（带锁 + 200 行上限；满了丢最旧的 —— 它是诊断缓冲，不是日志系统）。
-// ★ 为什么要有锁：`api.log` 是**插件可以在工作线程里调**的入口（本仓的页面/任务回调就有跑在工作线程的），
-//   而读+清空侧 `take_python_log_lines()` 在主线程（插件加载之后 / 任务收尾）——
-//   原来的裸 vector 上，`push_back`（可能扩容、可能 `erase(begin())`）撞上 `swap` 就是
-//   **数据竞争 + 可能读悬垂**。
-// ★ 没编 Python 宿主时**也要有定义**：`--selftest` 的跨线程压力判据在两种构建里都跑得到它。
+// 日志写入入口：加锁并限制 200 行，超出时丢弃最早记录。
+// 读取和清空在主线程进行，因此写入侧必须使用同一把锁。
+// 未编译 Python 宿主时也保留该定义，供自检使用。
 #endif  // XRKIT_WITH_PYTHON
 
 void append_plugin_log_line(const std::string& line) {
@@ -244,38 +230,22 @@ PyThreadState*& main_thread_state() {
     return state;
 }
 
-// 交给插件的 Python 可调用对象（命令回调 / when 谓词）必须活到进程结束 —— 与 C ABI 那条
-// 「不卸载正在被引用的模块」同一条纪律。
-// ★ 刻意用 `new` 出去、**永不析构**：静态对象会在 `Py_FinalizeEx` 之后才析构，
-//   那时再减引用计数就是踩已死的解释器。
+// 插件回调对象保持到进程结束。
+// 使用 new 且不析构，避免静态析构发生在 Py_FinalizeEx 之后。
 std::vector<py::object>* keepalive() {
     static std::vector<py::object>* instance = new std::vector<py::object>();
     return instance;
 }
 
-// ★★ P17-98（审计 `05 PLG-08`）：`api.log()` 的近期行 —— **唯一入口**（自带锁 + 200 行上限）。
-//   修前这里是个**裸 `std::vector&` 访问器**，于是"写"（`api.log`，插件可在**工作线程**调）
-//   与"读+清空"（`take_python_log_lines`，主线程在插件加载后/任务收尾调）可以同时碰同一个 vector：
-//   `push_back`（可能扩容、也可能 `erase(begin())`）撞上 `swap` 就是**数据竞争 + 可能读悬垂**。
-//   ★ 定义在文件后面（与 `take_python_log_lines` 一起，且都在 `XRKIT_WITH_PYTHON` 里）——
-//     这一条是 P17-97 那次回退换来的教训：**声明与定义必须同一个命名空间、同一套条件编译**。
-// ★★ P17-98（审计 `05 PLG-08`）：`api.log()` 的近期行 —— **唯一入口**（自带锁 + 200 行上限）。
-//   修前这里是个**裸 `std::vector&` 访问器**，于是"写"（`api.log`，插件可在**工作线程**调）
-//   与"读+清空"（`take_python_log_lines`，主线程在插件加载后/任务收尾调）可以同时碰同一个 vector。
-//   ⇒ 现在写走 `append_plugin_log_line`（带锁 + 上限），读+清空走 `take_python_log_lines`
-//     （同一把锁里 swap 出来再返回）；**两个函数以外不许再直接碰那个 vector**。
-//   ★ 实现放在文件后面（与 `take_python_log_lines` 一起）—— 那条
-//     `void append_plugin_log_line(...)` 的声明**必须留在文件作用域**，
-//     否则会与定义分处两个命名空间（P17-97 那次 `LNK2019` 就是这么来的）。
+// 插件日志缓冲只允许通过 append_plugin_log_line 和 take_python_log_lines 访问。
 
 size_t& loaded_python_plugins() {
     static size_t instance = 0;
     return instance;
 }
 
-// 裸 embeddable 布局的判据：`<home>/python3XX.zip` 在**根**（标准库=.zip，扩展模块=.pyd 也在根）。
-// 为什么需要它（P2c）：embeddable 包是**扁平**的，既不认 `Lib/`、也不把 .pyd 放进 `DLLs/`
-// ⇒ 只设 `PyConfig.home` 时解释器按"标准安装"布局推路径，照样 `Failed to import encodings module`。
+// 识别 embeddable Python 布局：标准库 zip 位于 home 根目录。
+// 这种布局不使用 Lib/ 和 DLLs/，需要设置模块搜索路径。
 std::filesystem::path find_embed_stdlib_zip(const std::string& home) {
     if (home.empty()) return {};
     std::error_code ec;
@@ -313,31 +283,22 @@ std::string version_from_interpreter() {
     }
 }
 
-// `when`：**逐条照 1.x `toolkit_plugins._when_ok`**（行为基准是 1.x）：
-//   falsy（None / {} / False）⇒ 恒真；dict ⇒ 要求 context 对应键相等（期望值 None 时缺键也算命中）；
-//   可调用 ⇒ 调它（抛异常按不满足）；其余真值 ⇒ 恒真。
+// when 的判定规则：falsy 视为恒真；字典要求 context 中对应键相等；
+// 可调用对象抛异常视为不满足；其它真值恒真。
 WhenSpec when_from_python(const py::object& when) {
     WhenSpec spec;
     bool truthy = true;
     try {
         truthy = when.cast<bool>();
     } catch (const py::error_already_set&) {
-        truthy = true;   // 连 truthiness 都求不出来 ⇒ 按 1.x 的兜底"恒真"处理
+        truthy = true;   // 无法判断真值时按恒真处理
     }
     if (!truthy) return spec;
     if (py::isinstance<py::dict>(when)) {
         for (auto item : py::reinterpret_borrow<py::dict>(when)) {
             const std::string key = py::str(item.first).cast<std::string>();
             ContextValue value;
-            // ★★ P17-97（审计 `05 PLG-06`）：**用 `repr` 而不是 `str` 做"值 → 字"的转换**。
-            //   事实（修前）：值被 `str` 化 ⇒ `1`、`True`、`"1"` **全都映射成 `"1"`**
-            //   ⇒ `when={"n": 1}` 与 `when={"n": "1"}` 在宿主侧**不可区分**（类型信息在比较前就没了），
-            //   于是 `when={"n": 1}` 会被宿主喂进来的字符串 `"1"` **命中** —— 那不是插件写的意图。
-            //   改法：`repr` 把**类型也写进那串字**（`1`→`"1"`、`"1"`→`"'1'"`、`True`→`"True"`）
-            //   ⇒ 类型不再互相冒充。
-            //   ★ 口径（写进 `registry.h`，与宿主侧一致）：`when` 的值仍按**字符串**比较
-            //     （`ContextValue = optional<string>`），宿主喂进 context 的值**本来就是字符串**
-            //     （例：`fs_page.cpp` 的 `context["loaded"] = "1"/"0"`）⇒ 插件要匹配它就该写 `"1"`。
+            // 非字符串值使用 repr 保留类型标记，避免数字或布尔值冒充字符串。
             if (item.second.is_none()) {
                 value = std::nullopt;
             } else if (py::isinstance<py::str>(item.second)) {
@@ -369,7 +330,7 @@ WhenSpec when_from_python(const py::object& when) {
         };
         return spec;
     }
-    return spec;   // 其余真值：恒真（1.x 的兜底 `return True`）
+    return spec;   // 其它真值视为恒真
 }
 
 // 把 Python 可调用对象包成引擎要的 `CommandHandler`：异常**转成 C++ 异常**，
@@ -388,19 +349,15 @@ CommandHandler wrap_python_handler(py::object callable, const std::string& label
     };
 }
 
-// ── 给插件的 API 对象（第一版 API 表）────────────────────────────────────────
-// 能力面：注册面（command / menu_item / option_entry / option / **panel / tool**）+ `log`
-// + 只读标识 + ★**控件门面**（`api.ui.*`，P3）。
-// **控件面不在这里** —— 按规格，控件走宿主门面（L1/L2），那一片在阶段 3。
+// 插件 API 对象：注册、日志、只读标识和控件门面。
+// 控件操作通过宿主门面完成，不直接持有 Qt 对象。
 //
-// ★ 前置声明：`PyPluginApi` 的 builder 包装要用 `handle_of_widget`，而 `PyWidget` 与它
-//   定义在下面（先声明后定义，同一个匿名命名空间里没问题）。
+// 前置声明：builder 包装会用到 handle_of_widget。
 UiHandle handle_of_widget(const py::object& widget_or_none);
 
-// ── 跨插件服务（api.services）──────────────────────────────────────────────
-// 规则（docs/2.0.0-跨插件服务契约.md）：名字必须带命名空间；重复注册报错；
-// 调用实时查找（不缓存 callable）；**按 owner 归属，插件回滚/禁用即注销**；
-// 同线程同步执行（锁内只查表复制，调用在锁外，避免重入死锁）。
+// 跨插件服务：名字必须带命名空间，重复注册报错。
+// 调用时实时查找，按 owner 归属，插件回滚或禁用时注销。
+// 调用在锁外执行，避免重入死锁。
 struct ServiceEntry {
     std::string owner;
     py::object fn;
@@ -411,7 +368,7 @@ struct ServiceTable {
     std::map<std::string, ServiceEntry> map;
 };
 
-// ★ 刻意泄漏、永不析构：静态对象会在 Py_FinalizeEx 之后才析构，那时 py::object 已失效。
+// 有意不析构：静态析构可能发生在 Py_FinalizeEx 之后。
 inline ServiceTable& service_table() {
     static ServiceTable* table = new ServiceTable();
     return *table;
@@ -429,7 +386,7 @@ void unregister_services(const std::string& owner) {
     }
 }
 
-// ★ 2026-11-10（P1-6）：`requires` 的启动期检查用（只读 service 表，不加锁外引用）。
+// 用于 requires 的启动期检查，只读服务表。
 bool service_has_provider(const std::string& name) {
     auto& table = service_table();
     std::lock_guard<std::mutex> lock(table.mutex);
@@ -566,9 +523,7 @@ std::vector<py::object> take_callbacks(const std::string& owner) {
     return out;
 }
 void run_shutdown(LoadedState state) {
-    // ★ 2026-11-23（BETA.256）：先取消该 owner 的全部异步下载。daab027 只加了
-    //   DownloadManager::cancel_owner，却没有调用点 —— 插件卸载/重载后分片线程会
-    //   一直跑到进程退出（文档与提交说明都写着"会自动取消"，代码里没有）。
+    // 卸载前取消该插件所有者的异步下载。
     core::DownloadManager::instance().cancel_owner(state.owner);
     gate_clear_owner(state.owner);
     // 约定：可选 shutdown(api)；先调它，再跑 on_unload 注册的回调。
@@ -641,8 +596,7 @@ void drop_owner(const std::string& owner) {
 }
 }  // namespace lifecycle
 
-// ★ 2026-11-20：插件比较模式 —— Python 回调返回的 dict 映射成引擎结果结构。
-//   认哪些键、不认的进 `unhandled_keys`（零静默：不认识的键不许悄悄丢）。
+// 将插件比较回调返回的 dict 映射为引擎结果，未识别的键进入 unhandled_keys。
 engine::xml::XmlCompareResult compare_result_from_python(py::object obj) {
     engine::xml::XmlCompareResult r;
     if (obj.is_none() != 0) {
@@ -760,7 +714,7 @@ public:
         core::log(core::Level::Info, "[" + owner_ + "] " + message);
     }
 
-    // ★ 发布前清障：能力查询（只读；API 1 老插件可调用，不存在的能力返回 false）。
+    // 能力查询：只读，不存在的能力返回 false。
     bool supports(const std::string& feature) const {
         if (feature == "api.v2") return true;
         if (feature == "ui.supports") return true;
@@ -798,14 +752,14 @@ public:
         return false;
     }
 
-    // ★ 发布前清障：插件可注册卸载回调（无参）；宿主在 shutdown/reload 前调用。
+    // 插件可注册无参卸载回调，宿主在 shutdown 或 reload 前调用。
     bool on_unload(py::object callback) const {
         if (callback.is_none() != 0 || PyCallable_Check(callback.ptr()) == 0) return false;
         std::lock_guard<std::mutex> lock(lifecycle::mutex());
         lifecycle::callbacks()[owner_].push_back(callback);
         return true;
     }
-    // ★ 运行期 exec/import 进去的模块（vendor 包）登记给宿主；卸载时按 owner 清。
+    // 登记运行期导入的模块，卸载时按插件所有者清理。
     bool register_module(const std::string& name) const {
         if (name.empty()) return false;
         lifecycle::register_module(owner_, name);
@@ -829,16 +783,14 @@ public:
         return registry_->register_menu_item(owner_, host, location, command_id, order);
     }
 
-    // ★★ P3：插件页 / 面板 —— **控件门面的落点**。
-    //   builder 允许**不返回东西**（插件只往宿主给的根里塞控件）；返回值若是 `Widget`
-    //   就当作"老写法"交给宿主嵌入。宿主（Hub）已经把"当前面板根"设好了。
+    // 插件页面和面板：builder 可以不返回值；返回控件时由宿主嵌入。
     bool register_panel(const std::string& title, py::object builder, const std::string& host,
                         const std::string& area, int order) const {
         PanelBuilder wrapped = wrap_python_builder(builder, "register_panel(" + title + ")");
         if (!wrapped) return false;
         return registry_->register_panel(owner_, title, std::move(wrapped), host, area, {}, order);
     }
-    // ★★ P7c：带 `replaces` / `subtitle` 的那一条（样板页迁移用：插件页**顶掉内置页的槽位**）
+    // 注册插件页面，可通过 replaces 替换内置页面。
     bool register_tool(const std::string& name, py::object builder, int order,
                        const std::string& replaces, const std::string& subtitle,
                        const std::string& title) const {
@@ -878,11 +830,8 @@ public:
                                           when_from_python(when), order);
     }
 
-    // ★ 2026-11-20：三个原本只在 C++ 侧存在的注册点，补 Python 绑定。
-    //   `register_decryptor(check, decrypt)`：
-    //     · check(path) -> bool，用来判断"这个包要不要我解"；
-    //     · decrypt(path) -> bytes/str（明文），失败返回 None 或抛异常；
-    //     · 引擎负责把明文落到隔离目录并返回产物路径（见 registry.cpp 的闸门）。
+    // register_decryptor(check, decrypt)：check 判断是否需要解密，
+    // decrypt 返回明文，由引擎写入隔离目录并返回产物路径。
     bool register_decryptor(py::object check, py::object decrypt) const {
         if (check.is_none() != 0 || PyCallable_Check(check.ptr()) == 0 ||
             decrypt.is_none() != 0 || PyCallable_Check(decrypt.ptr()) == 0) {
@@ -1033,12 +982,9 @@ public:
 
 
 private:
-    // 把 Python 的 builder 包成引擎要的 `PanelBuilder`：
-    //   · 套一层 `UiPanelScope` ⇒ 无论谁调，"当前面板根"都成立（宿主已设过，这里嵌套无害）；
-    //   · 返回值允许 `None`（插件只往根里塞控件）；
-    //   · ★**异常不往上抛**：宿主调 builder 的地方（Hub 造页/造面板）没有 catch，抛出去就是崩。
-    //     这里捕获 → **留痕**（`registry_->add_error` + 引擎日志）→ 返回 nullptr
-    //     ⇒ 宿主那边自然走"没造出控件 ⇒ 占位页 + 日志"那条路（零静默，且不崩）。
+    // 将 Python builder 包装为 PanelBuilder。
+    // 使用 UiPanelScope 设置当前面板根；允许返回 None。
+    // 异常在此捕获并记录，返回 nullptr，由宿主显示占位页。
     PanelBuilder wrap_python_builder(py::object builder, const std::string& what) const {
         if (builder.is_none() != 0 || PyCallable_Check(builder.ptr()) == 0) {
             registry_->add_error(owner_, what + " 的 builder 不是可调用对象");
@@ -1050,10 +996,7 @@ private:
         Registry* registry = registry_;
         return [kept, what, owner, registry](void* parent) -> void* {
             py::gil_scoped_acquire acquire;
-            // ★ 2026-10-22：探针 —— Hub 传进来的 `parent` 到底是不是空？
-            //   （实测 builder 里 `current_panel_root()` 变成 0，怀疑就是这一层把 root 设成了 nullptr）
-            // ★★ 2026-10-23（用户口径）：**进 builder 之前**记门面/线程两项 ——
-            //   `facade=0` ⇒ 门面没装（所有 ui.* 返回 None）；`facade=1,on_ui=0` ⇒ 线程闸门拒。
+            // 进入 builder 前记录门面可用性和当前线程状态。
             {
                 const auto* facade = ui_facade();
                 int on_ui = -1;
@@ -1095,11 +1038,8 @@ private:
     std::string dir_;
 };
 
-// ── 控件门面在 Python 侧的形态（P3）──────────────────────────────────────────
-// 插件**永不接触 Qt**：它拿到的是 `xrkit.Widget`（**只有一个不透明句柄**，没有任何方法能把
-// 它解引用成 Qt 对象）；所有操作都回到 `api.ui.*`。★**表外无门** —— 判据
-// `tests/check_ui_capability_table.py` 把 `dir(xrkit.Api)/dir(xrkit.Ui)/dir(xrkit.Widget)`
-// 与**预期表**逐条对账，多一个方法就红（能力泄漏必须是有意为之）。
+// Python 侧控件对象只包含不透明句柄，所有操作通过 api.ui.* 完成。
+// 暴露的方法需要与能力表一致。
 class PyWidget {
 public:
     explicit PyWidget(UiHandle handle) : handle_(handle) {}
@@ -1110,7 +1050,7 @@ private:
     UiHandle handle_ = kNoWidget;
 };
 
-// Python 的 `Widget` ↔ 门面句柄（`PyUi` 与 `PyPluginApi` 都要用 ⇒ 提成自由函数）
+// Python 控件对象与门面句柄之间的转换。
 UiHandle handle_of_widget(const py::object& widget_or_none) {
     if (widget_or_none.is_none() != 0) return kNoWidget;
     if (py::isinstance<PyWidget>(widget_or_none) == 0) return kNoWidget;
@@ -1155,8 +1095,7 @@ std::vector<UiFacade::TreeNodeSpec> tree_nodes_from_python(const py::object& nod
         if (node.contains("has_action")) {
             spec.has_action = py::cast<bool>(node["has_action"]);
         }
-        // ★★ 2026-10-10（P17-57，接口契约批）：Python 侧也能给 `tooltip` / `matched`
-        //   （树节点 dict 的两个新键；缺省＝不设/未命中）。
+        // 树节点支持 tooltip 和 matched 两个可选键。
         if (node.contains("tooltip")) spec.tooltip = py::str(node["tooltip"]).cast<std::string>();
         if (node.contains("matched")) spec.matched = py::cast<bool>(node["matched"]);
         out.push_back(std::move(spec));
@@ -1170,7 +1109,7 @@ py::list strings_to_python(const std::vector<std::string>& values) {
     return out;
 }
 
-// ── P7a：引擎调用门面的入参转换（Python 的 dict → 门面的 POD）─────────────────
+// 引擎调用门面的入参转换：Python dict 转为门面值类型。
 FontPackOptions font_options_from_python(const py::object& options) {
     FontPackOptions out;
     if (options.is_none() != 0) return out;
@@ -1195,7 +1134,7 @@ FontPackOptions font_options_from_python(const py::object& options) {
 }
 
 
-// ── ★★ P9a：convert 页那一组的入参转换（dict → 门面 POD）────────────────────
+// 编码页入参转换。
 TextBatchOptions text_batch_options_from_python(const py::object& options) {
     TextBatchOptions out;
     if (options.is_none() != 0) return out;
@@ -1316,7 +1255,7 @@ TextHooks text_hooks_from_python(const py::object& hooks) {
 }
 
 
-// ── ★★ P10a：text 页那一组的入参转换（dict → 门面 POD）─────────────────────
+// 文本页入参转换。
 TextExtractRequest text_extract_request_from_python(const py::object& request) {
     TextExtractRequest out;
     if (request.is_none() != 0) return out;
@@ -1350,7 +1289,7 @@ TextExtractOptions text_extract_options_from_python(const py::object& options) {
 }
 
 
-// ── ★★ P11a：xml 页那一组的入参/出参转换 ─────────────────────────────────────
+// XML 页入参和出参转换。
 py::dict xml_mode_to_python(const XmlMode& mode) {
     py::dict out;
     out["name"] = mode.name;
@@ -1444,7 +1383,7 @@ XmlCompareResult xml_result_from_python(const py::object& result) {
         if (!data.contains(key)) return;
         for (auto row : py::list(data[key])) {
             std::vector<std::string> cells;
-            // ★ `row` 是 `py::handle`，得显式借成 list（同文件别处就是这么写的）
+            // row 是 py::handle，需要显式借用为 list。
             for (auto cell : py::reinterpret_borrow<py::list>(row)) {
                 cells.push_back(py::str(cell).cast<std::string>());
             }
@@ -1498,10 +1437,8 @@ XmlCsvReport xml_csv_report_from_python(const py::object& report) {
 }
 
 
-// ── ★★ P12b：宿主服务「跑进程」的入参转换（dict → 门面 POD）──────────────────
-// ★★ P12b：子进程的字节流跨到 Python 时**一律"带替换地"解 UTF-8** ——
-//   真 ffmpeg 的 stderr 里会出现本地编码的路径，直接 `py::str(std::string)` 会抛
-//   UnicodeDecodeError 把宿主掀翻（判据现场就是这么抓到的）。
+// 宿主进程服务的入参转换。
+// 子进程输出按 UTF-8 解码，非法字节替换，避免解码异常影响宿主。
 py::str python_text_from_bytes(const std::string& text) {
     return py::str(PyUnicode_DecodeUTF8(text.data(), static_cast<Py_ssize_t>(text.size()),
                                         "replace"));
@@ -1625,7 +1562,7 @@ XmlFilterSpec xml_filter_from_python(const py::object& filter) {
 }
 
 
-// ── ★★ P12a：video 页那一组的入参/出参转换 ───────────────────────────────────
+// 视频页入参和出参转换。
 VideoMediaInfo video_media_from_python(const py::object& info) {
     VideoMediaInfo out;
     if (info.is_none() != 0) return out;
@@ -1704,7 +1641,7 @@ VideoRequest video_request_from_python(const py::object& request) {
     return out;
 }
 
-// ── ★★ P14-0a：fs 面第一批的入参/出参转换 ─────────────────────────────────
+// 文件系统页入参和出参转换。
 py::list fs_entries_to_python(const std::vector<FsEntry>& rows) {
     py::list out;
     for (const FsEntry& row : rows) {
@@ -1732,7 +1669,7 @@ std::vector<FsEntry> fs_entries_from_python(const py::object& rows) {
 }
 
 
-// ── ★★ P14-0b：fs 面第二批（合并树）的转换 ────────────────────────────────
+// 合并树值转换。
 std::vector<FsTreeSource> fs_tree_sources_from_python(const py::object& sources) {
     std::vector<FsTreeSource> out;
     if (sources.is_none() != 0) return out;
@@ -1786,7 +1723,7 @@ std::vector<PkgEntry> pkg_entries_from_python(const py::object& entries) {
     return out;
 }
 
-// ── ★★ P16-1c：二进制补丁的**站点表**（Python list[dict] → C++ 值类型）──────────
+// 二进制补丁站点表转换。
 //   口径（方案 (b)）：表由插件给，引擎只做通用机器。二进制字段一律 **hex 文本**
 //   （pybind 的 `std::string` 走 UTF-8，直接传裸字节会被改坏）。
 std::vector<xrkit::engine::patch::PatchSite> patch_sites_from_python(const py::object& sites) {
@@ -1815,17 +1752,14 @@ std::vector<xrkit::engine::patch::PatchSite> patch_sites_from_python(const py::o
     return out;
 }
 
-// ── ★★ P7a：引擎调用门面在 Python 侧的形态（`api.engine.*`）──────────────────
-// 口径（用户拍板的方案 3）：
-//   · **值类型 Python 友好**：出入都是 dict / list / str / int，**不漏 C++ 结构体与指针**；
-//   · ★**允许在工作线程上调用**（与 `api.ui.*` 相反）：引擎重活本来就该跑在任务壳的 worker
-//     线程里（六页都是这么干的）⇒ 这里**不做** UI 线程检查；
-//   · 门面没装（CLI/无外壳）⇒ **逐条记账**并返回 None/dict 空壳（零静默）。
+// Python 侧的引擎调用门面（api.engine.*）。
+// 参数和返回值使用 dict、list、str、int 等 Python 类型。
+// 允许在工作线程调用；门面不可用时记录日志并返回空结果。
 class PyEngine {
 public:
     explicit PyEngine(std::string owner) : owner_(std::move(owner)) {}
 
-    // ★★ 2026-10-26：语言包识别（IX-Ray「指定」模式的底座）—— 与 CLI 同一份引擎实现
+    // 语言包识别与 CLI 共用同一份引擎实现。
     py::object font_sample(const std::string& font_path, const std::string& text,
                            int pixel_size, const std::string& out) const {
         const EngineFacade* facade = available("font_sample");
@@ -1913,25 +1847,11 @@ public:
         return out;
     }
 
-    // ── ★★ P9a：convert 页那一组 ─────────────────────────────────────────────
-    // ★★ P17-122（复审计分册 02 #1 Medium ／ 总报告 A-2）：**插件侧的确认器注入通道**。
-    //
-    // 为什么需要它（缝在哪）：引擎的确认通道是**进程级注册槽**
-    // `etext::set_encoding_confirm()`，而全仓只有 GUI 那条（`install_encoding_confirm_modal`）
-    // 和自检的替身在注册 ⇒ **插件那条路没有任何注入通道** ⇒ 引擎永远返回 `needs_confirm`。
-    //
-    // 形状（照 GUI 那条的约定）：`callback(request_dict) -> (outcome, chosen_encoding)`
-    //   · `request_dict` 是**结构化请求**（path/encoding/step_label/flags_label/confidence/question）；
-    //   · 返回 `("confirmed"|"overridden"|"cancelled", chosen)`；
-    //   · **不抢装**：宿主/自检已装了就**不覆盖**（`has_encoding_confirm()`）——
-    //     否则自检会在离屏环境里弹真模态、永久卡住（GUI 那条踩过，务必保留这条纪律）；
-    //   · `callback = None` ⇒ **卸载**（把槽清空，回到"没有窗口可弹"那个状态）。
+    // 编码页实现。
+    // 插件可注入编码确认回调：callback(request_dict) 返回 (outcome, chosen)。
+    // 已有确认器时不覆盖；callback 为 None 时卸载。
+    // 使用完整命名空间，避免与本类成员同名。
     bool set_encoding_confirm(py::object callback) {
-        // ★★ 全名，不用别名 —— 本批自己踩的两个坑，都记在这里：
-        //   ① 在本函数里定 `namespace etxt = xrkit::engine::text;` 会与外层同名别名**冲突**（报
-        //     `只有现有命名空间才能由命名空间别名定义提供其他名称`）；
-        //   ② 别名叫 `etext` 也不行 —— `etext::set_encoding_confirm(...)` 会**撞上本类自己的同名成员**
-        //     （`PyUi::set_encoding_confirm`）⇒ 编译器去找 `PyUi` 那个重载。全名最稳。
         using ConfirmFn = xrkit::engine::text::EncodingConfirmFn;
         using Request = xrkit::engine::text::EncodingConfirmRequest;
         using ECO = xrkit::engine::text::EncodingConfirmOutcome;
@@ -1939,7 +1859,7 @@ public:
             xrkit::engine::text::set_encoding_confirm(ConfirmFn{});
             return true;
         }
-        if (xrkit::engine::text::has_encoding_confirm()) return false;   // ★ 不抢装
+        if (xrkit::engine::text::has_encoding_confirm()) return false;   // 已有确认器时不覆盖
         keepalive()->push_back(callback);                  // 持有引用（引擎会在工作线程叫它）
         xrkit::engine::text::set_encoding_confirm(
             [callback](const Request& request, std::string* chosen) {
@@ -2015,8 +1935,7 @@ public:
         out["override_decl"] = result.override_decl;
         out["used_mismatch"] = result.used_mismatch;
         out["cancelled"] = result.cancelled;
-        // ★★ P17-122（复审计分册 02 #1 Medium ／ 总报告 A-2）：**确认状态走具名字段**，
-        //   不让上层从 `exit_code == 3` 推 —— 数字/字符串当语义通道必烂（与中文前缀同族）。
+        // 确认状态通过具名字段返回，不由 exit_code 推断。
         out["needs_confirm"] = result.needs_confirm;
         out["confirm_question"] = result.confirm_question;
         out["stop_reason"] = result.stop_reason;
@@ -2045,7 +1964,7 @@ public:
         return py::str(facade->text_format_duration(seconds));
     }
 
-    // ── ★★ P10a：text 页那一组（文本提取/改写）──────────────────────────────
+    // 文本页实现。
     py::object text_default_id_prefix() const {
         const EngineFacade* facade = available("text_default_id_prefix");
         if (facade == nullptr) return py::none();
@@ -2090,7 +2009,7 @@ public:
         return out;
     }
 
-    // ── ★★ P11a：xml 页那一组 ───────────────────────────────────────────────
+    // XML 页实现。
     py::object xml_modes() const {
         const EngineFacade* facade = available("xml_modes");
         if (facade == nullptr) return py::none();
@@ -2175,7 +2094,7 @@ public:
         return out;
     }
 
-    // ── ★★ P11b：目录对比 + 筛选命中 ────────────────────────────────────────
+    // 目录比较和筛选命中。
     py::object xml_compare_dirs(py::object options) const {
         const EngineFacade* facade = available("xml_compare_dirs");
         if (facade == nullptr) return py::none();
@@ -2184,9 +2103,7 @@ public:
         py::dict out;
         out["total"] = report.total;
         out["cancelled"] = report.cancelled;
-        // ★★ P17-10（02 F-05）：**遍历错误也要交给插件**（`DirDiffReport::errors`）——
-        //   插件页的"结论不可信"告警与 headless 的 `errors=N` 收尾行都读它；
-        //   修前这里只透 total/cancelled/rows ⇒ 插件侧永远看不到"某侧目录没读全"。
+        // 遍历错误通过 errors 返回，供插件页和 headless 判断结论是否完整。
         py::list errors;
         for (const std::string& e : report.errors) errors.append(py::str(e));
         out["errors"] = errors;
@@ -2207,7 +2124,7 @@ public:
                                        xml_result_from_python(result));
     }
 
-    // ── ★★ P12a：video 页那一组 ─────────────────────────────────────────────
+    // 视频页实现。
     py::object video_find_ffmpeg(const std::string& app_dir, const std::string& ffmpeg_path,
                                  const std::string& ffprobe_path) const {
         const EngineFacade* facade = available("video_find_ffmpeg");
@@ -2220,7 +2137,7 @@ public:
         out["ffprobe"] = paths.ffprobe;
         out["ffmpeg_from_config"] = paths.ffmpeg_from_config;
         out["ffprobe_from_config"] = paths.ffprobe_from_config;
-        out["version"] = paths.version;   // ★ P-739：版本闸门输入
+        out["version"] = paths.version;   // 版本闸门输入
         return out;
     }
     int video_major_version(const std::string& version_output) const {
@@ -2240,7 +2157,7 @@ public:
         py::dict out;
         out["argv"] = strings_to_python(plan.argv);
         out["video_encoder"] = plan.video_encoder;
-        out["error"] = plan.error;   // ★ P-782：硬失败透给页面
+        out["error"] = plan.error;   // 硬失败原因透传
         out["encoder_warning"] = plan.encoder_warning;
         out["audio_kept_on_probe_failure"] = plan.audio_kept_on_probe_failure;
         out["duration"] = plan.duration;
@@ -2309,7 +2226,7 @@ public:
         return out;
     }
 
-    // ── ★★ P14-0a：fs 面第一批 ─────────────────────────────────────────────
+    // 文件系统页第一批。
     py::object fs_formats() const {
         const EngineFacade* facade = available("fs_formats");
         if (facade == nullptr) return py::none();
@@ -2428,13 +2345,12 @@ public:
             facade->fs_preview_layout(package_path, fs_entries_from_python(entries)));
     }
 
-    // ── ★★ P14-0b：fs 面第二批（合并树；句柄式）────────────────────────────
+    // 文件系统页合并树。
     py::object fs_loose_entries(const std::string& root) const {
         const EngineFacade* facade = available("fs_loose_entries");
         if (facade == nullptr) return py::none();
         std::string error;
-        // ★★ P17-134（复审计 09 分册 ③）：**截断走具名字段**，与 `error` 并列。
-        //   `error` 只表示"没读成"；「到上限了、表是截断的」是 `truncated`（不是失败）。
+        // error 表示读取失败，truncated 表示结果被上限截断。
         FsLooseInfo loose;
         const std::vector<FsEntry> entries = facade->fs_loose_entries(root, error, &loose);
         py::dict out;
@@ -2535,7 +2451,7 @@ public:
         return out;
     }
 
-    // ── ★★ P14-0c：fs 面第三批 ─────────────────────────────────────────────
+    // 文件系统页第三批。
     py::object fs_gate_path(const std::string& path) const {
         const EngineFacade* facade = available("fs_gate_path");
         if (facade == nullptr) return py::none();
@@ -2554,8 +2470,7 @@ public:
         const EngineFacade* facade = available("fs_package_entries");
         if (facade == nullptr) return py::none();
         std::string error;
-        // ★★ P17-85（01 F-09 收尾）：把"这次是怎么读的"一并露给插件页
-        //   （修前只有 entries/error ⇒ 插件页看不到"整包读 N 字节 + 理由"这种中间状态）。
+        // 同时返回读取方式信息：是否 seek、读取字节数和整包读取原因。
         FsPackageInfo info;
         const std::vector<FsEntry> entries =
             facade->fs_package_entries(path, db_fallback_key, error, &info);
@@ -2616,7 +2531,7 @@ public:
         return out;
     }
 
-    // ── ★★ P14-0d：fs 面第四批（封包）──────────────────────────────────────
+    // 文件系统页封包。
     py::object fs_pack_squashfs(const std::string& out_path, py::object items) const {
         const EngineFacade* facade = available("fs_pack_squashfs");
         if (facade == nullptr) return py::none();
@@ -2653,7 +2568,7 @@ public:
         out["rewrites"] = rewrites;
         return out;
     }
-    // ── ★★ P16-1a：统一产物模型（清单/安装/还原）──────────────────────────
+    // 统一产物模型：清单、安装和还原。
     py::object pkg_write_manifest(const std::string& path, py::object entries) const {
         const EngineFacade* facade = available("pkg_write_manifest");
         if (facade == nullptr) return py::none();
@@ -2695,7 +2610,7 @@ public:
         return out;
     }
 
-    // ── ★★ P16-1c：二进制补丁（判定半 / 写盘半）──────────────────────────────
+    // 二进制补丁判定与写盘。
     py::object patch_identify(const std::string& path, py::object sites) const {
         const EngineFacade* facade = available("patch_identify");
         if (facade == nullptr) return py::none();
@@ -2800,7 +2715,7 @@ private:
     std::string owner_;
 };
 
-// ── ★★ P7b：宿主服务门面在 Python 侧的形态（`api.host.*`）─────────────────────
+// Python 侧的宿主服务门面（api.host.*）。
 // 样板页 fontpack 真的要用这三件（偏好读写 / exe 目录 / 系统字体目录）⇒ 由它反向定义。
 // 口径：值类型都是 str / list；**不做线程检查**（偏好是几个字节的文件读写；并发写同一条
 // 由插件自己避免 —— 这一条写在 `host_facade.h` 的口径里）。
@@ -2880,8 +2795,7 @@ public:
         if (host_on_ui_thread()) return http_blocked_on_ui();
         const int gate = gate_plugin_network(owner_, url, "GET");
         if (gate == kGateDenied) return http_denied("");
-        // ★ 2026-11-23（BETA.256）：阻塞期释放 GIL。pybind 默认整个调用期持锁，
-        //   插件多线程调门面会被串行化（实测 3 路并发 7.32s ≈ 3×2.44s，自建 urllib 2.14s）。
+        // 阻塞网络调用期间释放 GIL，避免插件多线程请求被串行化。
         core::HttpResult result;
         {
             py::gil_scoped_release release;
@@ -2947,8 +2861,7 @@ public:
         options.workers = std::max(1, std::min(workers, 12));
         options.sha256 = sha256;
         options.allow_disabled = (gate == kGateUserAllowed);
-        // ★ 2026-11-23（BETA.256）：原先写死 true（直连），在"只能走系统代理"的机器上
-        //   异步下载必然失败。改成调用方决定，默认 false（跟随系统代理）。
+        // 是否直连由调用方决定，默认跟随系统代理。
         options.prefer_direct = prefer_direct;
         const std::uint64_t job = core::DownloadManager::instance().start(options);
         out["ok"] = true;
@@ -2983,11 +2896,8 @@ public:
         return core::DownloadManager::instance().cancel(job);
     }
 
-    // ★ 2026-11-19：大文件下载。
-    //   · 单个 url ⇒ 直接下，**不做任何探测**；
-    //   · 列表且只有 1 个 ⇒ 同上（不探测）；
-    //   · 列表 >1 ⇒ 各取 1 字节测首包延迟，快的先下，失败按序回退。
-    //   校验（sha256）**不在这里做**：期望值只有调用方知道，插件自己算。
+    // 大文件下载：单个 URL 直接下载；多个 URL 时先测首包延迟，失败按顺序回退。
+    // sha256 由调用方提供，这里只透传。
     py::object http_download(py::object url, const std::string& path, int timeout_sec,
                              std::size_t max_bytes, int wait_seconds, int workers,
                              const std::string& sha256) const {
@@ -3050,7 +2960,7 @@ public:
         options.sha256 = sha256;
         options.allow_disabled = (gate == kGateUserAllowed);
         const std::uint64_t job = core::DownloadManager::instance().start(options);
-        // ★ BETA.258：wait_seconds==0 ⇒ 立即返回 job（可轮询/可取消），大文件不再只能死等。
+        // wait_seconds 为 0 时立即返回 job，调用方可以轮询或取消。
         if (wait_seconds == 0) {
             py::dict pending;
             pending["ok"] = true;
@@ -3090,7 +3000,7 @@ public:
         return out;
     }
 
-    // ── ★★ P12b：跑外部进程（宿主服务；语义唯一一份在引擎 `process/run.cpp`）────
+    // 运行外部进程，具体语义在引擎 process/run.cpp。
     py::object run_process(py::object options) const {
         const HostFacade* facade = available("run_process");
         if (facade == nullptr) return py::none();
@@ -3146,8 +3056,7 @@ public:
         return false;
     }
 
-    // ★ BETA.258：结构化能力表。插件据此决定要不要保留自建通道；这里写的都是
-    //   宿主**承诺**，不是探测结果（老宿主没有这个方法 ⇒ AttributeError，按需降级）。
+    // 结构化能力表，描述宿主承诺的能力；宿主缺少该方法时由插件按需降级。
     py::object capabilities() const {
         py::dict out;
         out["api"] = kPyHostApiVersion;
@@ -3269,11 +3178,7 @@ public:
         }
         return wrap(facade->checkbox(handle_of(parent), text, std::move(toggle)));
     }
-    // ★★ P17-90（接口契约批 · 参数名对账）：**参数名照契约表**（`contract_tables.inc` 的
-    //   `kUiMethods[]` 写着 `entry(parent, textvariable, width, show)`，那是"第三方照这两样写"的
-    //   契约面）。修前这里叫 `initial` / `password` —— 功能一样、名字对不上 ⇒ 按 1.x 写法
-    //   `api.ui.entry(parent, textvariable='…', show=True)` 会 `TypeError`（假缺口真存在）。
-    //   ★ 位置参数与既有调用点**完全不变**（仓里 8 处 entry 全是位置传参）。
+    // 参数名与 UI 契约表一致：entry(parent, textvariable, width, show)。
     py::object entry(py::object parent, std::string textvariable, int width, bool show) const {
         if (const UiFacade* facade = available("entry")) {
             return wrap(facade->entry(handle_of(parent), textvariable, width, show));
@@ -3305,8 +3210,7 @@ public:
         }
         return wrap(facade->combo(handle_of(parent), values, std::move(change)));
     }
-    // ★★ P17-91（接口契约批 · 收账）：参数名与**个数**都照契约表
-    //   `drop_box(parent, on_file, placeholder, width)` —— 修前少了 `width`（第三方传的宽度静默丢）。
+    // drop_box 参数与契约表一致，包含 width。
     py::object drop_box(py::object parent, py::object on_file, std::string placeholder,
                         int width) const {
         const UiFacade* facade = available("drop_box");
@@ -3333,7 +3237,7 @@ public:
             facade->pack(handle_of(parent), handle_of(child), side, fill, expand, padx, pady);
         }
     }
-    // ── ★★ P12c：进度条（video 页转码进度）────────────────────────────────────
+    // 进度条控件。
     py::object progress(py::object parent) const {
         if (const UiFacade* facade = available("progress")) {
             return wrap(facade->progress(handle_of(parent)));
@@ -3389,7 +3293,7 @@ public:
         }
         return false;
     }
-    // ★★ P11b-2：重建下拉项（第 0 项成为当前项）
+    // 重建下拉项，第 0 项成为当前项。
     bool combo_set_items(py::object widget, py::object values) const {
         const UiFacade* facade = available("combo_set_items");
         if (facade == nullptr) return false;
@@ -3403,7 +3307,7 @@ public:
             facade->set_enabled(handle_of(widget), enabled);
         }
     }
-    // ★★ 2026-10-26：P2 三件原语（条件显隐 / 动态删控件 / UI 线程定时回调）
+    // 基础控件原语：显隐、销毁和定时回调。
     void set_visible(py::object widget, bool visible) const {
         if (const UiFacade* facade = available("set_visible")) {
             facade->set_visible(handle_of(widget), visible);
@@ -3450,12 +3354,8 @@ public:
         }
         return false;
     }
-    // ★★ P17-83（接口契约批「`ask_*` 参数缺口」）：签名**回到 1.x 契约**
-    //   （`toolkit_plugin_ui.py:327/:336`）—— 1.x 的 `filetypes` / `initialdir` / `initialfile`
-    //   在 2.x 被**静默丢掉**（插件的这些参数收不到、对话框永远从默认目录开）。
-    //   `filetypes` 的接受形状＝1.x 那种**两元组列表**（tkinter 口径：`("说明", "*.ext *.ext2")`），
-    //   在这里拼成门面认的过滤串（`<说明>|<模式>…`，多条用 `\n` 分隔）。
-    //   `parent` 刻意**不进签名**：1.x 那侧只用它找 Tk 顶层窗口；2.x 的宿主对话框天然挂在应用窗口上。
+    // 文件对话框支持 filetypes、initialdir 和 initialfile。
+    // filetypes 接受 (说明, 模式) 两元组列表，并转换为门面过滤串。
     static std::string filetypes_to_qt(py::object filetypes) {
         if (filetypes.is_none() != 0) return std::string();
         std::string out;
@@ -3497,7 +3397,7 @@ public:
         }
         return std::string();
     }
-    // ★★ P13-2a：右键菜单（宿主渲染；回调给选中项的标签原文）
+    // 右键菜单：宿主渲染，回调返回选中项文本。
     bool context_menu(py::object widget, py::object labels, py::object callback) const {
         const UiFacade* facade = available("context_menu");
         if (facade == nullptr) return false;
@@ -3529,7 +3429,7 @@ public:
         }
         return false;
     }
-    // ★★ P11b-2：写系统剪贴板（xml 页「复制 ID」）
+    // 写入系统剪贴板。
     bool copy_text(std::string text) const {
         if (const UiFacade* facade = available("copy_text")) {
             facade->copy_text(text);
@@ -3537,8 +3437,7 @@ public:
         }
         return false;
     }
-    // ★★ P8a：字库选择器（宿主唯一一份界面）。回调是**异步**的 ⇒ 把 Python callable
-    //   包成 C++ 回调并**进 keepalive**（对话框还活着，回调就可能随时被叫）。
+    // 字库选择器使用宿主界面；回调是异步的，Python 可调用对象需要保活。
     bool pick_font(std::string current, py::object on_picked) const {
         const UiFacade* facade = available("pick_font");
         if (facade == nullptr) return false;   // 宿主没这个能力 ⇒ 调用方自己退路
@@ -3560,9 +3459,9 @@ public:
         return true;
     }
 
-    // ── ★★ P4：重型 L2 第一批（虚拟列表 / 日志视图 / 拖放目标 / 任务壳）──────────
-    // 口径：渲染/滚动/像素/委托全在宿主；插件只给"数据 + 回调"，回调都在**主线程**上被调
-    // （唯一例外：`task_run` 的 worker 在**工作线程**里跑，那两个 sink 是唯一允许的跨线程入口）。
+    // 列表、日志视图、拖放目标和任务壳。
+    // 渲染由宿主负责，插件只提供数据和回调；回调默认在主线程执行，
+    // task_run 的两个 sink 是允许跨线程的入口。
     py::object list(py::object parent, int row_height) const {
         if (const UiFacade* facade = available("list")) {
             return wrap(facade->list(handle_of(parent), row_height));
@@ -3574,7 +3473,7 @@ public:
             facade->list_set_row_count(handle_of(list_widget), rows);
         }
     }
-    // ★L2.5：`provider(row) -> str` 只在**可见行**上被调（虚拟化的承诺）
+    // provider(row) 只在可见行上调用。
     void list_set_row_text(py::object list_widget, py::object provider) const {
         const UiFacade* facade = available("list_set_row_text");
         if (facade == nullptr) return;
@@ -3606,13 +3505,13 @@ public:
         }
         return std::string();
     }
-    // ★★ P16-3b-2：自带滚动的长列表区（控件下限 #3）
+    // 自带滚动的长列表区域。
     py::object list_self_scrolling(py::object parent, int min_body_height) const {
         const UiFacade* facade = available("list_self_scrolling");
         if (facade == nullptr) return py::none();
         return wrap(facade->list_self_scrolling(handle_of(parent), min_body_height));
     }
-    // ── ★★ P16-3c：**按钮左键动作菜单**（控件下限 #1）──────────────────────────
+    // 按钮左键动作菜单。
     bool button_on_menu(py::object button, py::object items, py::object callback) const {
         const UiFacade* facade = available("button_on_menu");
         if (facade == nullptr) return false;
@@ -3642,7 +3541,7 @@ public:
             facade->list_select_row(handle_of(list_widget), row);
         }
     }
-    // ★★ P13-2b：列表激活（双击 / 回车）；回调给**行号**
+    // 列表激活回调，参数为行号。
     bool list_on_activate(py::object list_widget, py::object callback) const {
         const UiFacade* facade = available("list_on_activate");
         if (facade == nullptr) return false;
@@ -3670,8 +3569,7 @@ public:
         }
         return -1;
     }
-    // ★★ P17-82（接口契约批「本体拖入」，用户 2026-10-09 已拍板）：**本机文件/目录拖到列表上**。
-    //   回调收**本机路径列表**（`list[str]`；与 `drop_zone_on_drop` 同形，便于插件两边共用一段代码）。
+    // 列表接收本机文件或目录拖放，回调收到路径列表。
     bool list_on_drop(py::object list_widget, py::object callback) const {
         const UiFacade* facade = available("list_on_drop");
         if (facade == nullptr) return false;
@@ -3698,7 +3596,7 @@ public:
                              });
         return true;
     }
-    // ── ★★ P16-3a：**多选**（控件下限 #2；1.x 参照 `QListWidget::ExtendedSelection`）────
+    // 列表多选支持。
     void list_set_multi(py::object list_widget, bool on) const {
         if (const UiFacade* facade = available("list_set_multi")) {
             facade->list_set_multi(handle_of(list_widget), on);
@@ -3787,9 +3685,8 @@ public:
         }
         return py::none();
     }
-    // ★★ 唯一允许**跨线程**的入口：worker 在工作线程里跑，收到 `progress(0~100)` / `message(text)`。
-    //   两个 sink 都自带 GIL 获取（工作线程里没有 GIL）；worker 里**不许碰别的 ui.* 方法** ——
-    //   那由 `on_ui_thread()` 兜住（不在 UI 线程 ⇒ 那些方法返回空 + 记账）。
+    // 唯一允许跨线程的入口：worker 在工作线程运行，通过 progress 和 message 回报。
+    // worker 中不得调用其它 ui.* 方法，这些方法在非 UI 线程会返回空并记录日志。
     bool task_run(py::object panel, std::string title, py::object worker) const {
         const UiFacade* facade = available("task_run");
         if (facade == nullptr) return false;
@@ -3833,7 +3730,7 @@ public:
             facade->task_cancel(handle_of(panel));
         }
     }
-    // ★★ P12c-2：任务壳的**回主线程**消息回调（回调里可以碰控件；worker 里不许）
+    // 任务壳消息回调，在 UI 线程执行。
     bool task_on_message(py::object panel, py::object handler) const {
         const UiFacade* facade = available("task_on_message");
         if (facade == nullptr) return false;
@@ -3861,8 +3758,8 @@ public:
         }
         return false;
     }
-    // ★ 发布前清障：把任意线程的回调投到 UI 线程。UI 线程上直接执行（保持同步语义），
-    //   其它线程走宿主 `UiFacade::post`（qApp 上下文）；回调异常只记宿主日志，不穿越 Qt。
+    // 将回调投递到 UI 线程：UI 线程直接执行，其它线程通过宿主 post。
+    // 回调异常只记录日志，不向 Qt 抛出。
     bool post(py::object fn, py::args args) const {
         if (fn.is_none() != 0 || PyCallable_Check(fn.ptr()) == 0) {
             core::log(core::Level::Warn, "[" + owner_ + "] ui.post 的 fn 不是可调用对象");
@@ -3932,7 +3829,7 @@ public:
         return false;
     }
 
-    // ── ★★ P5：重型 L2 第二批（滚动视口 / 可分栏）──────────────────────────────
+    // 滚动视口和可分栏。
     py::object viewport(py::object parent, int min_body_height) const {
         if (const UiFacade* facade = available("viewport")) {
             return wrap(facade->viewport(handle_of(parent), min_body_height));
@@ -3973,7 +3870,7 @@ public:
         return py::none();
     }
 
-    // ── ★★ P15-1a：标签页（fs 页两标签）────────────────────────────────────
+    // 标签页控件。
     py::object tabs(py::object parent) const {
         const UiFacade* facade = available("tabs");
         if (facade == nullptr) return py::none();
@@ -4031,20 +3928,20 @@ public:
         return -1;
     }
 
-    // ── ★★ P6：树（多列 / 懒建 / 展开态 / 过滤计数 / 三态勾选）──────────────────
+    // 树控件：多列、懒建、展开、过滤和三态勾选。
     py::object tree(py::object parent, py::object columns) const {
         if (const UiFacade* facade = available("tree")) {
             return wrap(facade->tree(handle_of(parent), tree_columns_from_python(columns)));
         }
         return py::none();
     }
-    // ★★ P11b-2：换列声明（xml 页切模式要换表头/列宽）
+    // 更新树列声明和列宽。
     void tree_set_columns(py::object tree_widget, py::object columns) const {
         if (const UiFacade* facade = available("tree_set_columns")) {
             facade->tree_set_columns(handle_of(tree_widget), tree_columns_from_python(columns));
         }
     }
-    // ★★ P13：行尾动作（fs 页的 ✕）；回调给**行 key**
+    // 行尾动作回调，参数为行 key。
     bool tree_on_action(py::object tree_widget, std::string mark, py::object callback) const {
         const UiFacade* facade = available("tree_on_action");
         if (facade == nullptr) return false;
@@ -4153,7 +4050,7 @@ public:
         }
         return std::string();
     }
-    // ★L2.5 回调：`on_expand(key)`（懒建）、`on_check(key, checked)`、`on_activate(key)`
+    // 树回调：on_expand、on_check 和 on_activate。
     void tree_on_expand(py::object tree_widget, py::object callback) const {
         const UiFacade* facade = available("tree_on_expand");
         if (facade == nullptr) return;
@@ -4226,7 +4123,7 @@ public:
         });
     }
 
-    // ── ★★ P15-0：fs 页缺口三条 ───────────────────────────────────────────
+    // 文件系统页的补充能力。
     bool entry_on_change(py::object widget, py::object callback) const {
         const UiFacade* facade = available("entry_on_change");
         if (facade == nullptr) return false;
@@ -4275,7 +4172,7 @@ public:
         });
         return true;
     }
-    // ★★ P17-82：**本机文件/目录拖到这棵树上**（与 `list_on_drop` 同一机制、同一份过滤器实现）
+    // 树接收本机文件或目录拖放，与列表拖放使用同一机制。
     bool tree_on_drop(py::object tree_widget, py::object callback) const {
         const UiFacade* facade = available("tree_on_drop");
         if (facade == nullptr) return false;
@@ -4314,15 +4211,9 @@ private:
             return nullptr;
         }
         const UiFacade* facade = ui_facade();
-        // ★★ 线程纪律：门面方法**只许在宿主 UI 线程**上调用（`task_run` 的那两个 sink 是唯一
-        //   例外，它们不走这里）。不在 ⇒ 返回空 + 记账 —— "工作线程里碰 Qt"是最容易崩的一类，
-        //   与其让它随机崩，不如让它**每次都失败得看得见**。
+        // 控件门面只允许在宿主 UI 线程调用；task_run 的两个 sink 是例外。
+        // 跨线程只读白名单中的方法可以在 worker 线程调用，名单定义在 widget_facade.cpp。
         if (facade != nullptr && facade->on_ui_thread && !facade->on_ui_thread()) {
-            // ★★ 2026-10-10（P17-1，审计 05 PLG-01 High）：**跨线程只读白名单**。
-            //   取消谓词是在插件 worker 线程里被同步轮询的（引擎的 `should_stop`/`cancel`
-            //   hook 都在调用线程被调），而修前这里一刀切 ⇒ worker 里读取消位**恒为 false**
-            //   ⇒「取消」关不掉、任务照跑到结束、状态栏还谎报"已取消"。
-            //   白名单口径在 widget_facade.cpp（只读、不碰控件的方法才准进），两个前端共用。
             if (ui_method_worker_safe(method)) return facade;
             core::log(core::Level::Warn,
                       "[" + owner_ + "] 控件门面只许在宿主 UI 线程调用（ui." + method +
@@ -4339,17 +4230,13 @@ private:
     std::string owner_;
 };
 
-// 让 `import xrkit` 能用。走 `sys.modules` 注册而**不**用 `PyImport_AppendInittab`：
-// 后者与 `PyConfig` 初始化路径的交互随版本变（pybind11 的 `PYBIND11_EMBEDDED_MODULE`
-// 也是那条路），这里走一条**确定性**的路：建一个 module 对象塞进 `sys.modules`，
-// 之后插件里 `import xrkit` 直接命中它。
+// 将 xrkit 模块注册到 sys.modules，使插件可以直接 import。
 void ensure_api_module() {
     py::dict modules = py::module_::import("sys").attr("modules");
     if (modules.contains("xrkit")) return;
     py::module_ m = py::reinterpret_steal<py::module_>(PyModule_New("xrkit"));
     m.attr("api_version") = kPyHostApiVersion;
-    // ★ 类型注册**一次性**：`shutdown_python()` 之后不再支持重新起解释器
-    //   （见头文件对 `shutdown_python` 的说明）。
+    // 类型只注册一次；shutdown_python 之后不支持重新启动解释器。
     static bool class_registered = false;
     if (!class_registered) {
         py::class_<PyHost>(m, "Host")
@@ -4376,7 +4263,7 @@ void ensure_api_module() {
             .def("http_download_status", &PyHost::http_download_status, py::arg("job"))
             .def("http_cancel", &PyHost::http_cancel, py::arg("job"))
             .def("system_font_dirs", &PyHost::system_font_dirs)
-            // ★★ P12b：跑外部进程（宿主服务）
+            // 宿主进程服务。
             .def("run_process", &PyHost::run_process, py::arg("options"))
             .def("start_process", &PyHost::start_process, py::arg("options"))
             .def("stop_process", &PyHost::stop_process, py::arg("pid"))
@@ -4387,18 +4274,18 @@ void ensure_api_module() {
         .def("pid", &PyHost::pid)
         .def("capabilities", &PyHost::capabilities);
         py::class_<PyEngine>(m, "Engine")
-            // ★★ 2026-10-26：语言包识别（只读；与 CLI --langpack-scan 同一份引擎实现）
+            // 语言包识别，与 CLI --langpack-scan 共用引擎实现。
             .def("langpack_scan", &PyEngine::langpack_scan, py::arg("root"))
-            // ★★ 2026-10-26（P3 预览）：文本样张 → PPM（配 `ui.image` 显示）
+            // 文本样张输出 PPM，可配合 ui.image 显示。
             .def("font_sample", &PyEngine::font_sample, py::arg("font_path"), py::arg("text"),
                  py::arg("pixel_size"), py::arg("out"))
             .def("font_check", &PyEngine::font_check, py::arg("font_path"))
             .def("font_pack", &PyEngine::font_pack, py::arg("options"))
             .def("font_state_marks", &PyEngine::font_state_marks)
             .def("font_size_slots", &PyEngine::font_size_slots)
-            // ★★ P9a：convert 页那一组（options / hooks 都是 dict；回调进 keepalive）
+            // 编码页方法，options 和 hooks 都使用 dict。
             .def("text_encodings", &PyEngine::text_encodings)
-            // ★★ P17-122：插件侧的确认器注入通道（不抢装；`None` = 卸载）
+            // 编码确认注入；已有确认器时不覆盖，None 表示卸载。
             .def("set_encoding_confirm", &PyEngine::set_encoding_confirm,
                  py::arg("callback") = py::none())
             .def("text_convert_batch", &PyEngine::text_convert_batch, py::arg("options"),
@@ -4410,13 +4297,13 @@ void ensure_api_module() {
             .def("text_write_stats_csv", &PyEngine::text_write_stats_csv, py::arg("path"),
                  py::arg("stats"))
             .def("text_format_duration", &PyEngine::text_format_duration, py::arg("seconds"))
-            // ★★ P10a：text 页那一组（第三页迁移）
+            // 文本页方法。
             .def("text_default_id_prefix", &PyEngine::text_default_id_prefix)
             .def("text_validate_extract", &PyEngine::text_validate_extract, py::arg("request"))
             .def("text_extract_kind", &PyEngine::text_extract_kind, py::arg("dir"))
             .def("text_extract_dir", &PyEngine::text_extract_dir, py::arg("source_dir"),
                  py::arg("target_dir"), py::arg("xml_out_dir"), py::arg("options"))
-            // ★★ P11a：xml 页那一组（第四页迁移）
+            // XML 页方法。
             .def("xml_modes", &PyEngine::xml_modes)
             .def("xml_find_mode", &PyEngine::xml_find_mode, py::arg("key_or_name"))
             .def("text_read_bytes", &PyEngine::text_read_bytes, py::arg("path"),
@@ -4434,11 +4321,11 @@ void ensure_api_module() {
                  py::arg("name_a"), py::arg("name_b"))
             .def("xml_render_csv", &PyEngine::xml_render_csv, py::arg("report"))
             .def("xml_write_csv", &PyEngine::xml_write_csv, py::arg("path"), py::arg("report"))
-            // ★★ P11b：目录对比 + 筛选
+            // 目录比较与筛选。
             .def("xml_compare_dirs", &PyEngine::xml_compare_dirs, py::arg("options"))
             .def("xml_row_matches", &PyEngine::xml_row_matches, py::arg("filter"),
                  py::arg("kind"), py::arg("result"))
-            // ★★ P12a：video 页那一组（第五页迁移）
+            // 视频页方法。
             .def("video_find_ffmpeg", &PyEngine::video_find_ffmpeg, py::arg("app_dir"),
                  py::arg("ffmpeg_path") = "", py::arg("ffprobe_path") = "")
             .def("video_major_version", &PyEngine::video_major_version, py::arg("version_output"))
@@ -4456,7 +4343,7 @@ void ensure_api_module() {
              py::arg("text"), py::arg("file_size_bytes") = -1)
             .def("video_progress_from_line", &PyEngine::video_progress_from_line, py::arg("line"),
                  py::arg("duration_sec"))
-            // ★★ P14-0a：fs 面第一批
+            // 文件系统页方法。
             .def("fs_formats", &PyEngine::fs_formats)
             .def("fs_format_to_db", &PyEngine::fs_format_to_db, py::arg("key"))
             .def("fs_format_is_sqfs", &PyEngine::fs_format_is_sqfs, py::arg("key"))
@@ -4476,7 +4363,7 @@ void ensure_api_module() {
                  py::arg("sources"))
             .def("fs_preview_layout", &PyEngine::fs_preview_layout, py::arg("package_path"),
                  py::arg("entries"))
-            // ★★ P14-0b：fs 面第二批（合并树）
+            // 合并树方法。
             .def("fs_loose_entries", &PyEngine::fs_loose_entries, py::arg("root"))
             .def("fs_sort_sources_by_basename", &PyEngine::fs_sort_sources_by_basename,
                  py::arg("paths"))
@@ -4502,7 +4389,7 @@ void ensure_api_module() {
                  py::arg("handle"))
             .def("fs_tree_find", &PyEngine::fs_tree_find, py::arg("handle"),
                  py::arg("path"))
-            // ★★ P14-0c：fs 面第三批
+            // 文件系统页第三批方法。
             .def("fs_gate_path", &PyEngine::fs_gate_path, py::arg("path"))
             .def("fs_decrypt_output_dir", &PyEngine::fs_decrypt_output_dir)
             .def("fs_package_entries", &PyEngine::fs_package_entries, py::arg("path"),
@@ -4512,19 +4399,19 @@ void ensure_api_module() {
             .def("fs_extract_package", &PyEngine::fs_extract_package, py::arg("image_path"),
                  py::arg("out_root"), py::arg("selection") = "all",
                  py::arg("only") = py::none(), py::arg("db_fallback_key") = "")
-            // ★★ P14-0d：fs 面第四批（封包）
+            // 封包方法。
             .def("fs_pack_squashfs", &PyEngine::fs_pack_squashfs, py::arg("out_path"),
                  py::arg("items"))
             .def("fs_pack_db", &PyEngine::fs_pack_db, py::arg("out_path"), py::arg("items"),
                  py::arg("format_key"))
-            // ★★ P16-1a：统一产物模型（清单/安装/还原）
+            // 产物模型方法：清单、安装和还原。
             .def("pkg_write_manifest", &PyEngine::pkg_write_manifest, py::arg("path"),
                  py::arg("entries"))
             .def("pkg_install", &PyEngine::pkg_install, py::arg("target_root"),
                  py::arg("entries"), py::arg("backup_root") = "")
             .def("pkg_restore", &PyEngine::pkg_restore, py::arg("target_root"),
                  py::arg("backup_root"), py::arg("rels"))
-            // ★★ P16-1c：二进制补丁（表由插件给；二进制字段走 hex 文本）
+            // 二进制补丁方法，二进制字段使用十六进制文本。
             .def("patch_identify", &PyEngine::patch_identify, py::arg("path"), py::arg("sites"))
             .def("patch_apply", &PyEngine::patch_apply, py::arg("src"), py::arg("out"),
                  py::arg("sites"), py::arg("force") = false)
@@ -4547,7 +4434,7 @@ void ensure_api_module() {
                  py::arg("on_toggle") = py::none())
             .def("entry", &PyUi::entry, py::arg("parent") = py::none(), py::arg("textvariable") = "",
                  py::arg("width") = 0, py::arg("show") = false)
-            // ★★ P15-0：输入变化回调（fs 搜索框边打边筛）
+            // 输入变化回调。
             .def("entry_on_change", &PyUi::entry_on_change, py::arg("widget"),
                  py::arg("callback") = py::none())
             .def("text", &PyUi::text, py::arg("parent") = py::none(), py::arg("height") = 0,
@@ -4588,11 +4475,11 @@ void ensure_api_module() {
             .def("copy_text", &PyUi::copy_text, py::arg("text"))
             .def("pick_font", &PyUi::pick_font, py::arg("current"),
                  py::arg("on_picked") = py::none())
-            // ★ P4：重型 L2 第一批（表外无门 —— 能力表判据按这里的名单对账）
+            // 列表和日志视图方法。
             .def("list", &PyUi::list, py::arg("parent") = py::none(), py::arg("row_height") = 0)
             .def("list_self_scrolling", &PyUi::list_self_scrolling, py::arg("parent") = py::none(),
                  py::arg("min_body_height") = 0)
-            // ★★ P16-3c：按钮左键动作菜单（控件下限 #1）
+            // 按钮左键动作菜单。
             .def("button_on_menu", &PyUi::button_on_menu, py::arg("button"), py::arg("items"),
                  py::arg("callback"))
             .def("list_set_row_count", &PyUi::list_set_row_count, py::arg("list"), py::arg("rows"))
@@ -4601,14 +4488,14 @@ void ensure_api_module() {
             .def("list_row_text", &PyUi::list_row_text, py::arg("list"), py::arg("row"))
             .def("list_select_row", &PyUi::list_select_row, py::arg("list"), py::arg("row"))
             .def("list_selected_row", &PyUi::list_selected_row, py::arg("list"))
-            // ★★ P16-3a：多选三名（控件下限 #2）
+            // 列表多选方法。
             .def("list_set_multi", &PyUi::list_set_multi, py::arg("list"), py::arg("on"))
             .def("list_selected_rows", &PyUi::list_selected_rows, py::arg("list"))
             .def("list_set_selected_rows", &PyUi::list_set_selected_rows, py::arg("list"),
                  py::arg("rows") = py::none())
             .def("list_on_activate", &PyUi::list_on_activate, py::arg("list"),
                  py::arg("callback"))
-            // ★★ P17-82：本机文件/目录拖到插件造的 tree/list 上（「本体拖入」）
+            // 列表接收本机文件和目录拖放。
             .def("list_on_drop", &PyUi::list_on_drop, py::arg("list"),
                  py::arg("callback") = py::none())
             .def("list_content_height", &PyUi::list_content_height, py::arg("list"))
@@ -4632,7 +4519,7 @@ void ensure_api_module() {
                  py::arg("handler"))
             .def("on_ui_thread", &PyUi::on_ui_thread)
             .def("post", &PyUi::post, py::arg("fn"))
-            // ★ P5：重型 L2 第二批（滚动视口 / 可分栏）
+            // 滚动视口和可分栏。
             .def("viewport", &PyUi::viewport, py::arg("parent") = py::none(),
                  py::arg("min_body_height") = 0)
             .def("viewport_fit_content", &PyUi::viewport_fit_content, py::arg("body"),
@@ -4654,7 +4541,7 @@ void ensure_api_module() {
                  py::arg("index"))
             .def("split_pane_count", &PyUi::split_pane_count, py::arg("split"))
             .def("split_sash_pos", &PyUi::split_sash_pos, py::arg("split"), py::arg("index"))
-            // ★★ P15-1a：标签页（fs 页两标签）
+            // 标签页控件。
             .def("tabs", &PyUi::tabs, py::arg("parent") = py::none())
             .def("tabs_add_page", &PyUi::tabs_add_page, py::arg("tabs"),
                  py::arg("title"))
@@ -4662,7 +4549,7 @@ void ensure_api_module() {
             .def("tabs_set_current", &PyUi::tabs_set_current, py::arg("tabs"),
                  py::arg("index"))
             .def("tabs_current_index", &PyUi::tabs_current_index, py::arg("tabs"))
-            // ★ P6：树（多列 / 懒建 / 展开态 / 过滤计数 / 三态勾选）
+            // 树控件方法。
             .def("tree", &PyUi::tree, py::arg("parent") = py::none(), py::arg("columns") = py::none())
             .def("tree_set_columns", &PyUi::tree_set_columns, py::arg("tree"),
                  py::arg("columns"))
@@ -4686,7 +4573,7 @@ void ensure_api_module() {
             .def("tree_filter_hits", &PyUi::tree_filter_hits, py::arg("tree"))
             .def("tree_select", &PyUi::tree_select, py::arg("tree"), py::arg("key"))
             .def("tree_selected_key", &PyUi::tree_selected_key, py::arg("tree"))
-            // ★★ P15-0：多选读取（按树序）
+            // 按树顺序读取多选 key。
             .def("tree_selected_keys", &PyUi::tree_selected_keys, py::arg("tree"))
             .def("tree_on_expand", &PyUi::tree_on_expand, py::arg("tree"),
                  py::arg("callback") = py::none())
@@ -4694,18 +4581,18 @@ void ensure_api_module() {
                  py::arg("callback") = py::none())
             .def("tree_on_activate", &PyUi::tree_on_activate, py::arg("tree"),
                  py::arg("callback") = py::none())
-            // ★★ P15-0：点行身体（宿主只报 key）
+            // 点击行主体时只上报 key。
             .def("tree_on_click", &PyUi::tree_on_click, py::arg("tree"),
                  py::arg("callback") = py::none())
-            // ★★ P17-82：本机文件/目录拖到这棵树上（与 list_on_drop 同一机制）
+            // 树接收本机文件和目录拖放。
             .def("tree_on_drop", &PyUi::tree_on_drop, py::arg("tree"),
                  py::arg("callback") = py::none())
-            // ★★ 2026-10-26：P2 三件原语
+            // 基础控件原语。
             .def("set_visible", &PyUi::set_visible, py::arg("widget"), py::arg("visible"))
             .def("destroy", &PyUi::destroy, py::arg("widget"))
             .def("timer", &PyUi::timer, py::arg("parent"), py::arg("interval_ms"),
                  py::arg("callback") = py::none())
-            // ★★ 2026-10-26：P3 图片预览（读不到文件 ⇒ 返回 None，调用侧据此报错）
+            // 图片预览；读取失败时返回 None。
             .def("image", &PyUi::image, py::arg("parent"), py::arg("path"),
                  py::arg("width") = 0, py::arg("height") = 0);
         py::class_<PyServices>(m, "Services")
@@ -4716,15 +4603,15 @@ void ensure_api_module() {
             .def_property_readonly("plugin_file", &PyPluginApi::owner)
             .def_property_readonly("plugin_dir", &PyPluginApi::plugin_dir)
             .def_property_readonly("api_version", [](const PyPluginApi&) { return kPyHostApiVersion; })
-            // ★ P3：控件门面（`api.ui.*`）—— 表外无门，见 py_host.h 与能力表判据
+            // 控件门面 api.ui.*。
             .def_property_readonly("ui", [](const PyPluginApi& api) { return PyUi(api.owner()); })
-            // ★ P7a：引擎调用门面（`api.engine.*`；方案 3，表由样板页反向定义）
+            // 引擎调用门面 api.engine.*。
             .def_property_readonly("engine",
                                    [](const PyPluginApi& api) { return PyEngine(api.owner()); })
-            // ★ P7b：宿主服务门面（`api.host.*`：偏好读写 / exe 目录 / 系统字体目录）
+            // 宿主服务门面 api.host.*。
             .def_property_readonly("host",
                                    [](const PyPluginApi& api) { return PyHost(api.owner()); })
-            // ★ 2026-11-03（用户口径）：跨插件服务**宿主自带**；联网插件提供 net.* 服务
+            // 跨插件服务由宿主提供，联网插件可提供 net.* 服务。
             .def_property_readonly("services",
                                    [](const PyPluginApi& api) { return PyServices(api.owner()); })
             .def("log", [](const PyPluginApi& api, const std::string& message,
@@ -4743,7 +4630,7 @@ void ensure_api_module() {
             .def("register_option", &PyPluginApi::register_option, py::arg("label"),
                  py::arg("choices"), py::arg("callback") = py::none(), py::arg("host") = "fs",
                  py::arg("area") = "top_bar", py::arg("when") = py::none(), py::arg("order") = 0)
-            // ★ P3：插件页 / 面板（控件门面的落点）
+            // 插件页面和面板注册。
             .def("register_panel", &PyPluginApi::register_panel, py::arg("title"),
                  py::arg("builder"), py::arg("host") = "fs", py::arg("area") = "top_bar",
                  py::arg("order") = 0)
@@ -4775,30 +4662,25 @@ void ensure_api_module() {
 
 std::string resolve_python_home(const std::string& explicit_home) {
     if (!explicit_home.empty()) return explicit_home;
-    // ① 环境变量（**不设持久环境变量的规矩**针对的是"跑测试要预置环境"，
-    //    这里是给用户/打包链一个显式入口，缺省为空 ⇒ 行为与不设它完全一致）
+    // ① 显式环境变量。
     const std::string from_env = env_or_empty("XRKIT_PYTHON_HOME");
     if (!from_env.empty()) return from_env;
-    // ② exe 旁的 `python\`：发行包形态（embeddable Python 解压在那里）。
-    //    ★ 必须排在 ③ 之前：发行包在自己的机器上跑时，**包内那份**才是唯一能保证版本一致的。
+    // ② exe 旁的 python 目录：发行包形态，优先于开发态路径。
     const std::filesystem::path bundled =
         xrkit::core::path_from_utf8(xrkit::core::app_dir()) / "python";
     std::error_code ec;
     if (std::filesystem::is_directory(bundled, ec)) {
         return xrkit::core::path_to_utf8(bundled);
     }
-    // ③ **扁平** embed 形态：`python3XX.zip` 就在 exe 旁边（embeddable 包直接解在包根）。
-    //    这条与 ② 都是"发行包自带"，只是落点不同 —— 两种都认，判据就看 zip 在不在。
+    // ③ 扁平 embed 形态：标准库 zip 直接位于 exe 所在目录。
     if (!find_embed_stdlib_zip(xrkit::core::app_dir()).empty()) {
         return xrkit::core::app_dir();
     }
 #ifdef XRKIT_PYTHON_HOME_DEFAULT
-    // ③ 构建期烘焙的开发态 home（构建时那个 Python 安装）。
-    //    为什么必须有它（实测）：嵌入解释器不设 home 时会按**宿主 exe 所在目录**推 prefix，
-    //    于是去 `build/…/tools/cli/Lib` 找标准库 ⇒ `Failed to import encodings module`。
+    // ④ 构建期烘焙的开发态 Python home。
     return std::string(XRKIT_PYTHON_HOME_DEFAULT);
 #else
-    // ④ 都不适用：交给解释器自己找（只有"没烘焙过路径"的构建才会走到这里）
+    // ⑤ 都不可用：交给解释器自行查找。
     return std::string();
 #endif
 }
@@ -4808,20 +4690,9 @@ PyHostStatus init_python(const std::string& home) {
     PyHostStatus& status = status_storage();
     refresh_reason_if_disabled(status);
     if (!status.enabled) return status;
-    // ★★ P17-106（审计 `05 PLG-03`，**用户 2026-10-12 拍板：口径 A「明确拒绝」**）：
-    //   `shutdown_python()` 之后再 `init_python()` 原来**一声不响地往下走** —— 而解释器已经
-    //   `Py_FinalizeEx` 过了、GIL/线程态/注册表残留都没清 ⇒ 得到的是"**半死宿主**"：
-    //   看着初始化成功，实际用起来随时炸（而且炸在下游，最难查）。
-    //   ⇒ 口径：**明确拒绝**，理由写进 `status.reason`（零静默：不许假装成功）。
-    //   ★ 为什么不做"真支持重启"：`Py_FinalizeEx` 之后 pybind11 的类型注册**不可重做**
-    //     （本文件 `:3021` 那句老注释就是这个意思）⇒ 要支持得先把整条注册链改成可重入的，
-    //     那是**产品级重构**，收益与风险不成比例。用户的裁定＝A。
-    //   ★★ **顺序有讲究**（我这里第一版就写错了，门禁当场抓到）：
-    //     **先**判"已经起着吗"（幂等直接返回），**再**判"曾经起过吗"。
-    //     反过来的话，宿主正常活着时再调一次 `init_python()`（`load_python_plugins_from_dir`
-    //     就是不带 home 再调一次）会被当成"重启"**误拒** ⇒ `--py-plugins` 整条链全红。
-    //   ★ 判定用**独立的一位** `ever_initialized`（不是 `status.initialized`：
-    //     后者在 shutdown 后就是 false，正是"看不出来曾经起过"的原因）。
+    // 解释器关闭后不支持重新初始化：pybind11 类型注册不可重做。
+    // 已初始化时直接返回；曾初始化但已关闭时明确拒绝并写入原因。
+    // 使用独立标志 ever_initialized 判断是否曾经启动过。
     if (status.initialized) return status;
     if (status.ever_initialized) {
         status.initialized = false;
@@ -4856,9 +4727,7 @@ PyHostStatus init_python(const std::string& home) {
             return status;
         }
     }
-    // ★★ P2c：裸 embeddable 布局（`<home>/python3XX.zip`）必须**显式给模块搜索路径** ——
-    //   扁平包里标准库是 .zip、扩展模块 .pyd 也在根，CPython 按"标准安装"布局推路径找不到
-    //   ⇒ 只设 home 仍然 `Failed to import encodings module`（本片第一版就是这样红的）。
+    // embeddable 布局需要显式设置模块搜索路径：标准库 zip 和扩展模块都在 home 根目录。
     std::vector<std::string> embed_paths;
     if (!wanted_home.empty()) {
         const std::filesystem::path embed_zip = find_embed_stdlib_zip(wanted_home);
@@ -4866,7 +4735,7 @@ PyHostStatus init_python(const std::string& home) {
             embed_paths.push_back(xrkit::core::path_to_utf8(embed_zip));   // 标准库
             embed_paths.push_back(wanted_home);                            // 根上的 .pyd
             std::error_code dir_ec;
-            for (const char* sub : {"DLLs", "Lib"}) {   // 完整安装形态（有人把 home 指过去）也认
+            for (const char* sub : {"DLLs", "Lib"}) {   // 同时支持完整安装布局
                 const std::filesystem::path dir = xrkit::core::path_from_utf8(wanted_home) / sub;
                 if (std::filesystem::is_directory(dir, dir_ec)) {
                     embed_paths.push_back(xrkit::core::path_to_utf8(dir));
@@ -4894,8 +4763,7 @@ PyHostStatus init_python(const std::string& home) {
     const PyStatus started = Py_InitializeFromConfig(&config);
     PyConfig_Clear(&config);
     if (PyStatus_Exception(started)) {
-        // 零静默：把解释器给的原话留下（err_msg 可能是空 ⇒ 退化成"未给理由"，
-        // 但**绝不**返回一个 initialized=true 的假状态）
+        // 保留解释器的错误信息，绝不返回伪造的初始化成功状态。
         status.initialized = false;
         status.reason = started.err_msg != nullptr ? started.err_msg
                                                    : "Py_InitializeFromConfig 失败（未给理由）";
@@ -4907,8 +4775,7 @@ PyHostStatus init_python(const std::string& home) {
         status.reason = "Py_InitializeFromConfig 没报错，但 Py_IsInitialized() 为假";
         return status;
     }
-    // ★★ P17-106（审计 `05 PLG-03`）：**真起来了才置"曾经起来过"**（失败路径不置，
-    //   否则"起失败一次就永远不许再试"——那是把守卫变成误伤）。
+    // 只有成功启动后才设置 ever_initialized，失败时允许之后重试。
     status.ever_initialized = true;
     status.version = version_from_interpreter();
     status.prefix = py_str_or_empty("base_prefix");
@@ -4918,8 +4785,7 @@ PyHostStatus init_python(const std::string& home) {
     }
     // 把给插件的 `xrkit` 模块先备好（此时 GIL 还在手上）
     ensure_api_module();
-    // ★★ 放开 GIL：主线程一直攥着它的话，工作线程里回调进 Python 会死等。
-    //   （`gil=released` 是门禁 `[python-host]` 步的判据之一：改回"不放"即红。）
+    // 释放 GIL，避免主线程持锁导致工作线程回调进入 Python 时死等。
     main_thread_state() = PyEval_SaveThread();
     status.gil_released = main_thread_state() != nullptr;
 #else
@@ -4933,8 +4799,7 @@ void shutdown_python() {
     PyHostStatus& status = status_storage();
 #ifdef XRKIT_WITH_PYTHON
     if (status.initialized) {
-        // 口径：先确保没有存活的 pybind11 对象（调用方责任，见头文件的线程说明），
-        // 再关解释器；`Py_FinalizeEx` 的返回值如实反映出来。
+        // 关闭解释器前先确保没有存活的 pybind11 对象，并记录 Py_FinalizeEx 的结果。
         if (status.gil_released) {
             PyEval_RestoreThread(main_thread_state());
             main_thread_state() = nullptr;
@@ -4965,9 +4830,7 @@ PyHostStatus python_status() {
     return status;
 }
 
-// ★★ C-04（第三方只读审计 2026-10-18）：**一行一条记录**是机器协议，`reason` 必须先折行。
-//   实现放在这里（而不是 report 里内联）：①只有一个地方洗这件事；②自检可以直接调它做
-//   "多行输入 ⇒ 单行输出"的真判据（不是 grep 源码）。
+// 将多行 reason 折叠为一行，保证一行一条记录的机器协议。
 std::string py_host_one_line(const std::string& text) {
     std::string out;
     out.reserve(text.size());
@@ -4996,7 +4859,7 @@ std::string python_host_report() {
            " api=" + std::to_string(status.api_version) +
            " home=" + (status.home.empty() ? "-" : status.home) +
            " prefix=" + (status.prefix.empty() ? "-" : status.prefix) +
-           // ★ C-04：`reason` 是唯一可能带换行的字段（traceback / err_msg）⇒ 折成一行。
+           // reason 可能包含换行，需要折成一行。
            " reason=" + py_host_one_line(status.reason);
 }
 
@@ -5009,11 +4872,9 @@ bool is_plugin_py_name(const std::string& filename) {
     return lower.size() > 3 && lower.compare(lower.size() - 3, 3, ".py") == 0;
 }
 
-// ── P2b：从目录加载 Python 插件 ──────────────────────────────────────────────
-// ★★ P7d：真正干活的实现 —— 公共入口与 `--py-plugin-call` 探针**共用这一份**。
-//   `modules_out` 非空时把 (owner, module) 交出来：探针要按 owner 找插件的无界面入口，
-//   而加载器**有意不把模块放进 `sys.modules`**（插件之间不许靠 import 互相串）⇒
-//   探针没法靠模块名去 `sys.modules` 里找（实测取证：`modules=` 是空的）。
+// 从目录加载 Python 插件。
+// modules_out 非空时返回 (owner, module)，供 --py-plugin-call 探针使用；
+// 插件模块不会放入 sys.modules。
 namespace {
 namespace disabled_detail {
 std::mutex& mutex() {
@@ -5096,9 +4957,8 @@ std::vector<RegistrationError> load_python_plugins_impl(
     const auto is_dir_plugin = [&root](const std::string& file) {
         return xrkit::core::path_from_utf8(file).parent_path() != root;
     };
-    // ★ 2026-11-10（独立插件管理器）：按 `<dir>/plugins.disabled` 在 **import 之前**跳过。
-    //   坏插件根本不会执行 ⇒ 管理器把它禁用后，宿主下一次启动不会被它拖死。
-    //   H4：被禁用的入口也要登记进导入守卫（否则插件根在 sys.path 上，别人仍能 import 到它）。
+    // 根据 plugins.disabled 在导入前跳过被禁用的插件。
+    // 被禁用的入口仍登记到导入守卫，避免从 sys.path 被间接导入。
     [[maybe_unused]] const std::vector<std::string> all_files = files;
     {
         const std::vector<DisabledPluginEntry> disabled_entries = read_disabled_plugins(dir);
@@ -5142,10 +5002,9 @@ std::vector<RegistrationError> load_python_plugins_impl(
     ensure_api_module();
     py::object import_module = py::module_::import("importlib").attr("import_module");
 
-    // ★★ 2026-11-09（用户口径）：**缺前置的插件自动禁用**。两遍加载：
-    //   ① 全部 import、收 `PLUGIN_INFO` 清单（不 register —— 依赖可能声明在后面才加载的文件上）；
-    //   ② 按 `depends`（id + 版本范围）递归解析（provides/replaces 也认），缺/不满足/链上有禁用 ⇒ 禁用；
-    //   ③ 只对启用的插件调 `register(api)`，失败仍按 owner 回滚（旧口径不变）。
+    // 缺少依赖的插件自动禁用。分两步：
+    // ① 导入全部插件并读取 PLUGIN_INFO；
+    // ② 解析 depends/provides/replaces，只注册依赖满足的插件。
     struct Manifest {
         std::string owner;
         std::string path;
@@ -5156,7 +5015,7 @@ std::vector<RegistrationError> load_python_plugins_impl(
         std::vector<std::pair<std::string, std::string>> depends;
         std::vector<std::string> provides;
         std::vector<std::string> replaces;
-        std::vector<std::string> service_requires;   // ★ P1-6：PLUGIN_INFO.requires（服务名）
+        std::vector<std::string> service_requires;   // PLUGIN_INFO.requires 中的服务名
         std::string module_name;                      // H4：入口对应的顶层模块名
         std::vector<std::string> modules;             // 加载期从插件目录导入的模块（卸载时清）
         py::object module;
@@ -5717,7 +5576,7 @@ def _xrkit_install(gate):
                 if (wanted > kPyHostApiVersion) {
                     throw std::runtime_error(
                         "插件要求插件 API v" + std::to_string(wanted) + "，而本宿主只到 v" +
-                        std::to_string(kPyHostApiVersion) + "（拒绝加载：请升级宿主或改用旧接口）");
+                        std::to_string(kPyHostApiVersion) + "（拒绝加载：请升级宿主或改用兼容接口）");
                 }
             }
             if (py::hasattr(module, "PLUGIN_INFO") != 0) {
@@ -5926,8 +5785,7 @@ def _xrkit_install(gate):
         plugin::trace_event("load", "file=" + m.owner + " ret=ok");
     }
 
-    // ★ 2026-11-10（P1-6，契约 §7.5）：`requires`（跨插件服务）在**加载完成后**检查一次；
-    //   没有提供者 ⇒ 一条可见 Warn（不阻塞加载；服务调用时仍会再报一次"没有提供者"）。
+    // 加载完成后检查 requires 中的跨插件服务；缺少提供者时记录警告，不阻塞加载。
     for (std::size_t i = 0; i < manifests.size(); ++i) {
         const Manifest& m = manifests[i];
         if (!m.failure.empty() || state[i] != 1) continue;
@@ -5956,11 +5814,8 @@ size_t loaded_python_plugin_count() {
 #endif
 }
 
-// 插件日志缓冲（诊断用；探针/自检读它证明"插件日志通道真的通"）。
-// ★ 不放进 `PyHostStatus`：它不是"宿主状态"，而是**每次加载/回调都可能多出来的行**。
-// ★★ P17-98（审计 `05 PLG-08`）：**写侧的唯一入口**在文件开头（`append_plugin_log_line`，带锁 + 上限），
-//   这里是**读+清空**（同一把锁里 swap 出来再返回）。两个函数以外**不许**直接碰那个 vector
-//   （判据见 `tests/check_plugin_log_thread_safety.py`）。
+// 插件日志缓冲，供探针和自检使用。
+// 写入通过 append_plugin_log_line，读取和清空通过本函数，共用同一把锁。
 std::vector<std::string> take_python_log_lines() {
     std::vector<std::string> out;
 #ifdef XRKIT_WITH_PYTHON
@@ -5973,8 +5828,7 @@ std::vector<std::string> take_python_log_lines() {
 // ── 宿主探针的唯一实现（CLI 与 GUI exe 共用；见头文件）──────────────────────────
 namespace {
 
-// 键值协议**一行一条**：Python 异常的 traceback 是多行的，直接打会把 `plugin=` 之后的内容
-// 跳行、解析器只能猜 ⇒ 折成 ` ⏎ `（口径同 `--shot` 的 `LBL` 行）。
+// 键值协议一行一条；多行 traceback 折成单行，保证可解析。
 std::string one_line(const std::string& text) {
     std::string out = text;
     for (size_t at = out.find('\n'); at != std::string::npos; at = out.find('\n', at)) {
@@ -6055,8 +5909,7 @@ int run_python_host_probe(const std::vector<std::string>& args, const LineSink& 
             want_plugin_call = true;
             continue;
         }
-        // ★ P9b：显式选插件（`--plugin <文件名>`）—— 插件目录里不止一枚时必须用它，
-        //   否则"第一个导出 headless 的"一改就会静默换掉判据对象。
+        // --plugin 用于显式选择插件；目录中有多个插件时应指定它。
         if (want_plugin_call && a == "--plugin" && i + 1 < args.size()) {
             want_plugin_call_plugin = args[++i];
             continue;
@@ -6085,9 +5938,7 @@ int run_python_host_probe(const std::vector<std::string>& args, const LineSink& 
 
 #ifdef XRKIT_WITH_PYTHON
     if (want_scan) {
-        // ★ 2026-11-10（独立插件管理器）：**纯静态清单扫描** —— 只 ast.parse，
-        //   **绝不 import/执行插件**。坏插件（顶层就 raise/死循环）也能被列出来，
-        //   管理器据此决定禁用谁；宿主不需要参与。
+        // 静态清单扫描：只做 ast.parse，不导入或执行插件。
         const std::string plugin_dir = dir.empty() ? (xrkit::core::app_dir() + "/plugins") : dir;
         const PyHostStatus host = init_python(home);
         emit(std::string("PYPLUGINSCAN host=") +
@@ -6205,9 +6056,7 @@ def _scan(dir_path):
     }
 
     if (want_ui) {
-        // ★★ P3 **能力表探针**：把 `xrkit` 模块里**实际暴露**的名字逐条打出来 ——
-        //   判据（`tests/check_ui_capability_table.py`）拿它与**预期表**逐条对账，
-        //   **多一个就红**（规格 §二「能力表：表外无门，静态判红」）。
+        // 能力表探针：输出 xrkit 实际暴露的方法名，供能力表检查对账。
         const PyHostStatus host = init_python(home);
         if (!host.initialized) {
             emit("UIFACADE host=failed reason=" + one_line(host.reason));
@@ -6254,11 +6103,8 @@ def _scan(dir_path):
         return initialized ? 0 : 1;
     }
 
-    // ★★ P7d：`--py-plugin-call <目录> <json>` —— **无界面调用插件的非 UI 入口**。
-    //   契约：插件导出模块级 `headless(api, args)`（args 是 JSON 解析出来的 dict），
-    //   返回值用 `json.dumps` 打成一行交回来。样板页的"产物逐字节一致"就靠这条通道判
-    //   （门禁里不能开 GUI）。`api.ui.*` 在这条路上不可用（没有界面），`api.engine.*` /
-    //   `api.host.*` 可用。
+    // --py-plugin-call：无界面调用插件的 headless(api, args) 入口。
+    // args 来自 JSON，返回值使用 json.dumps 输出；api.ui 不可用。
     if (want_plugin_call) {
         const std::string call_dir = dir.empty() ? (xrkit::core::app_dir() + "/plugins") : dir;
         const PyHostStatus call_host = init_python(home);
@@ -6270,13 +6116,10 @@ def _scan(dir_path):
             emit("PYPLUGINCALL error reason=解释器起不来：" + one_line(call_host.reason));
             return 1;
         }
-        // ★ 这里**不能**套 `gil_scoped_acquire`：宿主 `init_python()` 用 `PyEval_SaveThread()`
-        //   放开了 GIL，而 `load_python_plugins_from_dir()` 自己会取（与 `--py-plugins` 同口径）。
-        //   外面再套一层 = 两套记账（`PyEval_SaveThread` 与 pybind11 的 `PyGILState_Ensure`）
-        //   叠加 ⇒ 访问违例（本批实测：三个探针插件全崩 0xC0000005）。GIL 在下面**只取一次**。
+        // 这里不能额外获取 GIL：init_python 已经释放 GIL，加载器自己会获取。
         Registry call_registry;
         PyLoadSummary call_summary;
-        // ★ 用**内部实现**多要一份"导入出来的模块"（加载器有意不放进 sys.modules）
+        // 使用内部实现取得已导入的模块，因为加载器不把它们放入 sys.modules。
         std::vector<std::pair<std::string, py::object>> call_modules;
         const std::vector<RegistrationError> call_errors =
             load_python_plugins_impl(call_dir, call_registry, &call_summary, &call_modules);
@@ -6287,11 +6130,9 @@ def _scan(dir_path):
             emit("PYPLUGINCALL error reason=目录里没有可加载的插件（" + one_line(call_dir) + "）");
             return 1;
         }
-        // ★ GIL：**只取一次**，且是在加载器返回之后（见上面的注释 —— 嵌套会崩）。
+        // GIL 只获取一次，且在加载器返回之后。
         py::gil_scoped_acquire call_acquire;
-        // 找**导出 headless 的那个插件**：遍历加载器交出来的模块表（加载序与注册一致）。
-        //   ★ 不去查 `sys.modules`：加载器**有意不把插件模块放进去**（插件之间不许靠 import 互相串）
-        //     —— 本批实测：`sys.modules` 里一个 `xrkit_plugin_*` 都没有。
+        // 从加载器返回的模块表中查找导出 headless 的插件，不查询 sys.modules。
         py::object entry;
         std::string entry_name;
         for (const auto& loaded : call_modules) {
@@ -6305,20 +6146,16 @@ def _scan(dir_path):
             entry_name = loaded.first;
             break;
         }
-        // ★★ 判"没找到"必须用 `!entry`（**空** pybind11 对象），不能用 `entry.is_none()`：
-        //   后者比的是 `m_ptr == Py_None`，对空指针返回 **false** ⇒ 判据放过 ⇒ 后面
-        //   `entry(api, args)` 调了个空指针 ⇒ 0xC0000005（本批实测：三个探针插件全崩，
-        //   而且崩点看着像在插件里 —— 其实是这一行判据的锅）。
+        // 判断未找到必须使用 !entry，不能用 is_none()。
         if (!entry) {
-            // ★ 报账要**可诊断**：把"加载器交出来的插件"打出来（本批定位这条路径就靠它 ——
-            //   光说一句"没有导出"什么也查不出来）。
+            // 输出加载器返回的插件列表，便于定位问题。
             std::string loaded_names;
             for (const auto& loaded : call_modules) loaded_names += loaded.first + " ";
             emit("PYPLUGINCALL error reason=目录里没有插件导出 headless(api, args) loaded=" +
                  one_line(loaded_names) +
                  (want_plugin_call_plugin.empty() ? std::string()
                                                   : "（点名要：" + want_plugin_call_plugin + "）"));
-            call_modules.clear();   // ★ 释放 Python 引用**必须在持锁时**（见文件头那条）
+            call_modules.clear();   // 释放 Python 引用必须在持有 GIL 时进行
             return 1;
         }
         py::object args;
@@ -6347,8 +6184,7 @@ def _scan(dir_path):
         for (const std::string& line : take_python_log_lines()) {
             emit("PYPLUGINCALL log " + one_line(line));
         }
-        // ★★ **释放模块引用要在持锁时做**：`call_modules` 里是 `py::object`，若在 GIL 之外析构
-        //   （函数返回时）就是访问违例 —— 本批实测：crash 在"调用成功之后"，看着像巧合。
+        // 释放模块引用必须在持有 GIL 时进行，避免析构时访问违例。
         call_modules.clear();
         return 0;
     }
@@ -6385,11 +6221,11 @@ def _scan(dir_path):
     }
     for (const RegistrationError& e : errors) {
         emit("PYPLUGINS error plugin=" + e.plugin + " reason=" + one_line(e.message));
-        // ★ 回滚判据的可见面：坏插件这次注册进表的东西**必须为 0**（按 owner 逐容器报账）。
+        // 输出回滚后残留的注册数量，正常情况下应为 0。
         emit("PYPLUGINS residue plugin=" + e.plugin +
              " value=" + std::to_string(registry.residue_for(e.plugin).registrations()));
     }
-    // ★ 2026-11-09：缺前置被自动禁用的插件（插件管理器读这几行；零静默）。
+    // 输出因缺少依赖而自动禁用的插件。
     {
         const std::vector<PluginDisabledInfo> disabled = disabled_python_plugins();
         emit("PYPLUGINS disabled=" + std::to_string(disabled.size()));
@@ -6404,9 +6240,8 @@ def _scan(dir_path):
                  " missing=" + one_line(missing));
         }
     }
-    // ★ 2026-11-03（审计）：`--py-plugins` 输出每个插件的 provides/requires/imports ——
-    //   **用 ast 静态读 PLUGIN_INFO 字面量，不 import 插件**（import 会执行顶层代码 = P-16-2a 旧病）。
-    //   拼接/判空全部在 Python 侧做完，C++ 只读字符串（修：早前在 C++ 里迭代 py::object 会 0xC0000409）。
+    // --py-plugins 输出每个插件的 provides、requires 和 imports。
+    // 使用 ast 静态读取 PLUGIN_INFO，不导入插件。
     std::vector<std::string> lines_out;
     {
         py::gil_scoped_acquire gil;

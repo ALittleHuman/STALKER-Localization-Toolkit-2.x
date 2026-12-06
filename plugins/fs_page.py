@@ -2,36 +2,23 @@
 # NON-PRODUCT-FIXTURE: 本文件是**插件 API 能力验证夹具**（非产品）——产品实现是 C++ 内置六页；不许当第二真源（P17-81）
 """**第六页迁移：文件系统**（原 C++ `fs_page` 的插件版）。
 
-口径逐条照 C++ 页与用户历轮反馈（别自己加戏）：
-  · ★**两标签**「解包 / 封包」—— 用户 2026-09-29 原话：「其实之前的设计可以，但是
-    **上面解包和下面封包分两个标签**就没问题了。」（`ui.tabs` 为此专门补的门面能力）
-  · 解包页＝**页级一行**（格式下拉 + 格式说明 + 「解包到」+ 选择…/打开；整行是拖放区）
-    + **左右分栏**（左＝包列表三列树「包/大小/✕」，右＝条目树三列「包内条目/大小/来源」）；
-  · 包列表：`加包`（右键菜单两模式：选包文件…/选文件夹…）· `全选`（**选中而非勾选**
-    —— 用户 2026-10-01「全选包，功能是选中而非勾选。」）· `加载选中` · `取消加载` · `清空`
-    + 计数；**行尾 ✕ = 摘源**（用户：「移除这个按钮也可以优化掉，在包的条目后面增加一个叉叉按钮。」）；
-  · 条目树：**懒建** + **三态勾选**（勾/取消向下传播 + 向上重算）+ **搜索**（边打边筛）+
-    `包内全选` / `包内全不选` + 计数；★用户 2026-09-29：「文件夹要双击才能打开，改成单击」
-    「单个文件要点框才能勾选，改成点击条目就能勾选」⇒ 走 `tree_on_click`（宿主只报行 key，
-    语义在这里：有子 ⇒ 展开/折叠；可勾 ⇒ 切勾选）；
-  · 条目路径＝**解包产物的预览**（`fs_preview_layout`；用户 2026-10-03 原话：
-    「这是一个解包的工具，而右边罗列的是包的内容，换句话说**就是解包产物的预览**。」）；
-  · 解包：`解包选中` / `批量解包`；落点走引擎（`fs_plan_unpack_targets` / `fs_unpack_target_dir`）；
-    ★**覆盖必须可见**（`overwritten_count` 要报出来 —— 用户报过"一次把 3.9 万个文件盖在模组目录"）；
-  · 封包页＝格式（**跳过 auto**）+ 输出 + 选择… + 封包；`＋文件` / `＋目录` / `移除` / `清空` + 计数；
-    ★**名字改写台账必须逐条显示**（cp1251 表示不了的字符会被顶替成 `?`；用户口径
-    「不需要支持中文名，但**必须看得见**改了哪些」）；
-  · ★**任务壳无取消**：用户 2026-10-06 原话「封包和字库的取消，在这里本质是完全没有的，
-    故直接删除即可。」⇒ `task_panel(None, False)`（连取消按钮都不创建）；
-  · 解密闸门：`fs_gate_path`（该读哪个路径）+ `fs_decrypt_output_dir`（落点两边同源）。
+界面与内置 C++ 页保持一致：
+  · 使用「解包」「封包」两个标签。
+  · 解包页包含页级一行（格式下拉、格式说明、解包到、选择与打开，整行可拖放）
+    以及左右分栏：左侧包列表显示包名、大小和移除按钮，右侧条目树显示条目、大小和来源。
+  · 包列表支持加包、全选（选中而非勾选）、加载选中、取消加载、清空与计数；
+    行尾 ✕ 用于移除来源。
+  · 条目树惰性创建，支持三态勾选、搜索、包内全选与全不选；
+    单击有子节点的行展开或折叠，单击可勾选行切换勾选状态。
+  · 条目路径展示解包产物预览。
+  · 解包提供解包选中与批量解包，落点由引擎计算，覆盖已有文件必须报告。
+  · 封包页提供格式（不含 auto）、输出、选择、打包，以及添加文件、添加目录、移除、清空与计数；
+    文件名改写台账必须逐条显示。
+  · 任务壳不提供取消按钮。
+  · 解密通过 fs_gate_path 与 fs_decrypt_output_dir 统一路径。
 
-如实登记的**形态差异**（功能等价、形态不同，不假装一致）：
-  ① 「加包」的两种模式走 **`button_on_menu`（左键动作菜单）** —— 与内置页同形态
-     （P16-3c 补的门面能力；修前门面只有右键 `context_menu`，插件只能拿右键代偿）；
-  ② 页级行与两个工具行的**拖放**由 `drop_zone` 容器接住（C++ 页是把过滤器挂在既有控件上）；
-  ③ 封包待打包列表用 `ui.list` **多选**（P16-3a 起门面有 `list_set_multi`；
-     「移除」按 `ui.list_selected_rows()` 全删）—— 与 C++ 页的 `QListWidget` 多选**同级**；
-  ④ 「解包选中/批量解包」放在页内一行（C++ 页在贴底操作栏）。
+形态差异：加包菜单使用 button_on_menu；拖放由 drop_zone 容器接收；
+封包列表使用 ui.list 多选；解包按钮位于页内一行。
 
 注册：**新 id `fs_py` + 显式 `replaces="fs"`**，标签仍显示原名「文件系统」。
 """
@@ -67,10 +54,8 @@ def list_sources(args):
 def collect_entries(engine, kind, path, db_fallback_key):
     """读一个源的条目表（包 ⇒ 过闸门；目录 ⇒ 散装）。返回 (entries, error, truncated_reason)。
 
-    ★★ P17-134（复审计 09 分册 ③）：第三个返回值是**截断理由**（空串＝没截断）。
-    修前这里只回 `(entries, error)` —— 而引擎早把「到上限」从 `error` 移到 `truncated`
-    ⇒ 截断**从来没被读过**，从"误报失败"退化成**完全静默**。
-    ★ 口径：`error` 非空＝**没读成**；`truncated_reason` 非空＝**读成了但表是截断的**（不是失败）。
+    第三个返回值是截断理由，空串表示未截断。
+    error 非空表示读取失败；truncated_reason 非空表示读取成功但条目表被截断。
     """
     gate = engine.fs_gate_path(path)
     if not gate["ok"]:
@@ -156,7 +141,7 @@ def register(api):
     pack_choices = [(row["key"], row["label"]) for row in formats if not row["is_auto"]]
 
     def build():
-        # ★ 状态（界面唯一一份真值）
+        # 界面状态，作为唯一数据源
         sources = []          # [{"key","kind","path","entries":[..],"checked":[..]}]
         merged = [None]       # 当前合并树句柄（int）
         rows = []             # `fs_tree_flatten` 的快照（懒建要用）
@@ -171,10 +156,10 @@ def register(api):
         if not tabs or not page_unpack or not page_pack:
             api.log("fs_py：宿主没有标签页能力 ⇒ 页面不完整（能力缺失要能被看见）")
 
-        # ── 通用：状态标签 / 日志 / 任务壳（★无取消）────────────────────────
+        # 通用状态标签、日志与无取消的任务壳
         status = ui.label(None, "就绪")
         log = ui.log_view(None, 6)
-        panel = ui.task_panel(None, False)      # ★ 封包与字库页**无取消**
+        panel = ui.task_panel(None, False)      # 封包与字库页不提供取消
         ui.task_on_message(panel, lambda text: ui.log_view_append(log, text))
 
         # ══ 解包页 ══════════════════════════════════════════════════════════
@@ -212,10 +197,7 @@ def register(api):
         right = ui.split_add_pane(split, 360)
 
         package_count = ui.label(left, "包 0")
-        # ★ P16-2a：列声明是**序列的序列**（`[["列名", 宽], …]`，见 py_host 的
-        #   `tree_columns_from_python`）—— 修前这里传的是 dict 列表，
-        #   而六页插件的 `build()` 在**包内自检**里第一次真跑 ⇒ pybind 报
-        #   「TypeError: dict is not a sequence」⇒ 包内自检 13 条红。
+        # 列声明必须是序列的序列，如 [["列名", 宽], ...]
         package_tree = ui.tree(left, [["包", 0], ["大小", 90], ["", 48]])
         entry_count = ui.label(right, "条目 0")
         search = ui.entry(right, "", 30)
@@ -285,7 +267,7 @@ def register(api):
             ui.set_text(package_count, "包 %d" % len(sources))
 
         def rebuild_merged():
-            """合并树重建（★勾选态**快照 → 回灌**：不存就"用户勾过的全没了"）。"""
+            """重建合并树，并在重建前快照勾选状态、重建后回灌。"""
             snapshot = []
             for source in sources:
                 source["checked"] = list(source["checked"])
@@ -311,7 +293,7 @@ def register(api):
                     if error:
                         say(log, status, "散装目录读不出：%s（%s）" % (path, error))
                     else:
-                        # ★ P17-134：**截断要说出来**（不是失败，但绝不能静默）
+                        # 截断不是失败，但必须报告
                         if trunc:
                             say(log, status, "散装目录条目表**被截断**（仍加载）：%s —— %s"
                                 % (path, trunc))
@@ -373,7 +355,7 @@ def register(api):
             say(log, status, "已取消加载 %d 个源" % len(selected_sources()))
 
         def select_all():
-            # ★ 用户口径：「全选包，功能是**选中**而非勾选。」
+            # 全选只选中包列表行，不改变勾选状态
             keys = [source["key"] for source in sources]
             for key in keys:
                 ui.tree_select(package_tree, key)
@@ -389,8 +371,7 @@ def register(api):
             say(log, status, "已清空")
 
         def add_menu(index):
-            # ★ P16-3c：**「加包」按钮的左键动作菜单**（`button_on_menu` 回调给**下标**）——
-            #   与内置 FS 页同形态（`pages/fs_page.cpp:586-597`：左键弹 QMenu 二选一）。
+            # 加包按钮的左键动作菜单，回调参数为菜单下标
             pick_for_add("选文件夹…" if index == 1 else "选包文件…")
 
         # 列表上的右键入口**保留**（挂 label 版 lambda；别挂吃下标的 `add_menu`）
@@ -408,8 +389,7 @@ def register(api):
                 load_paths([picked])
 
         add_button = ui.button(left, "加包", None)
-        # ★ P16-3c：返回值**不许丢**（门禁 `plugin-facade-ret`：这类「成没成」型的返回值
-        #   丢弃就是「失败静默」）⇒ 没装上要当场说出来。
+        # 检查安装结果，失败时立即报告，不能丢弃返回值
         if not ui.button_on_menu(add_button, ["选包文件…", "选文件夹…"], add_menu):
             say(log, status, '「加包」的左键菜单没装上（门面缺 button_on_menu？）')
         ui.button(left, "全选", select_all)
@@ -435,7 +415,7 @@ def register(api):
                         (len(rows), ui.tree_filter_hits(entry_tree)))
 
         def on_entry_click(key):
-            # ★ 用户口径：文件夹单击＝展开/折叠；文件点条目身体＝切勾选
+            # 单击文件夹展开或折叠，单击文件切换勾选
             checked = ui.tree_checked(entry_tree, key)
             ui.tree_set_checked(entry_tree, key, not checked)
             sync_checked_from_tree()
@@ -496,8 +476,8 @@ def register(api):
                              (os.path.basename(item["image"]), item["target"],
                               got["files_written"], got["dirs_created"], got["bytes_written"])]
                     if got["overwritten_count"]:
-                        # ★ 覆盖必须可见（用户报过"3.9 万个文件被盖"）
-                        lines.append("★ 覆盖了已存在的文件 %d 个（逐条见 CLI/日志）" %
+                        # 覆盖已有文件必须报告数量
+                        lines.append("覆盖了已存在的文件 %d 个（逐条见 CLI/日志）" %
                                      got["overwritten_count"])
                     if got["failure_count"]:
                         lines.append("失败 %d 项：%s" % (got["failure_count"],
@@ -527,8 +507,7 @@ def register(api):
         pack_items = []          # [{"path","source_path","is_dir"}]
         pack_count = ui.label(page_pack, "待打包 0")
         pack_list = ui.list(page_pack, 20)
-        # ★★ P16-3a（控件下限 #2）：**待打包列表开多选** —— 与 C++ 页的 `QListWidget` 多选同级
-        #   （单击＝单选 / Ctrl+单击＝切换 / Shift+单击＝区间）；「移除」按**全部选中行**删。
+        # 待打包列表启用多选，移除操作按全部选中行处理
         ui.list_set_multi(pack_list, True)
 
         def pack_key():
@@ -572,7 +551,7 @@ def register(api):
                 (len(got["items"]), got["skipped_outside_base"], got["skipped_package_files"]))
 
         def remove_pack_selected():
-            # ★ P16-3a：按**全部选中行**删（倒序删，免得前面的删除把后面的下标挪歪）
+            # 按选中行倒序删除，避免下标偏移
             rows = sorted(ui.list_selected_rows(pack_list) or [], reverse=True)
             if not rows:
                 say(log, status, "请先在待打包列表里点一行（多选：Ctrl+单击 / Shift+单击）")
@@ -626,7 +605,7 @@ def register(api):
                                 (key, got["item_count"], got["file_size"], out))
                     else:
                         message("封包失败（%s）：%s" % (key, got["error"] or "(无理由)"))
-                    # ★ 名字改写台账**必须逐条显示**（零静默）
+                    # 名字改写台账必须逐条显示
                     if got["rewrites"]:
                         message("警告：%d 个条目名被改写（cp1251 表示不了的字符顶替成 '?'）" %
                                 len(got["rewrites"]))

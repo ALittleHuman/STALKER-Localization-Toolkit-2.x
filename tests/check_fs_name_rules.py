@@ -1,17 +1,12 @@
 # -*- coding: utf-8 -*-
-"""**名字合法性**判据（hotfix-1：R10 / R20 / R15）。
+"""名字合法性判据。
 
-锁三件事
---------
-A 静态：`src/engine/fs/name_check.h` 是**唯一一份**判定，parser 与落盘层**都调它**
-   （修前：NUL/控制字符三层都不查；保留名只在 `write_file_atomic` 的**叶子**上查）。
-B 行为①（控制字符，走落盘层）：造一个真名叫 `a\\x01b.txt` 的文件 → 打成 sqfs → 解包**必须被拒**，
-   拒因点名"控制字符"；同一张镜像里**合法**的那一条仍要能解出来（防"一刀切全拒"）。
-C 行为②（保留设备名，走 parser）：把镜像里的 `abc.txt` **逐字节改成 `CON.txt`** → 解包**必须被拒**，
-   拒因点名"保留设备名"；**未打补丁的同一张镜像必须成功**（基线，防"恒红"）。
-D 静态：slink 必须报"不支持的条目类型"（`kTypeSlink` 分支存在），不再当普通文件读。
+name_check.h 为唯一判定，parser 与落盘层共用。
+控制字符文件名必须拒绝并点名原因，合法条目仍可解出；
+保留设备名经由 parser 拒绝，未修改镜像作为基线成功；
+slink 必须报告不支持的条目类型。
 
-退出码：0=绿 / 1=红 / 2=缺 CLI 产物。
+退出码 0=通过，1=失败，2=缺 CLI 产物。
 """
 from __future__ import annotations
 
@@ -73,9 +68,8 @@ def main() -> int:
         check("kTypeSlink" in parser_text and "不支持的条目类型" in parser_text,
               "parser 对 slink 明确报「不支持的条目类型」（R15）")
 
-    # ★ 造夹具的难点：**Windows 不允许创建**含控制字符/保留名的真实文件（OSError 22 / 设备名），
-    #   所以行为面走"**逐字节改镜像里的名字**"——同名同长度覆盖，镜像其余字节一个不动。
-    #   这同时把 parser 与落盘层都跑到（两层共用 `name_check`，正是本批的目的）。
+    # Windows 不允许创建含控制字符或保留名的文件，
+    # 因此逐字节修改镜像中的同名条目，可同时覆盖 parser 与落盘层。
     tmp = Path(tempfile.mkdtemp(prefix="fsname_", dir=str(ROOT / "build")))
     try:
         stage = tmp / "stage"
@@ -94,7 +88,7 @@ def main() -> int:
         # 基线：未改名的镜像必须能完整解包（防"恒红"）
         out_base = tmp / "out_base"
         rc_b, out_b = run(["--unpack-package", str(image), str(out_base)])
-        # ★ 落点可能多一层"包名壳"（本夹具不自带壳 ⇒ 解到 `<out>/base/…`）⇒ 递归找，不假设层级。
+        # 落点可能包含包名层级，递归查找而不假设固定层级
         def find_out(root: Path, name: str):
             for cand in root.rglob(name):
                 return cand

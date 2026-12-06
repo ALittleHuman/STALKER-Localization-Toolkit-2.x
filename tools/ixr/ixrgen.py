@@ -2,11 +2,11 @@
 # -*- coding: utf-8 -*-
 """IX-Ray 语言包生成器（外部助手，纯 fonttools）—— v0.3。
 
-v0.3（2026-10-27）新增：
-  · `--langs rus,eng` / `--all-langs`：一次为多个语言各出一份包（需 `--split-output`，
-    否则拒绝 —— 多语言写到同一目录会互相覆盖）。
+v0.3 新增：
+  · --langs rus,eng / --all-langs：一次为多个语言各出一份包，需配合 --split-output，
+    否则拒绝，避免多语言写入同一目录。
 
-既有口径（`12_规划_语言包识别与分部位字体.md` §五 + 用户 2026-10-26）：
+既有口径（`12_规划_语言包识别与分部位字体.md` §五）：
   · 「指定」模式 = 以参照包为基底：只替换字体，其余文件逐字节保留；
   · 只改字体文件本身（名字不变 ⇒ fonts.ltx 不用动）；
   · 字符集 = C++ extract_chars 的 --charset-file（唯一实现；没有它直接拒绝）；
@@ -43,11 +43,7 @@ def parse_ltx(path: Path) -> dict[str, dict]:
     cur: dict | None = None
     for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         s = raw.strip()
-        # ★★★ 2026-10-27（用户：「生成结果是俄语包而非汉化包」）：
-        #   IX-Ray 的 fonts.ltx 大量**行尾注释**：`name = Arial ;Arial is default font by system`
-        #   —— 不剥注释，字体名就变成 `Arial ;Arial is default font by system` ⇒ 找不到文件
-        #   ⇒ **主字体（font_default = Arial）被整个跳过** ⇒ 出来的还是俄语字库。
-        #   口径：`;` 起注释（行首/行尾都算），`#` 同理。
+        # fonts.ltx 允许行首或行尾注释，; 与 # 都需剥离，否则字体名会带上注释文本。
         for mark in (";", "#"):
             if mark in s:
                 s = s.split(mark, 1)[0].strip()
@@ -108,8 +104,7 @@ def merge_text_by_id(ref_text: str, tr_text: str) -> str:
         return m.group(0)
 
     merged = entry_re.sub(_repl, ref_text)
-    # ★ 2026-11-08（实测缺陷：丢条 120→119）：译文里**独有**的 id 也要补进去
-    #   （否则"参考有、译文没有"之外的第三种情况 —— 参考缺、译文有 —— 会被静默丢掉）。
+    # 译文独有的 id 也要补入，避免参考缺失时静默丢条
     extra = []
     for sid in tr_order:
         if sid in ref_ids:
@@ -161,16 +156,13 @@ def merge_into(base_path: Path, cjk_source, cjk_cmap: dict, wanted: list[int]) -
             added_map[cp] = newname
         dst.setGlyphOrder(order)
         dst["maxp"].numGlyphs = len(order)
-        # ★ cmap 必须真写；只加字形不加映射 = 引擎找不到字（修过）
+        # cmap 必须写入映射，只加字形会导致引擎找不到字
         for sub in dst["cmap"].tables:
             if not sub.isUnicode():
                 continue
             for cp, glyph_name in added_map.items():
                 sub.cmap[cp] = glyph_name
-    # ★★ 2026-11-25（用户实测）：合并只许补字形，**不许改目标的垂直度量**。
-    #   引擎按 hhea/OS/2 的 ascent 计算文本格；把源字体（如 msyh）的 yMax 放宽到
-    #   hhea.ascent/descent、OS/2.sTypo/usWin 会让同一字号整体放大约 14%。
-    #   因此这里只维护水平方向必需的 hmtx 计数，ascent/descender/win 度量原样保留。
+    # 合并只补字形，不修改目标的垂直度量；只同步水平方向必需的 hmtx 计数。
     adv = [int(dst["hmtx"][n][0]) for n in dst.getGlyphOrder() if n in dst["hmtx"].metrics]
     try:
         hhea = dst["hhea"]
@@ -180,12 +172,10 @@ def merge_into(base_path: Path, cjk_source, cjk_cmap: dict, wanted: list[int]) -
     except Exception as exc:
         log("IXRGEN warn hhea 水平度量没同步：%r" % (exc,))
 
-    # ★★ 2026-11-08（外部复核：同样输入跑两次，34 个 .ttf 不同）：fontTools 默认在
-    #   compile 时把 `head.modified` 写成 `time.time()` ⇒ 产物不可复现（逐字节对拍永远红）。
-    #   治本：关掉 recalcTimestamp，并把 modified 钉成固定值（与 merge_glyphs 同一个常量）。
+    # 关闭 recalcTimestamp 并固定 head.modified，保证产物可复现
     try:
         dst.recalcTimestamp = False
-        dst["head"].modified = 3786825600   # 2020-01-01 00:00:00 UTC，固定常量
+        dst["head"].modified = 3786825600   # 固定时间戳，保证产物可复现
     except Exception as exc:   # 字体没有 head（理论不会）⇒ 如实报，不静默
         log("IXRGEN warn head.modified 没钉住：%r" % (exc,))
     dst.save(str(base_path))
@@ -251,8 +241,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         raise SystemExit("IXRGEN error reason=缺 --charset-file：字符集必须由 "
                          "xrkit_cli/font-pack 的 extract_chars 提供（不再支持 Python 自扫 XML）")
 
-    # ★★ 2026-11-08（外部复核：矢量路径的 --on-missing fail 不生效）：
-    #   在**写任何输出之前**按最终覆盖能力预扫一遍；fail 且仍有缺字 ⇒ 直接不出包。
+    # --on-missing fail：写任何输出前按最终覆盖能力预扫，仍有缺字则不出包
     if getattr(args, "on_missing", "warn") == "fail":
         cover = set(cjk_cmap)
         if getattr(args, "merge_glyphs", ""):
@@ -287,8 +276,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     if args.sizes:
         plan_sizes |= {int(x) for x in args.sizes.split(",") if x.strip()}
 
-    # ★★ 2026-10-28（用户）：复制文本时顺带查**超长且没有换行**的正文 ——
-    #   逐条记进 `long_texts`，最后落一份 `_xrkit_long_texts.log`（文件|id|码位数|前 180 字）。
+    # 复制文本时检查超长且无换行的正文，记录到 _xrkit_long_texts.log
     # ── 按 id 合并的小工具（"结构照参考、内容照译文"）─────────────────────
     STRING_BLOCK = re.compile(
         r'(<string\b[^>]*?\bid\s*=\s*"([^"]+)"[^>]*>)(.*?)(</string>)', re.S)
@@ -306,10 +294,9 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         return data.decode("utf-8", "replace"), "utf-8"
 
     def _encode_like(merged: str, enc: str) -> tuple[bytes, str]:
-        """按参考文件编码写回；**译文里有目标编码表示不了的字符 ⇒ 改 utf-8 并同步声明**。
+        """按参考文件编码写回；目标编码无法表示的字符改为 UTF-8 并同步声明。
 
-        为什么不能直接 `encode(enc, "replace")`：cp1251 的参考文件 + 中文译文时，
-        「你好」会变成 `??`（实测踩过）——那是最坏的一种"静默损坏"。
+        不能直接 encode(enc, "replace")，否则中文会变成问号造成静默损坏。
         返回 (字节, 实际编码)。
         """
         bom = b"\xef\xbb\xbf" if merged.startswith("\ufeff") else b""
@@ -318,7 +305,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
             return bom + body.encode(enc), enc
         except UnicodeEncodeError:
             pass
-        # 换 utf-8：声明里的 encoding 也要改，否则解析器按旧编码读
+        # 改用 UTF-8 时同步修改声明中的 encoding
         if XML_DECL.search(body[:200]):
             body = XML_DECL.sub('<?xml version="1.0" encoding="utf-8"', body, count=1) \
                 if False else re.sub(r'(<\?xml[^>]*encoding\s*=\s*")[^"]+(")',
@@ -330,8 +317,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     def _normalize_text_xml(path: Path) -> bool:
         """**只对"文本 XML"**（`*/configs/text/**`）：统一成 UTF-8 **无 BOM**。
 
-        用户 2026-10-29：「对于译文文件的处理，只需要保证文本 XML（不包括非文本 XML）
-        编码是 UTF-8 无 BOM 就行了。」
+        文本 XML 统一为 UTF-8 无 BOM：
           · 有 BOM 的去 BOM；
           · 声明的编码不是 utf-8 ⇒ 按原编码解码后写 utf-8，并把声明改成 utf-8；
           · 没有声明 ⇒ 就写 utf-8 字节（不硬加声明，免得改动不需要改的文件）；
@@ -355,7 +341,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         return True
 
     long_texts: list[str] = []
-    LONG_LIMIT = 1024   # 用户 2026-10-28：>512 不算超限
+    LONG_LIMIT = 1024   # 超长文本判定上限
 
     def scan_long(xml: Path) -> None:
         try:
@@ -376,17 +362,15 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
                 long_texts.append("%s|%s|%d|%s" % (xml.name, sid or parent, cp,
                                                    body[:180].replace("\n", " ")))
 
-    # ★★★ 2026-10-29（交接区审计 P0-1/P0-4/P0-8/P0-11）：`rmtree(out)` 前必须挡住
-    #   "out 与输入根重叠 / out 是空串或根目录 / out 是已有非空目录"——否则一次误选
-    #   就把参照包、译文、甚至整个盘清空。以下任何一条命中都**拒绝并说清**，不删任何东西。
+    # rmtree 前必须拦截：输出与输入根重叠、空路径或根目录、已有非空目录。
+    # 任一条件命中时拒绝并说明原因，不删除任何内容。
     def _norm(p_: Path) -> Path:
         try:
             return p_.resolve(strict=False)
         except OSError:
             return p_
 
-    # ★ 注意：要检查的是**本语言实际要写的目录**（split-output 时是 <out>/<lang>），
-    #   不是 args.out 原样 —— 修前拿父目录去判，多语言第二遍会被自己的第一遍挡住。
+    # 检查本语言实际写入目录（split-output 时为 <out>/<lang>），而非 args.out 原值
     out_s = str(out)
     if out_s in ("", ".", "..") or out_s.rstrip("\\/") == "":
         return {"status": "error", "error": "拒绝：--out 不能是空、`.` 或根目录（会给错目录做 rmtree）"}
@@ -416,22 +400,13 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     if out_abs.exists():
         shutil.rmtree(out_abs)
     _OWN_OUTS.add(str(out_abs))
-    # ★★★ 2026-10-28（用户：拿 MODS\123 与参照包对比「缺了什么看出来没？」）：
-    # ★★★ 2026-10-29（用户纠正模型）：「**把译文文件夹复制，然后查与原文语言包的结构差异，
-    #   然后生成补全**。文件内容不用管。」
-    #   ⇒ 不再做"按 id 合并"（那是把内容改一遍，用户不需要）。现在的算法：
-    #     ① 产物 = **译文目录原样复制**（文本 + scripts/gameplay 改造产物）；
-    #     ② 拿**原文语言包**做结构基准：它有的、译文缺的文件 ⇒ 从原文**补全**；
-    #     ③ 只补本地化相关路径（configs/text、fonts、textures/map、ixr_addons、
-    #        fonts.ltx、localization.ltx）；参考包里别的东西（整个游戏的 bin/db/文本素材）
-    #        **绝不**搬（否则参考=整个游戏时会把 50 GB 抄一遍）。
+    # 产物以译文目录为基础复制，再以原文语言包为结构基准补全缺失文件；
+    # 只补本地化相关路径，参考包中的其他内容一律不搬。
     LOCALIZATION_WHITELIST = (
         "gamedata/configs/text/", "gamedata/configs/ui/", "gamedata/fonts/",
         "gamedata/textures/map/", "configs/text/", "fonts/", "textures/map/",
     )
-    # ★★ 2026-10-29（交接区审计 P1-2）：`ixr_addons/` 整棵进白名单太宽 —— 参考包是
-    #   整个游戏时，addon 里的 bin/、数据库、贴图也会被"补全"进产物。只认 addon 的
-    #   **本地化子树**（文本 / UI / 字体 / 两份 ltx），其余一律不搬（只报数）。
+    # ixr_addons 只补本地化子树（文本、UI、字体与两份 ltx），其余内容不搬
     ADDON_LOCALIZATION_PARTS = ("/configs/text/", "/configs/ui/", "/fonts/")
     LOCALIZATION_FILES = ("gamedata/configs/fonts.ltx", "gamedata/configs/localization.ltx",
                           "configs/fonts.ltx", "configs/localization.ltx")
@@ -464,8 +439,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
             dst_texts = out / "gamedata" / "configs" / "text" / lang
             dst_texts.mkdir(parents=True, exist_ok=True)
             for xml in sorted(base.rglob("*.xml")):
-                # ★ 2026-11-08（实测缺陷：跨路径同名串位）：保留相对路径 ——
-                #   `ixr_addons/<x>/configs/text/<lang>/…` 与 `gamedata/…` 不能挤进同一目录。
+                # 保留相对路径，避免不同来源的同名文本 XML 挤进同一目录
                 rel_from_root = xml.relative_to(root).as_posix()
                 low_rel = rel_from_root.lower()
                 target = (out / rel_from_root
@@ -537,14 +511,13 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
             if tr_same is None and key[0] == "":
                 tr_same = tr_by_key.get(("", key[1]))
             if tr_same is None:
-                # ★ 2026-11-08（实测缺陷：跨路径串位）：兜底也**只允许同 addon 段**，
-                #   绝不拿 `ixr_addons/<x>/` 的同名文件去填 `gamedata/`（反之亦然）。
+                # 兜底匹配仅限同一 addon 段，避免不同路径的同名文件互相填充
                 tr_same = tr_by_name_addon.get((key[0], src.name.lower()))
             if tr_same is None and src.name.lower() in tr_flat_names:
                 # 译文根是"裸 text 目录"（没有 gamedata/ixr_addons 前缀）⇒ 按文件名合理
                 tr_same = tr_by_name.get(src.name)
         if is_text and tr_same is not None:
-            # ★ 结构按参考、内容按译文，**逐 ID 合并**（译文缺的 id 不丢）
+            # 结构按参考、内容按译文逐 ID 合并，译文缺少的 id 保留
             def _read_any(path: Path) -> str:
                 raw = path.read_bytes()
                 for enc in ("utf-8-sig", "windows-1251", "gbk"):
@@ -554,17 +527,13 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
                         continue
                 return raw.decode("utf-8", errors="replace")
             merged = merge_text_by_id(_read_any(src), _read_any(tr_same))
-            # ★★ 2026-11-09（F3914 实测缺陷：合并 → 二次解码 → 乱码固化）：
-            #   `merge_text_by_id` 保留了参考文件的 `<?xml … encoding="windows-1251"?>` 声明，
-            #   而这里固定写 **UTF-8 字节** ⇒ 紧接着的 `_normalize_text_xml` 会**按声明用 1251 解码**
-            #   UTF-8 字节，产出 mojibake 再写回（实测 `你好` → `дЅ еҐЅ`，最终文件永久丢失中文）。
-            #   修法：写字节**之前**先把声明改成 utf-8 —— 字节与声明必须同源。
+            # 写 UTF-8 字节前先把 XML 声明改为 utf-8，避免后续按声明二次解码成乱码
             merged = re.sub(r'(<\?xml[^>]*encoding\s*=\s*")([^"]+)(")',
                             r"\1utf-8\3", merged, count=1)
             dst.write_bytes(merged.encode("utf-8"))
         else:
             shutil.copy2(tr_same if tr_same is not None else src, dst)
-        # 补全来的也是"文本 XML" ⇒ 同样规范成 UTF-8 无 BOM（同一套口径，不搞两制）
+        # 补全的文本 XML 同样规范为 UTF-8 无 BOM
         low_rel2 = rel.replace("\\", "/").lower()
         if "/configs/text/" in low_rel2:
             if _normalize_text_xml(dst):
@@ -681,9 +650,8 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         for sec_name in by_name[name]:
             report["sections"].append({"name": sec_name, "font": name, "status": "ok"})
 
-    # ★★★ 2026-10-29（同上）：**产物里所有 ttf 都要补字形** —— addon 自带的字体
-    #   （`ixr_addons/<任意名字>/...\*.ttf`）以前完全没被合并，那些界面里的中文会变方块。
-    #   已经按 fonts.ltx 处理过的不重复；CFF 轮廓的跳过并记账（与主流程同口径）。
+    # 产物中所有 ttf 都要补字形，包括 ixr_addons 自带的字体；
+    # 已按 fonts.ltx 处理的不重复，CFF 轮廓跳过并记账。
     # 被 fonts.ltx **任何**段引用过的字体都算"受管"（哪怕分区把它跳过了）——
     # 否则分区用例里 letterica（size=16 被跳过）会被额外字体那一遍偷偷合并。
     all_names = {str(sec["kv"].get("name", "")) for sec in sections.values()}
@@ -701,8 +669,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         def _skip_extra(path_: Path) -> bool:
             """别把汉字灌进**别的语言**的字体树 / 编辑器字体（体积翻倍且没意义）。
             addon 里的 ttf 一律照收（那才是用户问的"额外字体"）。"""
-            # ★ 2026-11-08（外部复核：`--merge-glyphs` 只覆盖 fonts/rus，eng/editors 没处理）：
-            #   用户**显式**给了源字体 ⇒ 所有 ttf 都要补（含 eng/editors），不再按"别灌汉字"跳过。
+            # 显式提供 --merge-glyphs 时所有 ttf 都要补字形，不再按语言跳过
             if getattr(args, "merge_glyphs", ""):
                 return False
             parts = [x.lower() for x in path_.relative_to(out).parts]
@@ -743,9 +710,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
             log("IXRGEN 额外字体：%d 个（addon 里的 ttf）也补了字形" % extra_fonts)
     report["extra_fonts"] = extra_fonts
 
-    # ★★ 2026-11-08（外部复核：横幅 249 vs 实际 194）：`missing` 之前是**合并前**算的，
-    #   而且跳过的 eng/editors 根本没进账。这里对**产物里每一个 ttf 重新扫一遍**，
-    #   用最终文件说话（含 eng/editors / addon / 未处理过的字体）。
+    # 对产物中每个 ttf 复扫最终 cmap，按最终文件统计缺字
     added_by_name = {}
     for entry in report["fonts"]:
         one = str(entry.get("name", ""))
@@ -786,7 +751,7 @@ def main() -> int:
     ap.add_argument("--fonts-only", action="store_true",
                     help="只产字体（不照抄参照包）；默认是整包照镜子＋换字体/文本")
     ap.add_argument("--full-pack", action="store_true",
-                    help="（兼容旧参数）等同默认：整包为基底")
+                    help="兼容参数，等同默认：整包为基底")
     ap.add_argument("--font", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--lang", default="", help="只处理这一个语言（默认：包里的 primary lang）")
@@ -825,8 +790,7 @@ def main() -> int:
     elif args.lang:
         langs = [args.lang]
     elif (pack / "_xrkit_profile.json").is_file():
-        # ★★ 2026-10-30：「扫描一次、后面全自动」—— 产物里带了 `_xrkit_profile.json`
-        #   就以它的语言为准（那是 `--ori-tree` 扫出来的证据），不再自己猜。
+        # 产物带有 _xrkit_profile.json 时以其语言为准，该文件由 --ori-tree 扫描生成
         try:
             prof = json.loads((pack / "_xrkit_profile.json").read_text(encoding="utf-8"))
             langs = [prof["lang"]]
@@ -836,8 +800,8 @@ def main() -> int:
             log("IXRGEN warn profile 读不出来，回落到自扫：%r" % (exc,))
             langs = []
     if not langs:
-        # ★ 2026-11-09：不再静默按 rus —— 证据优先：localization.ltx → 唯一的 text/<lang> 目录；
-        #   两者都没有就留空，让下面那条「包内没有可识别的语言目录」把选择权交回用户。
+        # 不静默回退 rus：优先 localization.ltx，其次唯一的 text/<lang> 目录；
+        # 两者都没有则留空，由后续错误提示用户选择。
         lang = ""
         loc = gd / "configs" / "localization.ltx"
         if loc.is_file():
@@ -870,8 +834,7 @@ def main() -> int:
              "added": sum(r.get("added", 0) for r in reports),
              "missing": sum(r.get("missing", 0) for r in reports)}
     log("IXRGEN " + json.dumps(total, ensure_ascii=False))
-    # ★ 2026-10-29（审计 P1-6）：报告里有 error ⇒ 退出码非 0，门禁才能靠退出码判红。
-    #   缺字（missing>0）仍按 0 退出，但状态改成 `ok_with_missing`，页面/日志能看见。
+    # 报告含 error 时返回非零；缺字仍返回 0，但状态标记为 ok_with_missing
     if any(r.get("status") == "error" for r in reports):
         return 1
     for r in reports:

@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""P0 修复的判据（2026-11-05 交接）：中文路径、--only BOM、零命中退出码、XML 必现算。
+"""P0 修复判据。
 
-① `--snapshot` / `--track` 在**中文路径**下必须与 ASCII 路径行为一致（不再"不是目录"）；
-② `--only` 清单带 UTF-8 BOM ⇒ 仍能命中（剥 BOM）；
-③ `--only` 清单一条都不命中 ⇒ **非零退出**（零产物不许 exit=0）；
-④ `--baseline` 下 **XML 永远现算**：旧树同 size/mtime 内容被换 ⇒ 不许复用旧 sha（会漏更新）。
+--snapshot 与 --track 在中文路径下行为须与 ASCII 路径一致；
+--only 清单的 UTF-8 BOM 应被剥离；清单零命中必须非零退出；
+--baseline 下 XML 始终重新计算，不得复用相同大小与时间的哈希。
 """
 from __future__ import annotations
 
@@ -75,7 +74,7 @@ def main() -> int:
             "③ 零命中 ⇒ 非零退出且产物数如实为 0（rc=%d, %s）"
             % (rc5, out5.strip().splitlines()[-1] if out5.strip() else ""))
 
-        # ④ baseline 下 XML 必现算：旧树同 size/mtime 换成 B，current 也是 B ⇒ 结果必须"没变化"
+        # ④ baseline 下 XML 必须现算：替换为相同大小与时间的内容后结果应为无变化
         old = td / "old"
         old.mkdir()
         (old / "x.xml").write_text(XML_A, encoding="utf-8")
@@ -88,7 +87,7 @@ def main() -> int:
         os.utime(old / "x.xml", (stat.st_atime, stat.st_mtime))
         rc6, out6 = run("--track", old, cur, td / "out_xml", "--baseline", td / "old.json")
         (ok if rc6 == 0 and "changed=0" in out6 else fail)(
-            "④ 同 size/mtime 换内容的 XML 不许用旧 sha（rc=%d, %s）"
+            "④ 相同大小与时间的 XML 不得复用先前哈希（rc=%d, %s）"
             % (rc6, out6.strip().splitlines()[-1] if out6.strip() else ""))
 
     # ⑤ 编码别名 + ⑥ --pack-layout（P1-3 / P1-4；用独立临时目录）

@@ -1,13 +1,9 @@
 # -*- coding: utf-8 -*-
-"""P-739 / P-745 / P-770 的红锁（注入审计 session-ac61aa8a）。
+"""P-739、P-745 与 P-770 的一行级回归锁。
 
-这三条都是"一行级"缺陷，**修前必须红**：
-  · P-739 `plugins/video_page.py`：版本闸门 `if not rejected(...): pass`（空壳 ⇒ 8.x 放行）；
-  · P-745 `plugins/fontpack_page.py`：`index == len(SIZES) + 1` 永假 ⇒ `SUFFIXES[2]` IndexError；
-  · P-770 `tools/cli/build_cmd.cpp`：回退失败后 `goto fail_archive` 回到失败块 ⇒ 自循环。
-
-P-739/P-745 同时做**可导入性**检查：`python -m py_compile` 通过，防止"修好了但语法坏"。
-诚实标注：这三条是**源码锚点 + 语法编译**，不是运行行为（要驱动插件 UI 需整套 facade 桩）。
+覆盖版本闸门空壳、越界索引与回退路径自循环。
+P-739 与 P-745 同时执行语法编译检查。
+判据为源码锚点加语法编译，不驱动运行期 UI 行为。
 """
 import py_compile
 import subprocess
@@ -33,9 +29,8 @@ def main() -> int:
     fontpack = (ROOT / "plugins" / "fontpack_page.py").read_text(encoding="utf-8", errors="replace")
     build = (ROOT / "tools" / "cli" / "build_cmd.cpp").read_text(encoding="utf-8", errors="replace")
 
-    # ★ P-739 剩余两步（复核指出的）：输入链必须通、未知版本必须 fail-closed
-    # ★★ 2026-11-01（复核要求）：改成**行为判据** —— 直接问程序"探测到的主版本是多少"。
-    #   死代码（探测写在 return 之后）会让 major=-1 ⇒ 这条必红。
+    # 输入链必须连通，未知版本必须 fail-closed；
+    # 直接探测主版本，探测代码位于 return 之后会得到 major=-1 并判红。
     cli = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
     # 找一个**真的带 ffmpeg** 的目录：优先最新打包产物，其次仓库 bin/
     probe_dir = None
@@ -82,8 +77,7 @@ def main() -> int:
     else:
         fail("P-770：回退失败后仍有 goto fail_archive")
 
-    # ★ P-782 纯函数反向锁：OGM 只认 Theora —— 不依赖 ffmpeg、不依赖 golden，
-    #   一行断言把"回到 mpeg4/libxvid 回退"的路堵死。
+    # OGM 只认 Theora，断言不得回退到 mpeg4 或 libxvid
     src = (ROOT / "src" / "engine" / "video" / "transcode.cpp").read_text(
         encoding="utf-8", errors="replace")
     pick_start = src.find("std::string pick_video_encoder(")
@@ -98,7 +92,7 @@ def main() -> int:
     else:
         fail("P-782 纯函数锁：pick_video_encoder 仍可能回退到 libxvid/mpeg4")
 
-    # ★ P-798：插件页必须有 ffprobe 降级，且**解析走门面**（不许在插件里再写一份 -i 解析）
+    # 插件页必须有 ffprobe 降级，且解析通过门面完成
     vp = (ROOT / "plugins" / "video_page.py").read_text(encoding="utf-8", errors="replace")
     if "video_parse_ffmpeg_i" in vp and "ffmpeg -i 也拿不到参数" in vp:
         ok("P-798 插件页：有 ffmpeg -i 降级且解析走 video_parse_ffmpeg_i")

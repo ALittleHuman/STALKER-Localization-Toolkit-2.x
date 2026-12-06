@@ -28,8 +28,7 @@ import json
 import sys
 from pathlib import Path
 
-# ★ 2026-11-06：发行包里的 python 有 `._pth`（隔离模式，不读 PYTHONPATH）⇒ 本脚本自己把
-#   vendored fontTools 插进 sys.path（与 ixr_run.py 同一约定：../fontlib 或 ./fontlib）。
+# 发行包 Python 处于隔离模式，不读取 PYTHONPATH，因此手动把 vendored fontTools 加入 sys.path。
 import sys as _sys
 from pathlib import Path as _Path
 
@@ -41,7 +40,7 @@ for _cand in (_here, _here / "fontlib", _here.parent / "fontlib"):
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables._g_l_y_f import Glyph  # noqa: F401  (类型参考)
 
-# 固定时间戳：2020-01-01T00:00:00Z。head.modified 固定 ⇒ 幂等可复现。
+# 固定 head.modified，保证产物幂等可复现。
 FIXED_MODIFIED = 3786825600
 
 
@@ -85,9 +84,7 @@ def _copy_glyph(dst: TTFont, src: TTFont, src_name: str, new_name: str,
         return
     sglyf = src["glyf"]
     dglyf = dst["glyf"]
-    # ★ 2026-11-06（实测缺陷 ①）：必须**深拷贝** —— 原先是源字体的同一个对象，
-    #   下面 `comp.glyphName = …` / `comp.x = …` 是**原地改源对象**，任何"复用已加载源"
-    #   的重构都会立刻串字体。
+    # 必须深拷贝，否则修改组件名与坐标会污染源字体对象
     glyph = copy.deepcopy(sglyf[src_name])
     # 先递归拷组件（复合字形），再写自己 —— 否则组件名指向的是源字体里不存在的名字
     if glyph.isComposite():
@@ -99,14 +96,11 @@ def _copy_glyph(dst: TTFont, src: TTFont, src_name: str, new_name: str,
         for comp in glyph.components:
             comp.glyphName = copied[comp.glyphName]
             if scale != 1.0:
-                # ★ 2026-11-06（实测缺陷 ①）：组件**偏移**与 2×2 变换也必须按 upem 缩放，
-                #   否则跨 upem（如 2048 → 1000）时附加符会飞出去（Adieresis 的两点浮到右上）。
+                # 组件偏移与 2×2 变换也需按 upem 缩放，否则跨 upem 时附加符会错位
                 comp.x = int(round(comp.x * scale))
                 comp.y = int(round(comp.y * scale))
                 if hasattr(comp, "transform") and comp.transform is not None:
-                    # ★ 2026-11-07（自查缺陷 ③）：fontTools 的 transform 是 **2×2 嵌套**：
-                    #   `[[a, b], [c, d]]`（4.67 实测）。原先按 4 个标量解包 ⇒
-                    #   "not enough values to unpack (expected 4, got 2)" —— 带旋转/缩放的组件直接崩。
+                    # fontTools 的 transform 为 2×2 嵌套结构，需按二维形式缩放
                     tr = comp.transform
                     if len(tr) == 2 and hasattr(tr[0], "__len__"):
                         comp.transform = [[tr[0][0] * scale, tr[0][1] * scale],
@@ -117,8 +111,7 @@ def _copy_glyph(dst: TTFont, src: TTFont, src_name: str, new_name: str,
     order.append(new_name)
     order_set.add(new_name)
     copied[src_name] = new_name
-    # ★ 每个拷进来的字形（含复合依赖）都必须有 hmtx 条目，否则 hmtx.compile 会报
-    #   "not enough 'hmtx' table data"（字体根本写不出来）
+    # 每个拷入字形都必须有 hmtx 条目，否则 hmtx 编译失败
     adv, lsb = src["hmtx"][src_name]
     dst["hmtx"].metrics[new_name] = (int(round(adv * scale)), int(round(lsb * scale)))
 
@@ -170,9 +163,7 @@ def merge(target_path: Path, source_path: Path, cps: list[int], out_path: Path) 
             if not sub.isUnicode():
                 continue
             for cp, name in added.items():
-                # ★ 2026-11-06（实测缺陷 ②）：format 4 的码位上界是 0xFFFF ——
-                #   往 format 4 里写星平面码位（CJK 扩展 B / emoji）会 OverflowError，
-                #   整次合并直接崩。星平面只许进 format 12/13。
+                # format 4 的码位上界为 0xFFFF，增补平面码位只能写入 format 12/13
                 if sub.format == 4 and cp > 0xFFFF:
                     continue
                 if sub.format in (0, 6) and cp > 0xFF:
@@ -184,7 +175,7 @@ def merge(target_path: Path, source_path: Path, cps: list[int], out_path: Path) 
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if added:
-        # ★ 2026-11-06（硬化）：先写临时文件再 rename —— 中途失败不会把包内字体写坏。
+        # 先写临时文件再 rename，避免中途失败破坏已有字体
         tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
         dst.save(str(tmp_out))
         # 重新读一次，确保 head.modified 是固定值（fontTools 某些路径会写当前时间）

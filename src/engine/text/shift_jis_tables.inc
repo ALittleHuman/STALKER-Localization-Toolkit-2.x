@@ -1,6 +1,6 @@
 // 本文件由 tools/gen_encoding_tables.py 从 Python 的 shift_jis codec 生成，请勿手改。
 // 0xFFFF = 该字节/该序列在本编码里未定义 —— **严格解码必须失败**，
-// 不能当 U+FFFD 放行（放行会让六编码链在这步错误地解成功）。
+// 不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。
 
 // lead ∈ [81..9F] ∪ [E0..FC]，下标 = (b1-81)*189 + (b2-40)。
 // trail ∈ [40..7E] ∪ [80..FC]（**离散集合，中间的空档不是 trail**）。
@@ -1964,7 +1964,7 @@ static const uint16_t kShiftJisTwoByte[23436] = {
 
 // 本文件由 tools/gen_encoding_tables.py 从 Python 的 shift_jis codec 生成，请勿手改。
 // 0xFFFF = 该字节/该序列在本编码里未定义 —— **严格解码必须失败**，
-// 不能当 U+FFFD 放行（放行会让六编码链在这步错误地解成功）。
+// 不能当作 U+FFFD 放行，否则六编码链会在该步错误解成功。
 
 // 单字节半角片假名 0xA1..0xDF：下标 = b - 0xA1（0xFFFF = 未定义）。
 // 双字节表查不到时先落到这里：**只有这里也有定义**才谈得上「单字节回退」；

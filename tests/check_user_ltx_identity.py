@@ -1,21 +1,9 @@
 # -*- coding: utf-8 -*-
-"""判据 H-02：设置文件与游戏的 `user.ltx` **分开**，旧文件只在硬条件下迁移。
+"""设置文件与游戏的 user.ltx 分离，历史文件仅在硬条件下迁移一次。
 
-修前事实（审计原话）：`core/theme.cpp::user_ltx_path()` 返回 `app_dir()/user.ltx`，
-与**游戏自己的** `user.ltx` 同名；`save_user_values()` 会把整份文件重渲染一遍
-（键还在，注释与空行全丢）⇒ 对游戏配置就是破坏。
-
-修法（用户裁决，方案 1）：设置写 `xrkit_user.ltx`；旧 `user.ltx` **只在**「新文件不存在 ＋
-旧文件存在 ＋ 旧文件里有我们写过的键（`[theme] mode|scale` / `[ffmpeg] path|probe`）」时
-原子迁移一次，**旧文件不删不改不再写**；其余情况**一个字节都不碰**。
-
-断言（黑盒 `--ui-scale-probe` ＋ 静态锁）：
-A 旧文件有我们的键 ⇒ 报告 `path=` 指向 `xrkit_user.ltx`、读到 `scale=1.25`、新文件生成，
-  且**旧文件 sha256 前后不变**；
-B 旧文件只有游戏键 ⇒ **不迁移**（不生成新文件），旧文件也不变；
-C 没有旧文件 ⇒ 不新建；
-D 静态锁：路径是 `xrkit_user.ltx`、`migrate_legacy_user_config` 有声明与实现、
-  实现里有 `has_our_keys` 硬条件、走 `write_file_atomic`、迁移时明说旧文件未改动。
+设置写入 xrkit_user.ltx；仅当新文件不存在、历史 user.ltx 存在且包含本工具写入的键时
+执行迁移，历史文件不删除、不修改、不再写入。
+断言覆盖迁移、不迁移与无历史文件三种情况，并检查静态实现条件。
 
 退出码：0=绿 / 1=红 / 2=缺输入。
 """
@@ -111,7 +99,7 @@ def main() -> int:
     impl = cpp[j:cpp.find("\n}\n", j) + 3] if j >= 0 else ""
     want("has_our_keys" in impl, "D4 实现里用了「有没有我们写过的键」这条硬条件")
     want("write_file_atomic" in impl, "D5 迁移走原子写")
-    want("未改动" in impl, "D6 迁移时明说旧文件没被改（零静默）")
+    want("未改动" in impl, "D6 迁移时明确说明历史文件未被修改")
 
     tmp = tempfile.mkdtemp(prefix="h02_")
     try:
@@ -129,9 +117,9 @@ def main() -> int:
         out = probe(box)
         want("xrkit_user.ltx" in out, "A1 报告 `path=` 指向 `xrkit_user.ltx`",
              [l.strip() for l in out.splitlines() if "path=" in l][:1])
-        want("scale=1.25" in out, "A2 迁移后读到旧设置（scale=1.25）")
+        want("scale=1.25" in out, "A2 迁移后读到历史设置（scale=1.25）")
         want(new_file.is_file(), "A3 `xrkit_user.ltx` 已生成")
-        want(sha(legacy) == before, "A4 **旧 `user.ltx` 逐字节未变**",
+        want(sha(legacy) == before, "A4 历史 user.ltx 逐字节未变",
              "%s -> %s" % (before, sha(legacy)))
 
         new_file.unlink(missing_ok=True)
@@ -139,11 +127,11 @@ def main() -> int:
         before = sha(legacy)
         probe(box)
         want(not new_file.is_file(), "B1 只有游戏键 ⇒ **不迁移**")
-        want(sha(legacy) == before, "B2 旧文件同样逐字节未变")
+        want(sha(legacy) == before, "B2 历史文件同样逐字节未变")
 
         legacy.unlink(missing_ok=True)
         probe(box)
-        want(not new_file.is_file(), "C1 没有旧文件 ⇒ 不新建（走默认值）")
+        want(not new_file.is_file(), "C1 没有历史文件时不新建，使用默认值")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -153,7 +141,7 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("USER-LTX ok %d 项（设置写 xrkit_user.ltx；有我们的键才迁移；旧文件逐字节不变）" % CASES)
+    print("USER-LTX ok %d 项（设置写 xrkit_user.ltx；有本工具键才迁移；历史文件逐字节不变）" % CASES)
     return 0
 
 

@@ -1,27 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Windows 版本资源（VERSIONINFO）门禁：exe 里的元数据必须**非空**，且与 `core::version_string()` 同源。
+"""检查 Windows VERSIONINFO 元数据非空且与 core::version_string() 同源。
 
-为什么单列一条（用户 2026-10-04）：当前 exe "完全没有元数据、也没有签名" ⇒ 杀软误报。
-判据（每一条都能判红）：
-  ① 八个字段一个都不许空（CompanyName / ProductName / FileDescription / FileVersion /
-     ProductVersion / OriginalFilename / InternalName / LegalCopyright）——
-     资源没挂上、或挂成了**另一个目标**的资源，都在这里红；
-  ② `FileVersion` == `xrkit_cli.exe --version` 打印的 `core::version_string()` 的**版本号部分**：
-     谁手写一个旧版本串进 `.rc` ⇒ 立刻红（`.rc` 与 `version.h` 的漂移另由
-     `tools/gen_winres.py --check` 拦住，两条锁一前一后）；
-  ③ `ProductVersion` == 完整的 `core::version_string()`（含预发布标记，如 "2.0.0 ALPHA.0"）；
-  ④ 定长块 `FILEVERSION` == (主,次,补,构建号)（数字部分也同源，不只是字符串）；
-  ⑤ `OriginalFilename` == 该 exe 自己的文件名（**两个目标不许互相挂错**）。
+八个字段均不得为空；FileVersion 与 ProductVersion 必须匹配版本字符串；
+FILEVERSION 数字部分同源；OriginalFilename 必须等于 exe 自身文件名。
+通过 ctypes 直接调用 Win32 读取版本信息。
 
-读 VersionInfo 走 ctypes 直调 Win32（GetFileVersionInfoSizeW / GetFileVersionInfoW / VerQueryValueW）：
-不依赖 PowerShell 的输出格式，也不受控制台码页影响 —— 中文描述必须逐字比（这是判据，不是展示）。
-
-用法：
-    python tests/check_winres.py <取版本号的 xrkit_cli.exe> <要检查的 exe> [<要检查的 exe> ...]
-    第一个参数既用来问 `--version`（拿到编译进二进制的 core::version_string()），也一并受检。
-退出码：0 = 全过；1 = 判据不通过；2 = exe 缺失 / 跑不起来（外部前提，由 run_ci 按档位记 FAIL 或 SKIP）
-输出：`WINRES ok ...`（含实测字段值）/ `WINRES fail <详情>`
+用法：python tests/check_winres.py <xrkit_cli.exe> <待检查 exe>...
+退出码 0=通过，1=失败，2=exe 缺失或无法运行。
 """
 
 from __future__ import annotations
@@ -51,8 +37,7 @@ _version.VerQueryValueW.restype = wintypes.BOOL
 def _load(path: Path):
     """把 exe 的版本资源整体读进内存（返回 buffer；没有资源返回 None）。
 
-    ★ buffer 一律显式 `ctypes.cast(..., c_void_p)` 再传：`create_string_buffer` 的
-      c_char 数组能不能自动喂给 `c_void_p` 形参随 ctypes 版本而异，显式 cast 最稳。
+    buffer 必须显式 cast 为 c_void_p 后传入，避免 ctypes 版本差异。
     """
     handle = wintypes.DWORD(0)
     size = _version.GetFileVersionInfoSizeW(str(path), ctypes.byref(handle))
@@ -144,16 +129,15 @@ def main() -> int:
         blank = [name for name in REQUIRED if not got[name].strip()]
         if blank:
             problems.append("%s: 这些字段是空的：%s" % (path.name, ", ".join(blank)))
-        # ★ 2026-11-20（模型 C）：**旧格式产物**（`ProductVersion` 带空格，如 `2.0.0 RC.1`）
-        #   是改名/改口径之前打的包或未重建的 exe。按历史认账、逐条记账，不判红 ——
-        #   新打出来的产物一律走下面严格同源比较。
+        # ProductVersion 含空格表示此前格式的产物，按历史记录处理，不判红；
+        # 新产物继续执行严格同源比较。
         if " " in got["ProductVersion"]:
             print("  LEDGER %s 是模型 C 之前的产物（ProductVersion=%r）⇒ 按历史认账，不判红"
                   % (path.name, got["ProductVersion"]))
             continue
         if got["FileVersion"].strip() != semver:
             problems.append("%s: FileVersion=%r 与 core::version_string() 的版本号部分 %r 不一致"
-                            "（手写旧版本串 / .rc 与 version.h 漂移）"
+                            "（版本串手写或 .rc 与 version.h 不同步）"
                             % (path.name, got["FileVersion"], semver))
         if got["ProductVersion"].strip() != full:
             problems.append("%s: ProductVersion=%r 与 core::version_string() %r 不一致"

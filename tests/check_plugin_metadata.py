@@ -54,7 +54,7 @@ def main() -> int:
          "动态构造给出可读原因", "c_dynamic"),
         ("imports=ctypes,os" in line_for("imports_demo"),
          "imports 静态可见（不执行插件）", "imports_demo"),
-        # ★ 2026-11-09：清单结构化字段（管理器读这些；与 --json 同源）
+        # 清单结构化字段，管理器读取，与 --json 同源
         ("id=" in line_for("net_http") and "depends=" in line_for("net_http"),
          "清单字段 id/depends 可见", line_for("net_http")[:80]),
     ]

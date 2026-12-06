@@ -7,7 +7,7 @@
 
 #include "../task_shell.h"
 #include "../page_ui_kit.h"
-#include "../scroll_viewport.h"   // ★ 2026-10-05（#6）：结果区的页内视口（`rows_viewport_`）
+#include "../scroll_viewport.h"   // 结果区的页内视口
 #include "../virtual_list.h"
 
 #include <QCheckBox>
@@ -38,11 +38,7 @@ namespace etxt = xrkit::engine::text;
 
 QString utf8(const std::string& text) { return QString::fromStdString(text); }
 
-// 手动指定时能选的编码：**只列我们对拍过的那些**（严格解码 + 有损替换都有 golden）。
-// 没对拍的编码宁可不给选，也不让人选到一个我们没验证过的行为。
-//
-// 扫描台账的那一行（**零静默**：递归几层、扫到多少、各自为什么被刷掉）。
-// 页面只负责把它画出来，计数**全部来自引擎**（`CollectReport`），不在这里重算。
+// 生成扫描台账文本；计数全部来自引擎的 CollectReport。
 QString scan_line_of(const etxt::BatchOutcome& outcome) {
     const etxt::CollectReport& c = outcome.collect;
     if (outcome.single_file) return xrkit::shell::tr_zh("扫描：单个文件");
@@ -66,7 +62,7 @@ QString scan_line_of(const etxt::BatchOutcome& outcome) {
     return text;
 }
 
-// 扩展名框 → 小写带点列表（1.x：`[e.strip().lower() for e in text.split(',') if e.strip()]`）
+// 将扩展名输入拆分为小写列表。
 QStringList parse_extensions(const QString& text) {
     QStringList out;
     const QStringList parts = text.split(QLatin1Char(','), Qt::SkipEmptyParts);
@@ -77,7 +73,7 @@ QStringList parse_extensions(const QString& text) {
     return out;
 }
 
-// 一次批处理的结果盒子：**工作线程只写它，主线程只读它**（13.2：worker 不碰 UI）。
+// 批处理结果容器：工作线程写入，主线程读取。
 struct BatchResultBox {
     etxt::BatchOutcome outcome;
     QString source;
@@ -86,24 +82,15 @@ struct BatchResultBox {
     QString target_enc;
 };
 
-// ★★ P17-87（待办总表 §四·9，用户 2026-10-10 拍板「全部上模态对话框」）：
-//   **宿主注入"问一句"的确认器** —— 引擎侧只认数据（不许碰 Qt），问句文案来自 `sniff.cpp`
-//   （唯一一份），这里只负责"怎么给人看、怎么收回答"。
-//
-//   ★ 线程形状：批处理跑在 `task_run` 的**工作线程**里，而 Qt 控件只许主线程碰 ⇒
-//     用 `BlockingQueuedConnection` 把询问**投递回本页（主线程）**，工作线程阻塞等回答
-//     （Qt 官方的跨线程同步调用形状，不引入任何新机制）。
-//   ★ 取消/关掉对话框 ⇒ `Cancelled`（**这一份不转**，不是"静默按 auto 继续"）。
+// 安装编码确认对话框。
+// 工作线程通过阻塞队列连接把询问投递到主线程；取消视为不转换。
+// 已有确认器时不覆盖；同一线程直接调用，避免自投递死锁。
 void install_encoding_confirm_modal(QWidget* owner) {
-    // ★★ 两条"不抢装"的判据（都是本批踩出来的，务必保留）：
-    //   ① **已经有确认器**（自检/测试装的替身）⇒ 不抢：否则自检会在离屏环境里弹真模态、**永久卡住**；
-    //   ② **`BlockingQueuedConnection` 在同一个线程上自投递会死锁**（主线程自己排队、自己等自己）
-    //      ⇒ 按"现在是不是安装时那个线程"分两支：同一线程**直接调**，工作线程才投递回主线程。
     if (etxt::has_encoding_confirm()) return;
     QThread* const ui_thread = QThread::currentThread();
     etxt::set_encoding_confirm([owner, ui_thread](const etxt::EncodingConfirmRequest& request,
                                                   std::string* chosen) {
-        (void)chosen;   // 「改成别的编码」留到下一批（要一个带编码下拉的对话框）；本批只问"按不按判定"
+        (void)chosen;   // 目前只确认是否采用判定结果，不支持改选编码
         const auto ask = [owner, &request]() {
             QMessageBox box(owner);
             box.setWindowTitle(xrkit::shell::tr_zh("编码判定确认"));
@@ -132,29 +119,24 @@ void install_encoding_confirm_modal(QWidget* owner) {
 
 ConvertPage::ConvertPage(QWidget* parent)
     : PageBase(QStringLiteral("convert"), xrkit::shell::tr_zh("编码转换"), parent) {
-    // ★★ P17-87（§四·9）：装配期就注入"问一句"的确认器（口径见上面那个函数的注释）——
-    //   引擎只认数据、页面只负责给人看；**没注入时**（CLI/headless）由引擎返回 `needs_confirm`。
+    // 装配期注入编码确认器；无界面运行时由引擎返回 needs_confirm。
     install_encoding_confirm_modal(this);
-    // ★ 用户 2026-09-27：「先把我截图的文字全删了」—— 页内那一段说明文字**整段删掉**
-    //   （六页统一；用户对"满屏解释"的口径与词汇口径同源：「不用带括号。一般人又看不懂。」）
+    // 页面内不保留说明文字。
     source_edit_ = new QLineEdit;
     source_edit_->setObjectName(QStringLiteral("convert_source"));
-    // ★ 2026-10-04：输入框自己**不接**拖放 —— 接住它的必须是**整行区域**（`drop_zones_`）。
-    //   输入框自己设了 `acceptDrops` 又不处理事件的话，落在框上的拖放会被它吞掉 ⇒ 行区域收不到。
+    // 输入框不接收拖放，由整行区域处理，避免事件被输入框吞掉。
     source_edit_->setPlaceholderText(xrkit::shell::tr_zh("源文件或目录"));
     output_edit_ = new QLineEdit;
     output_edit_->setObjectName(QStringLiteral("convert_output"));
     output_edit_->setPlaceholderText(xrkit::shell::tr_zh("输出目录"));
 
-    // ★ 2026-10-04 用户第 2 条（"目录定向"）：每个"选择"调用点的起点判据**只有这一份**
-    //   ——按钮 lambda 绑的就是下面这两个成员函数（自检也断言它们 ⇒ 两边不可能分叉）。
+    // 选择按钮使用成员函数中的起点判据。
     const auto source_judge = [this]() { return source_dialog_start(); };
     const auto output_judge = [this]() { return output_dialog_start(); };
 
     auto make_row = [this](const QString& label, QLineEdit* edit, const QString& title,
                            std::function<DialogStart()> judge) {
-        // ★ 2026-10-04 用户第 1 条「拖拽到相应区域」：整行是一个 QWidget 容器 ⇒ 丢在
-        //   标签/按钮/空白处都能接住（`drop_zones_` 只有这一份接线实现）。
+        // 整行作为拖放区域，标签、按钮和空白处都能接收。
         auto* container = ui::make_transparent_row();
         auto* row = new QHBoxLayout(container);
         row->setContentsMargins(0, 0, 0, 0);
@@ -163,8 +145,7 @@ ConvertPage::ConvertPage(QWidget* parent)
         auto* browse = new QPushButton(xrkit::shell::tr_zh("选择…"));
         row->addWidget(browse, 0);
         QObject::connect(browse, &QPushButton::clicked, this, [this, edit, title, judge] {
-            // ★ 2026-10-04 用户第 2 条：起点 = ①上次的选择（＝框里现有的值）→ ②唯一输入目录
-            //   → ③工具自身所在文件夹（exe 位置；**不是 CWD**）。算法只有 dialog_start.h 一份。
+            // 起点优先使用当前值，其次唯一输入目录，最后工具所在目录。
             const QString picked = QFileDialog::getExistingDirectory(
                 this, title, resolve_dialog_start(judge ? judge() : DialogStart{}));
             if (!picked.isEmpty()) edit->setText(QDir::toNativeSeparators(picked));
@@ -192,9 +173,7 @@ ConvertPage::ConvertPage(QWidget* parent)
     enc_row->addStretch(1);
     body_layout()->addLayout(enc_row);
 
-    // ═══ ★ 2026-10-06 D2 批：1.x 的"转换设置"那一整行 ═══
-    //   扩展名（默认 `.xml`）/ 递归子目录（**默认开**）/ 备份（默认开）/ 排除模式。
-    //   控件名都带 `convert_` 前缀 ⇒ `--shot` 的 GEOM/LBL 能直接量到它们。
+    // 转换设置行：扩展名、递归子目录、备份和排除模式。
     ext_edit_ = new QLineEdit;
     ext_edit_->setObjectName(QStringLiteral("convert_exts"));
     ext_edit_->setText(QStringLiteral(".xml"));
@@ -202,10 +181,10 @@ ConvertPage::ConvertPage(QWidget* parent)
     ext_edit_->setPlaceholderText(QStringLiteral(".xml"));
     recursive_box_ = new QCheckBox(xrkit::shell::tr_zh("递归子目录"));
     recursive_box_->setObjectName(QStringLiteral("convert_recursive"));
-    recursive_box_->setChecked(true);  // 1.x `self.recursive = tk.BooleanVar(value=True)`
+    recursive_box_->setChecked(true);  // 默认递归子目录
     backup_box_ = new QCheckBox(QStringLiteral("备份到 源目录\\backup"));
     backup_box_->setObjectName(QStringLiteral("convert_backup"));
-    backup_box_->setChecked(true);     // 1.x `self.backup_files = tk.BooleanVar(value=True)`
+    backup_box_->setChecked(true);     // 默认备份源文件
     exclude_edit_ = new QLineEdit;
     exclude_edit_->setObjectName(QStringLiteral("convert_exclude"));
     exclude_edit_->setPlaceholderText(xrkit::shell::tr_zh("排除模式（逗号分隔，如 *backup*,temp*）"));
@@ -218,8 +197,7 @@ ConvertPage::ConvertPage(QWidget* parent)
     opt_row->addWidget(new QLabel(xrkit::shell::tr_zh("排除：")), 0);
     opt_row->addWidget(exclude_edit_, 1);
     body_layout()->addLayout(opt_row);
-    // 1.x `on_output_dir_change`：输出目录非空 ⇒ 备份勾选框**取消勾选并禁用**
-    //   （备份只对"原地转换"有意义 —— 输出到新目录时源文件根本不会被改）。
+    // 输出目录非空时禁用备份选项，此时不会修改源文件。
     QObject::connect(output_edit_, &QLineEdit::textChanged, this,
                      [this](const QString&) { sync_backup_enabled(); });
     sync_backup_enabled();
@@ -231,37 +209,25 @@ ConvertPage::ConvertPage(QWidget* parent)
         if (row < 0 || row >= static_cast<int>(row_texts_.size())) return QString();
         return row_texts_[static_cast<size_t>(row)];
     });
-    // ★★ 2026-10-05（用户报告 #6，原话：「**编码转换的中间那块区域并没有设计滚动条。**」）：
-    //   修前这里直接 `addWidget(rows_, 1)` —— 行列表高度由卡片给（实测 1034×232），
-    //   行数超了就**永远够不着**（`VirtualList::scroll_top()` 恒为 0）。用户点得出来的现象
-    //   就是"没有滚动条"。
-    //   ⇒ 给它套一层**页内视口**（由 `PageBase` 造，见那里的说明）：装不下就出现条子、能滚；
-    //     装得下就不占位（滚动不变量 ①②：判据是"能不能滚"，不是"条子看不看得见"）。
+    // 给行列表套一层页内视口，内容超出时显示滚动条。
     rows_viewport_ = make_inner_scroll(rows_, QStringLiteral("convert_rows_viewport"));
     auto* rows_pane = new ui::ResultPane;
     rows_pane->setObjectName(QStringLiteral("convert_rows_pane"));
     rows_pane->add_content(rows_viewport_, 1);
     body_layout()->addWidget(rows_pane, 1);
     if (rows_viewport_ != nullptr) {
-        // ★★ 2026-10-05（#6 的真接线）：行列表是**自绘虚拟列表** —— 它拿自己的 `height()`
-        //   当视口高、按内部 `top_` 只画那几行。所以这层视口必须按"**自带滚动的画布**"走：
-        //   · **不挪**行列表（不然 `top_` 恒为 0、池子涨到全量行 ＝ 虚拟化被关掉）；
-        //   · 画布高＝视口高（`visible_range` 才对）；
-        //   · 条子的值交回 `VirtualList::set_scroll_top` —— 这一步不做，用户拖条子**看不出任何变化**
-        //     （自检 #6 ③ 实测：`value=1935` 而 `scroll_top()=0`）。
-        //   修前只有 `make_inner_scroll` 那一层（＝"挪整块画布"的模型）⇒ 条子在、但内容不动。
+        // 行列表自行处理滚动：画布不移动，滚动条值交给 set_scroll_top。
         rows_viewport_->set_self_scrolling_body(true);
         rows_viewport_->set_offset_delegate([this](int value) {
             if (rows_ != nullptr) rows_->set_scroll_top(value);
         });
     }
 
-    // ⑬13.6：任务壳负责 running/线程/失败路径/进度；**暂停是 App 自己的状态机**。
+    // 任务壳负责运行状态、线程、失败路径和进度；暂停由页面维护。
     task_ = new TaskShell(this);
-    task_->set_idle_status(xrkit::shell::tr_zh("就绪"));  // ⑬13.5：空闲文案必须非空
+    task_->set_idle_status(xrkit::shell::tr_zh("就绪"));  // 空闲状态文案
     task_->set_message_handler([this](const QString& text) { add_row(text); });
-    // ★ D2 批：1.x 的「取消」**先确认**（`messagebox.askyesno`）—— 确认钩子挂在共用的
-    //   任务壳上（六页里只有本页装它），不另造一颗按钮。
+    // 取消前先确认，确认钩子挂在任务壳上。
     task_->set_cancel_confirm([this] {
         return QMessageBox::question(this, xrkit::shell::tr_zh("确认"),
                                      xrkit::shell::tr_zh("确定要取消当前转换任务吗？")) ==
@@ -269,11 +235,7 @@ ConvertPage::ConvertPage(QWidget* parent)
     });
     footer_layout()->addWidget(task_->panel(), 0);
 
-    // ★★ 2026-10-07（审计补充 F3「孤儿顶层控件」）：修前是
-    //   `status_ = new QLabel(task_->status());` —— `TaskShell::status()` 返回 **QString**，
-    //   于是造出一个**无父**标签（顶层窗口、从不进布局）⇒ 而本页**多处提示只有 `status_`
-    //   这一条通道**（"还没选源" / 备份恢复结论 / 复制 id …）⇒ 用户一个字都看不见。
-    //   口径：页面级消息标签必须有父、进布局。
+    // 页面状态标签必须有父对象并加入布局。
     status_ = new QLabel;
     status_->setObjectName(QStringLiteral("convert_status"));
     status_->setWordWrap(true);
@@ -288,7 +250,7 @@ ConvertPage::ConvertPage(QWidget* parent)
         toggle_pause();
         pause_button_->setText(paused() ? xrkit::shell::tr_zh("继续") : xrkit::shell::tr_zh("暂停"));
     });
-    // ★ 1.x 的另外四颗按钮（原来 2.x 一颗都没有）
+    // 恢复备份、清空备份、打开输出和导出统计按钮
     restore_button_ = add_action(xrkit::shell::tr_zh("恢复备份"));
     restore_button_->setObjectName(QStringLiteral("convert_restore"));
     QObject::connect(restore_button_, &QPushButton::clicked, this, [this] { run_restore(); });
@@ -324,7 +286,7 @@ ConvertPage::ConvertPage(QWidget* parent)
             return;
         }
         const QString out_dir = output_edit_->text().trimmed();
-        // ★ 2026-11-10（用户）：原地转换且没勾备份 ⇒ 必须先弹窗，不能直接覆盖源文件。
+        // 原地转换且未勾选备份时必须先确认，避免无备份覆盖源文件。
         if (out_dir.isEmpty() &&
             (backup_box_ == nullptr || !backup_box_->isChecked())) {
             const auto answer = QMessageBox::warning(
@@ -344,9 +306,7 @@ ConvertPage::ConvertPage(QWidget* parent)
     refresh_rows();
 }
 
-// ★★ P17-87（§四·9）：撤掉构造期注入的那个**模态确认器** —— 它捕获了 `this`，
-//   页面一走就必须撤，否则进程级留着一个指向死窗口的回调（下一次转换会
-//   `invokeMethod` 一个已析构的对象；本批实测症状：自检卡在模态上不动）。
+// 析构时撤销页面注入的编码确认器，避免回调指向已销毁对象。
 ConvertPage::~ConvertPage() { etxt::set_encoding_confirm(nullptr); }
 
 void ConvertPage::fill_encoding_combos() {
@@ -355,18 +315,17 @@ void ConvertPage::fill_encoding_combos() {
         source_combo_->addItem(utf8(name), utf8(name));
         target_combo_->addItem(utf8(name), utf8(name));
     }
-    // ★ D2 批：目标侧独有的项（ascii）。**源侧不加** —— 源是猜的，见文件头的长注释。
+    // 仅目标侧支持 ascii，源侧不提供。
     for (const std::string& name : etxt::target_only_encodings()) {
         target_combo_->addItem(utf8(name), utf8(name));
     }
-    target_combo_->setCurrentIndex(0);  // utf-8
+    target_combo_->setCurrentIndex(0);  // 默认 UTF-8
 }
 
 QStringList ConvertPage::extensions() const { return parse_extensions(ext_edit_->text()); }
 
 QStringList ConvertPage::backup_extensions() const {
-    // 1.x：恢复/清空都按 `bak_exts = [f"{e}.bak" for e in exts]` 过滤 ⇒ 与扩展名框同源。
-    // 扩展名为空 ⇒ 退回默认 `.xml`（否则这条按钮会"点了没反应"）。
+    // 备份扩展名与扩展名框同源；为空时使用默认的 .xml。
     QStringList exts = extensions();
     if (exts.isEmpty()) exts << QStringLiteral(".xml");
     return exts;
@@ -427,14 +386,7 @@ void ConvertPage::toggle_pause() { set_paused(!paused()); }
 bool ConvertPage::wait_if_paused(bool block) {
     if (!paused_.load()) return true;
     ++pause_gate_hits_;
-    // ★★ 2026-10-10（P17-1，审计 03 F-02 High）：**暂停等待必须能被取消位打断**。
-    //
-    // 修前事实：循环条件只看 `paused_`，而 `~TaskShell()` 只置取消位、**完全不碰 `paused_`**
-    // （`paused_` 只有主线程 `set_paused(false)` 能清）⇒ 用户点「暂停」后关窗：worker 卡在
-    // `while (block && paused_.load())` 里永远不出来，主线程 join 永久阻塞 ⇒ 进程关不掉。
-    //
-    // 修法：把取消位并进循环 —— 一旦收到取消，**返回 false**（＝让引擎按"取消"收工，与
-    // gate 的语义一致：false ⇒ 引擎停下、把停在哪儿报出来）。任何阻塞等待都必须能被取消打断。
+    // 暂停等待需要响应取消请求；收到取消时返回 false，让引擎停止。
     while (block && paused_.load()) {
         if (task_ != nullptr && task_->cancel_requested()) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -445,7 +397,7 @@ bool ConvertPage::wait_if_paused(bool block) {
 void ConvertPage::add_row(const QString& text) {
     row_texts_.push_back(text);
     rows_->set_row_count(static_cast<int>(row_texts_.size()));
-    // ★ 2026-10-05（#6）：行数变了 ⇒ 把内容高同步给页内视口（装不下就出条子、能滚）
+    // 行数变化后同步页内视口的内容高度
     sync_inner_scroll();
 }
 
@@ -475,22 +427,14 @@ void ConvertPage::record_stats(const etxt::BatchOutcome& outcome, const QString&
     stats_.failed = static_cast<uint64_t>(outcome.failed);
     stats_.duration = outcome.duration;
     stats_ready_ = true;
-    // 零静默：部分失败要**显式收口**（不是只把最后一行日志留成"失败"）。
-    // ★ 2026-10-06：判定的"不确定部分"也要收口 —— 低置信（纯猜）与"统计否决声明"
-    //   不是失败，但用户必须一眼看到"这批里有多少条是猜的"。**计数全部来自引擎**，
-    //   页面只负责把数字画出来（文案同样来自引擎的逐条标记）。
+    // 汇总低置信、否决声明和判定不符的计数，计数全部来自引擎。
     const QString qualifier = (outcome.low_confidence > 0 || outcome.override_decl > 0)
                                   ? xrkit::shell::tr_zh("（低置信 %1 / 否决声明 %2 / 判定≠实解 %3）")
                                         .arg(outcome.low_confidence)
                                         .arg(outcome.override_decl)
                                         .arg(outcome.used_mismatch)
                                   : QString();
-    // ★★ P17-122（复审计分册 02 #1 Medium ／ 总报告 A-2）：**四个状态各自独立判**。
-    //   修前这里是 `exit_code != 0` → `cancelled` → 全成 —— 而"需要确认"（`needs_confirm`）
-    //   与"取消"都会带上非 0 的 `exit_code` ⇒ **两者都被"有失败"吃掉**：
-    //     · 需要确认 ⇒ 显示「完成，但有失败：成功 0 / 跳过 0 / 失败 0」（自相矛盾）；
-    //     · 取消       ⇒ 显示"有失败"而不是 `stop_reason`。
-    //   ⇒ 语义走具名字段、分支互不覆盖；`exit_code == 3` 只作**兼容**（旧调用方/跨进程）。
+    // 四个状态独立判断，语义使用具名字段，exit_code 仅作兼容。
     if (outcome.needs_confirm) {
         status_->setText(xrkit::shell::tr_zh("需要用户确认（未转换）：成功 %1 / 跳过 %2 / 失败 %3%4")
                              .arg(outcome.success)
@@ -527,7 +471,7 @@ void ConvertPage::run_batch(const QString& source, const QString& out_dir) {
         return;
     }
     if (options.extensions.empty() && !QFileInfo(source).isFile()) {
-        // 1.x：目录模式下没有扩展名直接抛"请输入文件扩展名，例如 .xml,.txt"
+        // 目录模式下必须提供扩展名
         status_->setText(xrkit::shell::tr_zh("请输入文件扩展名，例如 .xml,.txt"));
         return;
     }
@@ -538,7 +482,7 @@ void ConvertPage::run_batch(const QString& source, const QString& out_dir) {
     box->target_enc = utf8(current_target_encoding());
 
     set_busy(true);
-    // ⑬13.2：工作线程**不许碰 UI**（连读控件都不行）—— 参数在主线程冻结成值传进去。
+    // 工作线程不得操作 UI，参数在主线程读取并复制后传入。
     const bool started = task_->run(
         xrkit::shell::tr_zh("编码转换"),
         [this, options, box](const ProgressSink& progress, const MessageSink& message) {
@@ -695,7 +639,7 @@ void ConvertPage::run_clear_backup() {
 }
 
 void ConvertPage::open_output() {
-    // 1.x `open_out_dir`：无输出目录 ⇒ 退到源目录（单文件模式退到它所在目录）
+    // 无输出目录时使用源目录；单文件使用其所在目录。
     QString dir = output_edit_->text().trimmed();
     if (dir.isEmpty()) {
         const QString src = source_edit_->text().trimmed();
@@ -709,7 +653,7 @@ void ConvertPage::open_output() {
         status_->setText(xrkit::shell::tr_zh("目录不存在：%1").arg(QDir::toNativeSeparators(dir)));
         return;
     }
-    // 1.x：`open_in_explorer` 失败返回 False，原先忽略返回值 ⇒ 点了没反应（用户以为工具坏了）
+    // 打开目录失败时给出提示，避免按钮看起来没有反应。
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir))) {
         status_->setText(xrkit::shell::tr_zh("打开失败：%1（可能缺少文件管理器关联或权限不足）")
                              .arg(QDir::toNativeSeparators(dir)));
@@ -721,8 +665,7 @@ void ConvertPage::open_output() {
 bool ConvertPage::export_stats(const QString& path, QString* problem) {
     etxt::ConvertStats stats = stats_;
     if (!stats_ready_) {
-        // 1.x：没有统计快照时用**当前界面值**（`_ensure_snap()`），计数留 0。
-        // 不静默：调用方会看到"还没有可导出的统计"这句提示，而文件照样按字段全写。
+        // 没有统计快照时使用当前界面值，计数保持为 0。
         stats = etxt::ConvertStats{};
         const QString source = source_edit_->text().trimmed();
         stats.generated_at = QDateTime::currentDateTime()
@@ -744,16 +687,14 @@ bool ConvertPage::export_stats(const QString& path, QString* problem) {
     return true;
 }
 
-// ★ 2026-10-04 用户第 2 条（"目录定向"）：这两个函数是**各"选择"调用点的判据唯一实现** ——
-//   按钮 lambda 先绑它们（见构造期 `source_judge` / `output_judge`），自检也断言它们
-//   ⇒ "自检断言的东西"与"真点按钮跑的东西"是同一份，不可能分叉。
+// 选择对话框起点的唯一实现，按钮和自检共用。
 DialogStart ConvertPage::source_dialog_start() const {
-    // 源路径是**第一输入**：没有对应的输入目录 ⇒ 走到"工具自身所在文件夹"
+    // 源路径没有对应的输入目录，起点使用工具所在目录。
     return dialog_start_for(source_edit_->text(), QStringList(), false);
 }
 
 DialogStart ConvertPage::output_dialog_start() const {
-    // 输出目录 ← 源路径（唯一才用；空/多元 ⇒ 工具目录）
+    // 输出目录优先使用唯一的源路径，否则使用工具目录。
     return dialog_start_for(output_edit_->text(), QStringList{source_edit_->text()}, false);
 }
 

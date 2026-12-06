@@ -1,27 +1,13 @@
 # -*- coding: utf-8 -*-
-"""判据 C-04：`PYHOST` 报告的 `reason` 必须先**折成一行**（第三方只读审计 C-04）。
+"""PYHOST 报告的 reason 必须折成一行。
 
-修前事实（审计原话）
---------------------
-「**C-04** `python_host_report` 的 `reason` 未折行：`PyStatus.err_msg` 带换行时破坏
-"一行一条"协议。」
+python_host_report 的 reason 若包含换行会破坏一行一条协议。
 
-代码核：`py_host.cpp` 里 `" reason=" + status.reason` —— 解释器错误文本（多帧 traceback）
-直接把 `\n` 带进了那条机器记录。
+py_host_one_line 将回车、换行与制表符转为空格并压缩连续空白，
+python_host_report 仅对该字段调用。
+判据检查源码调用、空白分类实现、头文件声明与自检行为。
 
-修法
-----
-`py_host_one_line(text)`：`\r`/`\n`/`\t` → 空格、合并连续空白、吃行首空白；
-`python_host_report()` 只对 `reason` 用它（**只洗这一个字段** —— 路径里的空格不许动）。
-
-断言
-----
-A 源码里 `python_host_report()` 用的是 `py_host_one_line(status.reason)`（不是裸 `status.reason`）；
-B `py_host_one_line` 的实现真的在分类空白（出现 `'\\r'`、`'\\n'`、`'\\t'` 三个字符字面量）；
-C 头文件有声明，且注释写明"一行一条记录"的理由；
-D 行为那半在 `--selftest`（多行输入 ⇒ 单行输出、内容不丢、连续空白压掉、报告整行无换行）。
-
-退出码：0=绿 / 1=红 / 2=缺输入。`--cpp`/`--hdr` 只为取证。
+退出码 0=通过，1=失败，2=缺输入。
 """
 
 from __future__ import annotations

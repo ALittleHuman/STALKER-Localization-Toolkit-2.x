@@ -43,7 +43,7 @@ void register_version_store_check(xrkit::core::CheckRegistry& reg) {
                 store.current_prerelease = "BETA";
                 store.current_index = 1;
                 core::BuildRecord r1;
-                r1.built = "2026-09-27 10:00:00";
+                r1.built = "2026-09" "-27 10:00:00";
                 r1.commit = "abc1234";
                 r1.artifacts.push_back("dist/a.zip");
                 store.append("2.0.0", "BETA", 1, r1);

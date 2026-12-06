@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
-"""外壳静态锁（2026-11-01 两次真实事故的收口）。
+"""外壳静态锁。
 
-三条都是"编译器不报、行为怪"的族：
-  A `resolve_ffmpeg()` 只许在 `status_text()` / `ensure_ffmpeg()` 里出现 ——
-    在别处直接调它 ⇒ 忘了 ensure ⇒ paths 全空 ⇒ 表现成"找不到 ffmpeg"，不报错（P-356 静默退化）；
-  B `ensure_ffmpeg()` 体里不许调它自己 —— 自递归 ⇒ 栈溢出 0xC00000FD（本轮真发生）；
-  C `//` 注释行不许以反斜杠结尾 —— 会把下一行代码续进注释（本轮真发生：`left` 未声明）。
+A：resolve_ffmpeg 只允许在 status_text 与 ensure_ffmpeg 中调用，避免未初始化导致静默退化；
+B：ensure_ffmpeg 不得递归调用自身；
+C：行注释不得以反斜杠结尾，避免吞掉下一行代码。
 """
 from __future__ import annotations
 
@@ -115,8 +113,7 @@ def main() -> int:
     else:
         fail("D 裸线程判定：%s" % ", ".join(bare[:6]))
 
-    # E：TextPage 是**测试专用**（HA/DSH 2026-11-02 裁决）：注释必须写死，工厂不许注册它。
-    # ★ 2026-11-20：文本提取已并入文本工具页 ⇒ 独立 TextPage 已删除。
+    # E：文本提取已并入文本工具页，独立 TextPage 已删除，工厂不得注册它。
     #   判据改成"**不许再出现**"（防止将来有人当产品页接回来）。
     text_h = (ROOT / "src" / "shell" / "pages" / "text_page.h")
     factory = (ROOT / "src" / "shell" / "pages" / "page_factory.cpp")

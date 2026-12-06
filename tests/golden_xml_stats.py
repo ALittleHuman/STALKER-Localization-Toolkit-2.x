@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""XML 统计模式的黄金对拍：2.x（`engine::xml`） vs **Python 自己的口径**。
+"""XML 统计模式对拍：引擎结果与 Python splitlines 及参照 ID_PATTERN 比较。
 
-参照不是"我以为应该长什么样"，而是两件**真实存在**的东西：
-  ① 行数 = `len(text.splitlines())`（Python 内置语义；1.x 曾错误地对结尾换行额外 +1）；
-  ② ID 计数 = 1.x `apps/xml_compare_app.py` 里的 `ID_PATTERN`
-     （`\\bid\\s*=\\s*["']([^"']+)["']`，re.I，且**先剥掉开头的 XML 声明**）。
-解码走 1.x 的 `read_text_file`（与门禁 [14] 同一份参照），所以这条对拍只考"行数/ID"。
+行数使用 splitlines 语义；ID 计数使用参照正则，并先剥离开头 XML 声明。
+解码调用参照 read_text_file，因此本对拍只检查行数与 ID 计数。
 
     python tests/golden_xml_stats.py            # 对拍
     python tests/golden_xml_stats.py --list     # 只打印样本量
@@ -39,7 +36,7 @@ REAL_ROOTS = [
     samples.find_alias("sample.soc_source"),
 ]
 
-# 与 1.x 逐字一致的 ID 正则与"剥开头声明"的正则
+# 与参照一致的 ID 正则与剥离开头声明的正则
 ID_PATTERN = re.compile(r"""\bid\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 DECL_PATTERN = re.compile(r"^\s*\ufeff?\s*<\?xml[^>]*\?>\s*", re.IGNORECASE | re.DOTALL)
 
@@ -83,7 +80,7 @@ def real_files() -> list[Path]:
 
 
 def reference_1x(path: Path) -> tuple[str, int, int]:
-    """1.x `read_text_file` 解码 → (编码名, Python 的行数, 1.x 正则的 ID 数)。"""
+    """使用参照 read_text_file 解码，返回编码名、行数与参照正则的 ID 数。"""
     if str(TOOLKIT_1X) not in sys.path:
         sys.path.insert(0, str(TOOLKIT_1X))
     from toolkit_textio import read_text_file  # noqa: PLC0415
@@ -133,10 +130,10 @@ def candidate_2x_text(rel: str, path_a: Path, path_b: Path) -> dict:
 
 
 def load_1x_text_mode():
-    """把 1.x 的文本模式实现**按 AST 摘出来**执行（不 import 模块 —— 那会拖进 tkinter）。
+    """按 AST 摘出参照实现的文本模式函数并执行，避免导入模块拖入 tkinter。
 
-    参照就是 1.x 的**源码本身**（`_fix_entities` + `parse_file_text_by_id` +
-    `compare_text_content` + 三个模块级正则），所以不存在"我转述错了"。
+    参照即源码本身，包括 _fix_entities、parse_file_text_by_id、compare_text_content
+    与三个模块级正则。
     """
     import ast
     import xml.etree.ElementTree as ET  # noqa: N817
@@ -161,7 +158,7 @@ def load_1x_text_mode():
             exec(compile(ast.Module([node], []), "<1x>", "exec"), ns)  # noqa: S102
     missing = [n for n in (wanted_funcs | wanted_consts) if n not in ns]
     if missing:
-        raise SystemExit("1.x 源码里缺这些定义：%s" % ", ".join(sorted(missing)))
+        raise SystemExit("参照源码缺少这些定义：%s" % ", ".join(sorted(missing)))
     return ns
 
 
@@ -209,7 +206,7 @@ def text_mode_cases(work: Path) -> list[tuple[str, Path, Path]]:
         ("bare_amp.xml",
          '<string_table><string id="e"><text>tom & jerry</text></string></string_table>',
          '<string_table><string id="e"><text>tom &amp; jerry</text></string></string_table>'),
-        # 重复 id：后出现的覆盖先出现的（1.x 直接 dict 赋值）
+        # 重复 id：后出现的覆盖先出现的，与参照的 dict 赋值一致
         ("dup_id.xml",
          '<r><s id="d"><text>first</text></s><s id="d"><text>second</text></s></r>',
          '<r><s id="d"><text>second</text></s></r>'),
@@ -217,11 +214,11 @@ def text_mode_cases(work: Path) -> list[tuple[str, Path, Path]]:
         ("one_side.xml",
          '<r><s id="only_a"><text>1</text></s></r>',
          '<r><s id="only_b"><text>2</text></s></r>'),
-        # 注释里带 `--`（1.x 的 _COMMENT_BAD 要修）与多根平铺
+        # 注释中包含 --，以及多根平铺
         ("flat_and_comment.xml",
          '<!-- a -- b --><s id="p"><text>v</text></s><s id="q"><text>w</text></s>',
          '<!-- a -- b --><s id="p"><text>v</text></s><s id="q"><text>W</text></s>'),
-        # 坏 XML：两侧都解析不出来 ⇒ 结果不可信（1.x 只告警）
+        # 坏 XML：两侧都无法解析，结果不可信
         ("broken.xml",
          '<r><s id="a"><text>x</text></s>',
          '<r><s id="a"><text>x</text></s>'),
@@ -260,8 +257,8 @@ def main() -> int:
     records: list[dict] = []
 
     def has_comment_dash(path: Path) -> bool:
-        # 2026-11-10（用户）：X-Ray 容忍 `<!-- ---- -->`；2.x 也容忍，1.x 参照会
-        # 把整份判 0 条。这类差异登记为**有意口径差异**，不算回归。
+        # X-Ray 允许注释内出现 --；参照实现会把整份判为 0 条
+        # 该差异登记为有意口径差异，不算回归
         raw = path.read_bytes()
         for match in re.finditer(rb"<!--(.*?)-->", raw, re.S):
             if b"--" in match.group(1):
@@ -303,7 +300,7 @@ def main() -> int:
                     failures.append("%s：参照 lines=%d ids=%d / 候选 lines=%d ids=%d"
                                     % (path.name, lines, ids, got_lines, got_ids))
 
-        # ── 文本模式（ID 文本对比）：参照 = 1.x 源码按 AST 摘出来直接跑 ──
+        # 文本模式：按 AST 摘出参照源码直接执行
         text_ns = load_1x_text_mode()
         for name, path_a, path_b in text_mode_cases(work):
             rel = "config/gameplay/" + name
@@ -378,7 +375,7 @@ def main() -> int:
     if args.write:
         BASELINE.parent.mkdir(parents=True, exist_ok=True)
         BASELINE.write_text(json.dumps(
-            {"note": "参照=Python splitlines + 1.x ID_PATTERN", "synth": records},
+            {"note": "参照为 Python splitlines 与参照 ID_PATTERN", "synth": records},
             indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print("已写基线 → %s" % BASELINE.relative_to(ROOT))
 
@@ -386,7 +383,7 @@ def main() -> int:
         print("  ✗ %s" % item)
     if len(failures) > 10:
         print("  …（还有 %d 条）" % (len(failures) - 10))
-    print("  口径差异：注释含 -- 的样本 %d 个（2.x 容忍、1.x 判 0 条，登记为有意差异）"
+    print("  口径差异：注释含 -- 的样本 %d 个（本实现容忍，参照判 0 条，登记为有意差异）"
           % comment_dash)
     print("GOLDEN-XML-STATS: %s (compared=%d failed=%d)"
           % ("FAIL" if failures else "PASS", compared, len(failures)))

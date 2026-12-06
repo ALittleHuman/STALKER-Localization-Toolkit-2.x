@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""语言包识别（`--langpack-scan`）判据：**四档识别 + 只读 + 真包夹具**。
+"""--langpack-scan 的四档识别判据。
 
-口径（2026-10-26 用户拍板 + `12_规划_语言包识别与分部位字体.md` §三/§3.1）：
-  · 只读扫描一个目录；不改任何文件（本脚本用完即删临时目录，并核源目录 mtime/sha 不变）；
-  · 判定顺序写死：有 ttf + 段里有 name ⇒ IX-Ray（矢量优先，dds 忽略）；否则有 dds ⇒ 三档位图
-    （shader=hud\\font ⇒ CoP；目录 config ⇒ SoC；否则 ClS）；都没有 ⇒ unknown + 退码 2；
-  · 识别结构，不识别模组：夹具里不出现任何模组名。
+扫描只读，不修改文件；判定顺序为 IX-Ray、CoP、SoC、ClS，
+均不满足时返回 unknown 与退出码 2。
+按结构识别，夹具不包含模组名。真包缺失时记为未覆盖。
 
-退出码：0=全过；1=有判红；2=真包夹具缺失（外部前提缺件，进"本次未覆盖"）。
+退出码 0=通过，1=失败，2=缺真包夹具。
 """
 from __future__ import annotations
 
@@ -23,15 +21,13 @@ import samples  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
 
-# ★★ 2026-10-27（用户把 MODS 挪到了游戏目录的**上一级**，且有开关前缀 `~`）：
-#   真包夹具改成"按候选根 + 两种前缀"解析，找不到才记缺样本（不再写死一条绝对路径）。
+# 真包夹具按候选根与两种前缀解析，找不到时记为缺样本
 _GAME_ROOTS = [
     samples.find_alias("mod.cop_ixray"),
     samples.find_alias("mod.cop_parent"),
 ]
 _PACK_NAMES = ["NotoSansSC", "HPSimplifiedHans-Light", "HPSimplifiedHans-Regular"]
-# ★ 2026-11-05：MODS 下还有 `汉化\_sync_backup\汉化包\<同名>` 的**备份目录**（CoP 107 更新时产生），
-#   它不是发布形态（缺 fonts.ltx）⇒ 扫描真包时必须跳过，否则会把备份误判成 cis。
+# MODS 下的 _sync_backup 为备份目录，缺 fonts.ltx，扫描真包时必须跳过
 _SKIP_MARKERS = ("_sync_backup",)
 
 
@@ -42,9 +38,7 @@ def real_packs() -> list:
             if not mods.is_dir():
                 continue
             for name in _PACK_NAMES:
-                # ★ 2026-11-05：优先用 `~<名>`（未被 MODS 覆盖的原始发布包）。
-                #   MODS\<名> 可能已被更新器改写过（实测 NotoSansSC 被 107 更新剥成无字体形态，
-                #   识别成 cis 是对的）⇒ 真包夹具只认"原始形态"，否则判据会随用户 mod 状态漂。
+                # 优先使用未被 MODS 覆盖的原始发布包，避免判据随用户模组状态漂移
                 for cand in (mods / ("~" + name), mods / name):
                     if cand.is_dir():
                         found.append(cand)

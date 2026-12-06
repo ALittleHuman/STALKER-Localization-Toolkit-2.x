@@ -1,32 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""插件改装 P1 静态锁：**Hub 不许认识具体页**。
+r"""Hub 不得引用具体页类的静态锁。
 
-口径出处（★如实注明）：用户 2026-10-06 过目的《插件架构目标定义》§一.1 ——
-「Hub＝面板容器 + 注册表 + 槽位装配 + 机制提供者；**不含业务**」。
-该文档在**工作区**（`…\STALKER_2x_插件改装_交接\`）而**不在仓库**。
-此前这里引的"插件宿主规格"那份文档**全仓不存在**（P16-0b 由 `tests/check_doc_citations.py`
-判红发现并修正）——判据继承一份不存在的规格，后来的人就无从核对它在守哪句话。
+Hub 仅作为容器、注册表与机制提供者，不包含业务逻辑。
+判据检查 hub.cpp 去除注释后的活代码：不得出现具体页类名、页头文件或内置页清单索引；
+同时要求 Hub 构造与插件槽渲染实际调用 register_builtin_pages 与 sync_pages。
+分析器先以反例自证，再用干净样本验证不误报。
 
-为什么要这条锁：改装的目标是"Hub ＝ 容器 + 注册表 + 机制提供者，**不含业务**"。修前它不成立 ——
-`hub.cpp` 里既有内置六页的清单数组（`kBuiltinPages[]`），又有
-`dynamic_cast<FsPage*>` / `dynamic_cast<XmlPage*>` 去给具体页注入注册表。
-只要这条锁不红，谁都可以把具体页类名再写回 Hub，"Hub 不含业务"就退回成一句口号。
-
-判据（hub.cpp，**去注释后按活代码判**，逐处报 `文件:行号`）：
-  ① 不许出现任何具体页类名（FsPage/ConvertPage/TextPage/XmlPage/VideoPage/FontPackPage）
-     与内置清单类型 `PageInfo`；
-  ② 不许 `#include "pages/xxx_page.h"`（只许 `pages/page_base.h`、`pages/page_factory.h`）；
-  ③ 不许再索引内置页清单（`builtin_page(` 这个调用形；`builtin_page_count()` 只回条数，放行）；
-  ④ **正向**（反过来锁"机制真的被用上"）：`Hub::Hub` 里必须真的
-     `register_builtin_pages(pages_)` + `sync_pages()`，`Hub::render_plugin_slots` 里必须有
-     `sync_pages()` —— 否则"把注册表用法整段删掉、页又变回硬编码"照样能骗过 ①②③。
-
-自证（`selfcheck()`）：先喂**反例**证明每一条都会红，再喂**干净样本**证明不误报。
-★ 静态分析一律走 `tests/_cpp_source.py::strip_comments`（去注释、**保留行号**）——
-不去注释会被"注释里引用了修前那一行"骗成假红（本仓有过这个教训，见 `_cpp_source.py` 的头注释）。
-
-输出（供门禁抓取）：`PAGEHOST ok` / `PAGEHOST fail <详情>`；退出码 0/1。
+输出 PAGEHOST ok 或 fail；退出码 0/1。
 """
 
 import re

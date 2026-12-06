@@ -1,14 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Lua 片段词法判据（2026-11-21，用户口径 B）：看引号在前，认注释在后。
+"""Lua 片段词法判据：先识别引号，再识别注释。
 
-钉死四件事（修前每一条都错）：
-  ① 引号里的 `--` 是内容 ⇒ `"a -- b"` 必须被提取（修前整条丢）；
-  ② 注释里的引号是普通字符 ⇒ `-- don't` 不能把下一行吞成注释；
-  ③ `--[[ ]]` 块注释（含跨行）里的文本**不许**被提取；
-  ④ 改写只在引号字面量内部生效 ⇒ 注释里的同名字面量一个字节都不动。
+引号中的 -- 属于内容，必须提取；注释中的引号不得吞掉下一行；
+块注释中的文本不得提取；改写仅作用于引号字面量。
 
 用法：python tests/check_script_lexer.py
-退出码：0=全过 / 1=有断言不成立。
+退出码 0=通过，1=断言不成立。
 """
 from __future__ import annotations
 
@@ -68,7 +65,7 @@ def main() -> int:
     try:
         print("== ① 引号里的 -- 是内容 ==")
         rewritten, xml = run_case(tmp / "c1", 'local a = "dash -- inside"\n')
-        check("dash -- inside" in xml, "① 「dash -- inside」被提取（修前整条丢）", xml[:200])
+        check("dash -- inside" in xml, "① dash -- inside 被提取", xml[:200])
 
         print("== ② 注释里的引号不开串 ==")
         rewritten, xml = run_case(tmp / "c2", "-- don't break\nlocal b = \"after comment\"\n")
@@ -89,7 +86,7 @@ def main() -> int:
             'local a = "after comment"\n-- local z = "after comment"\n')
         check('game.translate_string("' in rewritten, "④ 代码里的字面量被改写", rewritten)
         check('-- local z = "after comment"' in rewritten,
-              "④ 注释里的同名字面量原样保留（修前会被改）", rewritten)
+              "④ 注释里的同名字面量原样保留", rewritten)
 
         print("== ⑥ 注释里的文本长相**不会**被误提取 ==")
         rewritten, xml = run_case(tmp / "c7", '-- "--[[hello big world]]"' + "\n")

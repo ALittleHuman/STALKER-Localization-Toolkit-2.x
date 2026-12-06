@@ -15,7 +15,7 @@ std::string semver() {
 std::string version_string() {
     std::string s = semver();
     if (kChannel != nullptr && kChannel[0] != '\0') {
-        s += "." + std::to_string(kBuildNumber);   // ★ 模型 C：版本串 = x.y.z.<build>
+        s += "." + std::to_string(kBuildNumber);   // 测试版版本串为 x.y.z.<build>
     }
     return s;
 }
@@ -35,13 +35,13 @@ bool version_string_is_well_formed(const std::string& s) {
         }
     }
     if (i == s.size()) return true;   // 正式版
-    if (s[i] == '.') {                // ★ 模型 C：测试版 x.y.z.<build>
+    if (s[i] == '.') {                // 测试版 x.y.z.<build>
         ++i;
         const size_t start = i;
         while (i < s.size() && is_digit(s[i])) ++i;
         return i > start && i == s.size();
     }
-    if (s[i] != ' ') return false;    // 旧形态 x.y.z <标记>（只为读旧串）
+    if (s[i] != ' ') return false;    // 兼容读取 x.y.z <标记> 形式
     return i + 1 < s.size();          // 标记不能为空
 }
 

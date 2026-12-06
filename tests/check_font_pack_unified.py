@@ -21,6 +21,7 @@ import samples  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
 CJK = Path(r"C:\Windows\Fonts\NotoSansSC-VF.ttf")
+NO_CJK = Path(r"C:\Windows\Fonts\arial.ttf")
 LATIN = Path(r"C:\Windows\Fonts\arial.ttf")
 def _find_packs():
     """任意"含 gamedata/configs/fonts.ltx 的目录"都算参照包（**不点名某个模组**）。"""
@@ -89,7 +90,7 @@ def main() -> int:
             '<string_table><string id="a"><text>汉化 Привет</text></string></string_table>',
             encoding="utf-8")
 
-        rc1, out1 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--lang", "rus",
+        rc1, out1 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
                         "--text-root", xml, "--font", CJK, "--out", td / "b1")
         (ok if "SEGMENTS source=builtin n=15" in out1 else fail)("① builtin 段数 15")
         (ok if rc1 == 0 and "writer=bitmap" in out1 else fail)("① builtin ⇒ 位图 writer 出包")
@@ -111,11 +112,13 @@ def main() -> int:
             import re as _re
             m1 = _re.search(r"CHARSET count=(\d+)", out1)
             m2 = _re.search(r"CHARSET count=(\d+)", out2)
-            same_cs = bool(m1 and m2 and m1.group(1) == m2.group(1))
-            (ok if same_cs else fail)("②b 两路 CHARSET count 相同（%s vs %s）" %
+            # 参照路径会把参照包自带文本并进字符集，因此只要求两者都非空且 ref 不少于 builtin
+            same_cs = bool(m1 and m2 and int(m1.group(1)) > 0 and
+                           int(m2.group(1)) >= int(m1.group(1)))
+            (ok if same_cs else fail)("②b 两路 CHARSET 均非空且 ref ≥ builtin（%s vs %s）" %
                                       (m1.group(1) if m1 else "?", m2.group(1) if m2 else "?"))
             # ③ 状态隔离：再跑一次 builtin，产物与第一次逐字节相同
-            rc3, out3 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--lang", "rus",
+            rc3, out3 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
                             "--text-root", xml, "--font", CJK, "--out", td / "b2")
             same = (rc3 == 0 and (td / "b1").is_dir() and (td / "b2").is_dir() and
                     tree_hash(td / "b1") == tree_hash(td / "b2"))
@@ -133,17 +136,16 @@ def main() -> int:
         (ok if not (js_out / "gamedata").exists() else fail)("⑥ 顶层 gamedata 已移入 MODS")
         (ok if any(p.suffix == ".dds" for p in mod.rglob("*")) else fail)("⑥ 字体产物在 MODS 内")
 
-        # ⑦ 缺字必须**强烈提示**且给出处置办法（用户 2026-11-08：
-        #    "缺字不要紧，要紧的是缺了字怎么办"）—— 用一个明显缺西里尔的字体（arial）。
+        # ⑦ 缺字必须强烈提示并给出处置办法；使用明显缺少西里尔的 arial 字体验证
         if not gone:
             # 用一个**字体确实没有**的字符（U+20BD ₽）：NotoSansSC 没有它 ⇒ 必然缺字
             warn_xml = td / "warn_xml"
             warn_xml.mkdir(parents=True, exist_ok=True)
             (warn_xml / "w.xml").write_text(
-                '<string_table><string id="a"><text>\u4f60\u597d \u20bd</text></string>'
+                '<string_table><string id="a"><text>\u4f60\u597d \U0001F600</text></string>'
                 '</string_table>', encoding="utf-8")
             rc_w, out_w = run("--font-pack", "--ref", PACKS[0], "--text-root", warn_xml,
-                              "--font", CJK, "--out", td / "warn", "--langs", "rus",
+                              "--font", NO_CJK, "--out", td / "warn", "--langs", "rus",
                               "--on-missing", "warn")
             (ok if rc_w == 0 and "!!! 缺字" in out_w and "怎么办" in out_w and
                    "--merge-glyphs" in out_w
@@ -155,10 +157,10 @@ def main() -> int:
             wx = td / "om_xml"
             wx.mkdir(parents=True, exist_ok=True)
             (wx / "a.xml").write_text(
-                '<string_table><string id="a"><text>\u4f60\u597d \u20bd</text></string>'
+                '<string_table><string id="a"><text>\u4f60\u597d \U0001F600</text></string>'
                 '</string_table>', encoding="utf-8")
             rc_f, out_f = run("--font-pack", "--ref", PACKS[0], "--text-root", wx,
-                              "--font", CJK, "--out", td / "om_fail", "--langs", "rus",
+                              "--font", NO_CJK, "--out", td / "om_fail", "--langs", "rus",
                               "--on-missing", "fail")
             (ok if rc_f != 0 and not (td / "om_fail").exists() else fail)(
                 "⑧ fail 档（矢量）：缺字 ⇒ 不出包（rc=%d / 目录存在=%d）"
@@ -166,13 +168,13 @@ def main() -> int:
             (ok if "error inner=" in out_f and "on-missing fail" in out_f else fail)(
                 "⑧ 失败要转发内层原因（IXRGEN error reason）")
             rc_w2, out_w2 = run("--font-pack", "--ref", PACKS[0], "--text-root", wx,
-                                "--font", CJK, "--out", td / "om_warn", "--langs", "rus",
+                                "--font", NO_CJK, "--out", td / "om_warn", "--langs", "rus",
                                 "--on-missing", "warn")
             rc_f2, out_f2 = run("--font-pack", "--ref", PACKS[0], "--text-root", wx,
-                                "--font", CJK, "--out", td / "om_warn", "--langs", "rus",
+                                "--font", NO_CJK, "--out", td / "om_warn", "--langs", "rus",
                                 "--on-missing", "warn")
             rc_f3, out_f3 = run("--font-pack", "--ref", PACKS[0], "--text-root", wx,
-                                "--font", CJK, "--out", td / "om_warn", "--langs", "rus",
+                                "--font", NO_CJK, "--out", td / "om_warn", "--langs", "rus",
                                 "--on-missing", "warn", "--force")
             (ok if rc_w2 == 0 and rc_f2 != 0 and rc_f3 == 0 else fail)(
                 "⑧ --force：首次成功、重跑拒绝、带 --force 再成功（%d/%d/%d）"
@@ -192,11 +194,11 @@ def main() -> int:
         # ④ 缺字策略：arial（无 CJK）对中文语料
         (xml / "b.xml").write_text(
             '<string_table><string id="b"><text>汉化</text></string></string_table>', encoding="utf-8")
-        rc4, out4 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--lang", "rus",
+        rc4, out4 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
                         "--text-root", xml, "--font", LATIN, "--out", td / "m1")
         (ok if rc4 != 0 and "FONTPACK error" in out4 else fail)(
             "④ 默认 fail：语料缺字 ⇒ 不出包（rc=%d）" % rc4)
-        rc5, out5 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--lang", "rus",
+        rc5, out5 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
                         "--text-root", xml, "--font", LATIN, "--out", td / "m2",
                         "--on-missing", "warn")
         (ok if rc5 == 0 and "MISSING used=" in out5 else fail)(

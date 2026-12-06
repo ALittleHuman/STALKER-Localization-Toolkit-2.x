@@ -1,18 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据：**单文件 + 原地 + 备份** 必须真的备份（2026-11-21 用户实测缺陷）。
+"""单文件原地转换的备份判据。
 
-修前事实：`--convert-batch <单文件> "" <src> <dst> --backup` 报 `backed_up=0 exit=1`，
-备份目录一个都没建 —— 因为备份根取的是 `source`（此时是**文件路径**），
-`relative(文件, 文件)` = "." ⇒ 备份路径变成 `<文件>/backup/./x.bak`，建不出来；
-且 CLI 汇总只打 `backed_up`，失败计数没上屏（零静默）。
+通过 CLI 验证：单文件原地备份成功且备份与原文逐字节相同；
+再次运行报告备份已存在且不覆盖；目录原地备份落在源目录 backup 下；
+汇总行必须包含 backup_existed 与 backup_failed 计数。
 
-本判据走真实产品路径（CLI），钉四条：
-  ① 单文件原地 + `--backup` ⇒ rc=0、`backed_up=1`、备份文件存在且**与原文逐字节相同**；
-  ② 同一文件再跑一次 ⇒ `backup_existed=1`、已有备份**不被覆盖**；
-  ③ 目录 + 原地 + `--backup` ⇒ 备份落在 `<源目录>/backup/<文件名>.bak`（1.x 口径）；
-  ④ 汇总行必须带 `backup_existed=` / `backup_failed=`（零静默：失败要能上屏）。
-
-用法：python tests/check_batch_backup.py    （0=全过 / 1=红 / 2=缺构建产物）
+用法：python tests/check_batch_backup.py
+退出码 0=通过，1=失败，2=缺构建产物。
 """
 from __future__ import annotations
 

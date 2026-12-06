@@ -1,16 +1,10 @@
 # -*- coding: utf-8 -*-
-"""依赖路由判据（用户 2026-11-01 口径）。
+"""依赖路由判据。
 
-`[runtime]` 写在哪：**`xrkit_user.ltx`**（本工具的设置文件），不是游戏的 `user.ltx`
-（`user.ltx` 是游戏配置，本仓只在硬条件下读一次做迁移、绝不写）。
-
-优先级（缺一不可，且**不许 PATH 兜底**）：
-  ① 单项显式（`[runtime] ffmpeg=...`）
-  ② `root` + 约定子路径（`bin/ffmpeg.exe` …）
-  ③ 工具目录默认（`<app>/bin/...`）
-  ④ 都没有 ⇒ 明确 missing（退出码非 0）
-
-记法：`@APP@` = 工具目录；`${root}` = root 展开值。
+[runtime] 写入 xrkit_user.ltx，不写游戏的 user.ltx。
+优先级为单项显式、root 加约定子路径、工具目录默认，最后明确 missing；
+不使用 PATH 兜底。
+@APP@ 表示工具目录，${root} 表示 root 展开值。
 """
 import os
 import subprocess
@@ -84,9 +78,7 @@ def main() -> int:
         else:
             fail("@APP@ 没展开对：\n%s" % out[-400:])
 
-        # ③b ★ P-800：**删掉包内 bin\ffprobe.exe 之后的正常形态** ——
-        #   必需件齐、可选件（ffprobe）缺 ⇒ 退出码必须 0 且 optional_missing=1。
-        #   ②（全齐）与 ④（全缺）都覆盖不到这一格；它是"删 ffprobe 那天"的门禁。
+        # ③b 必需件齐全而可选件 ffprobe 缺失时，退出码为 0 且 optional_missing=1
         # 独立夹具：必需件齐（ffmpeg/python/ixr_run/fontlib），只缺 ffprobe
         pack_app = tmp / "pack_app"
         touch(pack_app / "bin" / "ffmpeg.exe")

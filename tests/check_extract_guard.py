@@ -1,40 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-r"""判红锁：`--extract-text` 必须**走 7.5 守卫**（不许原地覆盖源文件 / 不许 `--clean` 删源目录），
-并且**产物写不出去时不许静默报成功**。
+r"""--extract-text 必须经过输出守卫，且写盘失败不得静默成功。
 
-为什么要有这个脚本 —— 守卫（`etxt::validate_request`）与理由文案**早就写好了**，
-GUI 页面（`text_page.cpp`）与 `--text-plan`（干跑）都在调它，**唯独真跑那条路 `extract_dir`
-入口不调**（`tools/cli/main.cpp` 的 `--extract-text` 直透传）。后果是用户点得出来的：
+判据：输出为源目录父目录时拒绝并给出覆盖理由，源树保持不变；
+带 --clean 时源目录仍存在；输出等于源目录时允许并写入子目录；
+产物无法写出时返回非零并逐条报告跳过。
 
-  · 输出目录选成**源目录的父目录**（＝模组根目录，很自然的选择）⇒ `dst == 源目录`：
-      - 不带 `--clean`：改写产物**逐字节覆盖源文件本身**（原文不可恢复，实测 a.xml/b.xml
-        sha256 全变、退出码 0、还打印 `TEXT ok files=2`）；
-      - 带 `--clean`：先 `remove_all(dst)` ⇒ **整棵源目录消失**，之后 `collect(src)` 为空
-        ⇒ `files=0`、`st.ok=true`、**退出码 0**（"目录没了却报成功"）。
-  · 附带的零静默洞：产物**写不出去**时只进 `st.skipped`、**不置 `ok=false`** ⇒
-    产物一个都没落盘也照样退 0（下面用例 D 就是这一条）。
-
-判据（改前红 / 改后绿，逐条断言，缺一条都不算过）：
-
-  A  `--extract-text <t>\src\gameplay <t>\src`（输出＝源目录父目录）
-     ⇒ ① 退出码**非 0**；② `TEXT error reason=` 非空且**写明"会覆盖源目录中的原文件"**
-        （不是"源目录不存在"这类别的理由糊过去）；③ 源树**逐文件 sha256 + 目录清单全等**。
-  B  同 A 但带 `--clean`
-     ⇒ 同上三条 **＋** 源目录**仍然存在**且树形完整（防 `remove_all` 先跑）。
-  C  【反向锁】`--extract-text <t>\src\gameplay <t>\src\gameplay`（target == source）
-     ⇒ **不许**被判红：1.x 口径下产物落在 `source/gameplay\…` 子目录里，**不覆盖源文件**
-        （判据见 `extract.cpp` validate_request 的 7.5 注释）。断言：退出码 0 +
-        源文件字节**未变** + 产物确实落在子目录里。
-        ★ 没有这条，"修法"很容易写成"target 一律拒"⇒ 与 1.x 行为分叉。
-  D  【零静默】输出目录里先把产物要落的**文件位置占成目录** ⇒ 两个产物都写不出去
-     ⇒ 退出码**非 0** + 台账 `TEXT skip` 逐条可见 + **不许**打印 `TEXT ok`。
-
-输出：`✓` / `✗` 行 + 收尾行 `EXTRACT-GUARD ok …` / `EXTRACT-GUARD fail …`；
-退出码 0=全绿、1=有断言不成立、2=构建产物缺失（外部前提，按档位判定）。
-
-★ 夹具一律现造在 `%TEMP%`，**不碰真机语料、不碰游戏目录**；红的那一趟会**真的**破坏夹具，
-  所以每个用例都**现建一份新夹具**（快照在跑之前算好）。
+夹具在 %TEMP% 现场生成，每个用例使用新夹具。
+退出码 0=通过，1=失败，2=缺构建产物。
 """
 import argparse
 import hashlib
@@ -143,7 +116,7 @@ def check_guard_rejected(tag, extra_args):
 
 
 def check_reverse_lock():
-    """C：target == source **不许**被拒（1.x 口径：产物落在子目录里，不覆盖源文件）。"""
+    """C：target 等于 source 时不得拒绝，产物写入子目录且不覆盖源文件。"""
     tmp = make_fixture("C")
     try:
         play = tmp / "src" / "gameplay"

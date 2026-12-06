@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-"""「提取文本」的两条硬判据（2026-11-07，用户口径：提取就是提取文本）。
+"""提取文本的两条判据。
 
-① 已有译文不许被覆盖：容器里 text/rus 与 text/eng 都有同一文件 ⇒ 跑 ori 之后
-   rus 那份**逐字节不变**（修前会被 eng 覆盖 —— 实测 92 个文件就是这么坏的）。
-② --texts-only：产出里**不许出现** anims/textures 这类整树复制物；
-   但字面量表必须还在。
+已有译文不得被覆盖：text/rus 与 text/eng 同名时 rus 必须逐字节不变。
+--texts-only 产出不得包含 anims、textures 等整树复制物，但字面量表必须保留。
 """
 from __future__ import annotations
 

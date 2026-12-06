@@ -1,21 +1,9 @@
 # -*- coding: utf-8 -*-
-"""P16-1b 判定半判据：C++ 侧 `--patch-identify` 与 1.x 金标准**逐条对拍**。
+"""patch-identify 判定结果与仓库内金标准逐条对拍。
 
-为什么要有它：引擎侧的判态/指纹状态机是从 1.x `engine_utf8_patch.py` 逐条搬的，
-"搬对了没有"必须拿 **1.x 自己的输出**当尺子。1.x 插件住在仓库外 ⇒ 不能把门禁挂在外部路径上，
-所以由一次性引导脚本（工作区）把 1.x 的结果导出成仓库内的**金标准**
-（`tests/golden_patch/identify_golden.json`，含 1.x 脚本 sha256 与样本 sha256 ⇒ 防漂移）。
-
-判据（逐样本、逐项）
---------------------
-① 结论 `verdict key` 相等；
-② 五个汇总计数（orig/patched/kept/broken/other/context/range）逐项相等；
-③ `thunk_intact` / `cave_all_zero` 相等；
-④ **逐项判态**：金标准里每一项的 `state` 都必须相等（逐条报 `id: 期望 vs 实得`）；
-⑤ 计数下限：每个样本至少比 **14 项**（空集/少比不算通过）。
-
-★ `diff_bytes`（差异字节数）**只打印、不参与判定** —— 用户红线：
-   实测 v3 与 v4 该数完全相同（都是 88），字节数分不出形态。
+金标准由一次性引导脚本从参照实现导出，包含参照脚本与样本的 sha256。
+判据比较结论、汇总计数、thunk 与 cave 状态及逐项 state，
+并要求每个样本至少比较 14 项。diff_bytes 只打印，不参与判定。
 
 输出：`PATCH-IDENT ok samples=N items=M` / `PATCH-IDENT fail …`；
 退出码：0=绿 / 1=有断言不成立 / 2=样本缺件（外部前提，逐条报出来）。
@@ -88,7 +76,7 @@ def parse_cli_output(text: str):
 
 
 def golden_counts_to_cli(counts: dict) -> dict:
-    """金标准的 counts（1.x 的 state 名）→ CLI 计数行的键。"""
+    """将金标准中的 state 名称映射为 CLI 计数行的键。"""
     out = {k: 0 for k in COUNT_KEYS + ["context", "range"]}
     for name, n in counts.items():
         if name in COUNT_KEYS:
@@ -162,7 +150,7 @@ def compare_sample(sample: dict, cli: Path) -> tuple:
 
 def main() -> int:
     cli = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CLI
-    print("== P16-1b 判定半：C++ 侧与 1.x 金标准逐条对拍 ==")
+    print("== patch-identify 与金标准逐条对拍 ==")
     if not GOLDEN.exists() or not SITES.exists():
         print("PATCH-IDENT fail 仓库自带文件缺失：%s / %s" % (GOLDEN, SITES))
         return 1
@@ -170,7 +158,7 @@ def main() -> int:
         print("PATCH-IDENT fail 仓库自带产物缺失：%s（先构建）" % cli)
         return 1
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    print("   金标准来源：1.x 插件 sha256=%s…（%d 条站点表）"
+    print("   金标准来源：参照插件 sha256=%s…（%d 条站点表）"
           % (golden["provenance"]["onex_plugin_sha256"][:12], golden["provenance"]["sites_count"]))
     print()
 
@@ -197,7 +185,7 @@ def main() -> int:
         print("PATCH-IDENT skip 样本缺件：%s（外部前提；release 档按本仓规则处理）"
               % ", ".join(missing))
         return 2
-    print("PATCH-IDENT ok samples=%d items=%d（与 1.x 金标准逐条相等；diff_bytes 只作参考）"
+    print("PATCH-IDENT ok samples=%d items=%d（与金标准逐条相等；diff_bytes 只作参考）"
           % (len(golden["samples"]), total_items))
     return 0
 

@@ -18,17 +18,13 @@ r"""判红锁：文件系统层的两条**不可信输入**边界（本批 F-1 /
      · 输出目录**之外一个文件都不许有**（域外零文件）；
      · 正常条目照写且逐字节相等（`ok/good.txt`）；
      · 尾随点目录里的文件按**有效名**落盘（`a. /z.txt` → `a/z.txt`，逐字节相等）。
-   ★ 实测口径（与报告里【没做到/风险】一节逐字对应）：**"真的写到输出目录之外"这一步在本机
-     复现不出来** —— Win32 的尾随空格/点剥离**只作用于最后一个组件**，中间段 `".. "` 会被
-     原样当目录名 ⇒ `out/.. /x` 在 `CreateFileW` 层报"找不到路径"（实测：cmd / .NET /
-     PowerShell 三条路一致，`mkdir` 中间段也一样）。所以本锁钉的是**判定与理由**（外加域外零
-     文件这条安全网），而不是"已经写出去了"。修前这两条判定是**假绿**，见同目录的判红记录。
+   中间段 ".. " 在 Win32 上不会被剥离，写入会报路径不存在；
+   因此本锁验证判定与理由，并检查域外零文件，而非确认文件已写出。
 
 ② H-7：SquashFS 读取器缺"解压炸弹闸"（`read_file_data` 的 `out.reserve(inode.size)`、
    `meta_read` 的 `out.reserve(len)`），而 `db.cpp` 有 `kMaxDecompressBytes = 512MB`。
    夹具＝自造镜像，一个 LREG inode 声明 `file_size = 1 TiB`（`block_size` 调到 1 GiB，
-   让 `block_sizes` 那一步先过关 ⇒ **正好命中 `reserve`**；修前是 `bad_alloc` 冒到顶/进程非正常
-   退出，修后是"明确报错不分配"）。
+   让 block_sizes 先通过，从而命中 reserve；实现应明确报错而不分配内存。
    断言：**报错不 OOM**（退出码非 0 + 理由里带"上限"），且**正常镜像逐字节不变**（现打包一枚
    正常镜像 → 抽出来的字节与源文件相等）。
 
@@ -276,7 +272,7 @@ def check_dotdot(tmp: Path) -> None:
         want(reason is not None and "分段含 .." in reason,
              "F-1 必须拒且写理由是『分段含 ..』：%r" % rel,
              "实得 reason=%r\n%s" % (reason, text.strip()[:600]))
-    # ② 域外零文件（安全网：修前也不许有 —— 判红靠上面那条判据，不靠这条）
+    # ② 域外零文件作为安全网，主要判定依赖上一条理由检查
     want(not escaped, "F-1 输出目录之外一个文件都不许有（%s）" % ", ".join(p.name for p in outside),
          "域外出现了：%s" % ", ".join(str(p) for p in escaped))
     # ③ 正常条目照写（逐字节）

@@ -61,6 +61,8 @@ def make_pack(root: Path) -> Path:
         encoding="utf-8")
     (gd / "configs" / "localization.ltx").write_text(
         "[string_table]\nlanguage = rus\n", encoding="utf-8")
+    (gd / "configs" / "engine_external.ltx").write_text(
+        "[general]\nPlatform = ixray\n[render]\nFontAtlasSize = 2048\n", encoding="utf-8")
     (gd / "configs" / "text" / "rus" / "t.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?><string_table>'
         '<string id="a"><text>Hello</text></string></string_table>', encoding="utf-8")
@@ -150,8 +152,8 @@ def main() -> int:
                 problems += 1
                 fail("读不出输出字体：%r" % (exc,))
 
-        # ②-b 2026-10-27（用户：「生成结果是俄语包而非汉化包」）：
-        #   包内文本是拉丁、汉字在 --text-root 指的目录里 ⇒ 产物字体必须含「汉」。
+        # ②-b 包内文本为拉丁字符、汉字位于 --text-root 目录时，
+        # 产物字体必须包含汉字字形
         cn_dir = tmp / "cn_text"
         cn_dir.mkdir(parents=True, exist_ok=True)
         (cn_dir / "cn.xml").write_text(

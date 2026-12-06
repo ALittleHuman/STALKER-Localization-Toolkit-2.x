@@ -1,25 +1,11 @@
 # -*- coding: utf-8 -*-
-r"""判据 A-1：**编码转换必须认得宽 BOM**（第三方审计 T-01）。
+r"""编码转换必须识别宽 BOM。
 
-事实（本仓代码核 ＋ 行为实测）：
-  · `sniff.cpp:396-410` 的 `decode_bytes()` 一直是对的：认出宽 BOM ⇒ **把整段原始字节交给对应 codec**
-    （由 codec 自己吃掉 BOM 并按它定 LE/BE），`used_encoding` 置成 `utf-16`/`utf-32`；
-  · `convert.cpp:184-195` 的 `convert_bytes()` 修前**只剥 2 字节就把"它曾是 UTF-16"丢掉** ⇒
-    剩余字节没有 ≥0x80（UTF-16LE 的西里尔高字节是 0x04）⇒ 判定链落到「默认 windows-1251 低置信」
-    ⇒ 有损解出一串夹 NUL 的乱码、按目标编码写回、统计报成功。
-  · 实测（修前）：`step=默认(windows-1251) encoding=windows-1251 … 证据 0 字节`。
-
-本判据走**真实产品路径**（CLI `--convert-batch`），四份同内容夹具：
-  ① UTF-8 无 BOM ② UTF-8 有 BOM ③ UTF-16LE 有 BOM ④ UTF-16BE 有 BOM
-断言：
-  A 四份都必须打出判定行（认不出就没得判 ⇒ 红）；
-  B ③④ 的 `step` **必须是 BOM 判出的宽编码**（含 `BOM`/`utf-16`），**不许**是 `windows-1251`；
-  C ① 必须判成 utf-8（反向格：别为了过 ③④ 把 UTF-8 也判成 BOM）；
-  D **若**产生产物：四份产物逐字节相同、且不含 NUL。
-
-★ 为什么 D 是"若"：`--convert-batch` 在 `auto` 下按设计要过「用户确认编码」闸（P17-122），
-  CLI 没有放行开关 ⇒ 现在四份都会 `rc=3`、无产物。**本判据不假装它验了产物** ——
-  产物那条要等"BOM 高置信是否免确认"这个产品口径定下来才能变成硬断言（另立待办）。
+通过 --convert-batch 验证四份同内容文件：UTF-8 无 BOM、UTF-8 有 BOM、
+UTF-16LE 与 UTF-16BE 有 BOM。
+四份都必须输出判定行；宽 BOM 文件的编码必须来自 BOM；
+UTF-8 无 BOM 仍判为 utf-8。产物仅在存在时验证一致且不含 NUL，
+因为 auto 模式需要用户确认编码，当前无产物。
 """
 import subprocess
 import sys

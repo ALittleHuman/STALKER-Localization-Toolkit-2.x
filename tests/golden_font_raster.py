@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""字库**栅格一致性**锁（M1-7 第①步）：我们的 FreeType 栅格 vs Pillow 的 `getmask(mode="L")`。
+"""字库栅格一致性锁：FreeType 栅格与 Pillow getmask 结果比较。
 
-为什么这是 M1-7 的第一道锁：1.x 的字库产物是 **Pillow 12.3.0**（捆绑 FreeType **2.14.3**）做的，
-与本工程 vendored 的 FreeType 版本一致。只要栅格能逐字节复现，S=1 档（11/13/15，**不做重采样**）
-的产物就有希望逐字节一致；栅格都对不上就没必要往下写渲染管线。
+栅格逐字节一致才能保证 S=1 档产物一致。
+Pillow mask 画布宽为 advance、高为墨迹行数与 bitmap_top 的较大值，
+墨迹位于 bitmap_left。
+默认纳入系统中带位图 strike 的 simsun 与 simhei，存在才运行，缺失记录跳过。
 
-实测结论（2026-09-24，字号 11/17/25 各 58 个字符）：
-  · **墨迹像素逐个一致**（连"末行全零"这种边界也一致）；
-  · Pillow 的 mask 画布口径 = **宽 = advance(像素)、高 = max(墨迹行数, bitmap_top)**，
-    墨迹落在 `(bitmap_left, 0)`；
-  · `mask.getbbox()` 会裁掉**首尾全零的行/列** —— 所以 1.x 注释里的"设计内缩 mb[0]"
-    就是 `bitmap_left`（对全角标点恒为 0 的 `font.getbbox` 不是同一回事）。
-
-★ 2026-09-27 扩样（Hana 第二次审计 §四-1 的收尾）：**只测 msyh 是这条判据的盲区** —— msyh 没有
-  内嵌位图 strike，所以"我们读不了 1bpp MONO 位图"这个大坑在门禁里**一直没被覆盖**（真机实测
-  simsun@12 直接空位图）。现在默认把**系统字体里带 strike 的 simsun/simhei** 也纳入：
-  **存在才跑、不存在显式 note 跳过**（不因环境差异判红；SKIP 必须可见）。
-
-    python tests/golden_font_raster.py                 # 默认字体 + 系统字体（存在才跑）
-    python tests/golden_font_raster.py --size 11       # 只跑默认字体的某个字号
-    python tests/golden_font_raster.py --font <路径>   # 只跑指定字体（单目标模式）
+    python tests/golden_font_raster.py
+    python tests/golden_font_raster.py --size 11
+    python tests/golden_font_raster.py --font <路径>
 """
 
 from __future__ import annotations
@@ -38,7 +27,6 @@ try:
 except ImportError:
     print("GOLDEN-FONT skip 缺 Pillow（PIL）")
     sys.exit(2)
-Font
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

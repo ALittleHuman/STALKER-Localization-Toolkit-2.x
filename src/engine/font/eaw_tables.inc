@@ -1,6 +1,6 @@
 // 本文件由 tools/gen_font_tables.py 生成，请勿手改。
-// 数据源：本机 Python 的 unicodedata（Unicode 版本 16.0.0） —— 1.x 判「方块字符」用的正是它，
-// 所以这里也由同一个源导出。Python 换版本会改 Unicode 版本 ⇒ --check 会红，那是要人看一眼的。
+// 数据源：本机 Python 的 unicodedata（Unicode 版本 16.0.0）
+// 方块字符判定使用同一数据源；Python 升级改变 Unicode 版本时 --check 会红。
 // EAW∈{W,F} 共 182719 个码位，压成 122 段闭区间（升序、互不相邻）。
 
 struct EawWideRange { uint32_t from; uint32_t to; };
@@ -38,5 +38,5 @@ static const EawWideRange kEawWideRanges[122] = {
     {0x20000,0x2FFFD}, {0x30000,0x3FFFD},
 };
 
-// 1.x `FORCED_FULLWIDTH`：EAW 为 A 但中文语境全角，原版按字号+1（升序）。
+// EAW 为 A 但中文语境按全角处理，原版按字号加 1（升序）。
 static const uint32_t kForcedFullwidth[6] = {0x2014, 0x2016, 0x2018, 0x2019, 0x201C, 0x201D};

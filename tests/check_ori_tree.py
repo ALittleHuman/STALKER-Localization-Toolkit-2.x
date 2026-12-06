@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ori 树判据（交接区《文本提取工具最终规划 2026-10-29》第 1 步）。
+"""ori 树判据：识别容器并将整树复制到 ori 下。
 
 口径：
   拖入模组根 → 自动识别容器（`gamedata`、`ixr_addons/<addon>`、任意含
@@ -281,7 +281,7 @@ def main() -> int:
         else:
             fail("ori/_xrkit_profile.json 没落盘（下游只能重扫）")
 
-        # ⑤-l 复审计 O-P0-1：独立 ixr_addons / gamedata\configs 输入也要保留前缀
+        # ⑤-l 独立的 ixr_addons 与 gamedata/configs 输入必须保留前缀
         ad_only = tmp / "ori_ad_only"
         ad_rc, ad_out = run([str(CLI), "--ori-tree", str(src / "ixr_addons"), str(ad_only)])
         if ad_rc == 0 and (ad_only / "ixr_addons" / "~bodycam" / "configs" / "text" / "rus").is_dir():
@@ -296,7 +296,7 @@ def main() -> int:
         else:
             fail("configs 子树输入前缀不对：rc=%d" % cfg_rc)
 
-        # ⑤-m 复审计 O-P0-2：ori 在源目录内部必须拒绝（Windows 反斜杠也要拦住）
+        # ⑤-m ori 位于源目录内部时必须拒绝，反斜杠路径同样拦截
         inner_ori = src / "inner_ori"
         in_rc, in_out = run([str(CLI), "--ori-tree", str(src), str(inner_ori)])
         if in_rc != 0 and "拒绝" in in_out and not inner_ori.exists():
@@ -304,7 +304,7 @@ def main() -> int:
         else:
             fail("ori 在源内部没被拒：rc=%d" % in_rc)
 
-        # ⑤-n 复审计 P1：纯文本目录 / 只含 text 的 configs 子树也要能复制
+        # ⑤-n 纯文本目录与只含 text 的 configs 子树必须可复制
         pure = tmp / "pure_text"
         (pure / "a.xml").parent.mkdir(parents=True, exist_ok=True)
         (pure / "a.xml").write_text(
@@ -316,8 +316,8 @@ def main() -> int:
         else:
             fail("纯文本目录输入仍失败：rc=%d\n%s" % (p_rc, p_out[-300:]))
 
-        # ⑤-o 2026-10-31 复核 P1：`configs/text` 常见形态是**只有语言子目录**（本层没有 xml），
-        #      这种既要能拖，产物前缀也必须是 gamedata/configs/text —— 不能退化成 ori/text。
+        # ⑤-o configs/text 仅有语言子目录时也要可拖入，
+        # 产物前缀必须保持 gamedata/configs/text
         lang_only = tmp / "lang_only" / "gamedata" / "configs" / "text"
         (lang_only / "rus").mkdir(parents=True, exist_ok=True)
         (lang_only / "rus" / "b.xml").write_text(
@@ -424,7 +424,7 @@ def main() -> int:
             '<string_table><string id="a"><text>测试文本</text></string></string_table>',
             encoding="utf-8")
         rc_b, out_b = run([str(CLI), "--font-pack", "--ref", "builtin", "--game", "SoC",
-                           "--lang", "chs", "--text-root", str(xml_dir),
+                           "--langs", "chs", "--text-root", str(xml_dir),
                            "--font", str(Path(r"C:\Windows\Fonts\simhei.ttf")),
                            "--out", str(bmp_out)])
         if rc_b == 0 and "lang=eng" in out_b and "语言采用产物内 profile" in out_b:

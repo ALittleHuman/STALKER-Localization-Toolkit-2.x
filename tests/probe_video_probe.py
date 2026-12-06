@@ -11,7 +11,7 @@
   · `ffmpeg_encoders.txt`  —— `ffmpeg -encoders` 的整段输出。
 
 ffmpeg/ffprobe 的定位顺序（**不搜 PATH**，与产品口径一致）：
-  ① `--ffmpeg <dir>`；② 环境变量 `XRKIT_FFMPEG_DIR`；③ 仓库同级的 1.x 工具目录。
+  ① --ffmpeg <dir>；② 环境变量 XRKIT_FFMPEG_DIR；③ 仓库同级的参照工具目录。
 
 用法：python tests/probe_video_probe.py [--write] [--ffmpeg <目录>]
 """

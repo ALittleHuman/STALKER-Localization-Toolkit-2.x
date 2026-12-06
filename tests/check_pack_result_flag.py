@@ -1,29 +1,12 @@
 # -*- coding: utf-8 -*-
-"""判据 C-02：**成败不许拿中文文案判**（第三方只读审计 C-02）。
+"""封包成败不得依据界面文案判断。
 
-修前事实（审计原话 + 代码核）
-----------------------------
-`src/shell/pages/fs_page.cpp::run_pack()` 里判成败是这么写的：
+run_pack_job 返回 PackRunResult，其中 ok 是唯一判据，message 仅供显示。
+判据：run_pack 不使用 startsWith；PackRunResult 含 bool ok；
+run_pack_job 每个返回点显式给出布尔值；
+start_pack 的失败理由通过 message 通道传递，不直接写日志。
 
-    return !text.startsWith("封包失败") && !text.startsWith("封包：");
-
-—— 成败判在**给人看的文案**上。改一条文案（哪怕加个空格）就**改了语义**；
-更要命的是：**新加一条失败消息只要前缀没撞上，就静默算成功**（零静默的另一面：假绿）。
-
-修法
-----
-`run_pack_job()` 返回一等公民结构 `FsPage::PackRunResult{bool ok; QString message;}`：
-**`ok` 是唯一判据**，`message` 只给人看（成功/失败都带）。所有返回点显式写 `{true, …}` / `{false, …}`。
-`run_pack()` 只读 `result.ok`；`start_pack()` 的失败理由走**任务壳的消息通道**（工作线程不碰 UI）。
-
-断言
-----
-A `run_pack()` 里**没有** `.startsWith(`（判成败不许看文案）；
-B `PackRunResult` 在 `fs_page.h` 里，且带 `bool ok`；
-C `run_pack_job` 的返回类型是 `PackRunResult`，且**每个 return 都显式给 bool**（数出 `{true,`/`{false,`）；
-D `start_pack` 的失败理由走 `message(...)`，**不**在工作线程里直接 `log_message`。
-
-退出码：0=绿 / 1=红 / 2=缺输入。`--cpp`/`--hdr` 只为取证（拿 `git show <修前>:…` 跑红证）。
+退出码 0=通过，1=失败，2=缺输入。
 """
 
 from __future__ import annotations

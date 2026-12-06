@@ -1,30 +1,14 @@
 # -*- coding: utf-8 -*-
-"""P17-107 判据：`toolchain_page.py` 的**六段引擎重活必须经任务壳 worker**（审计 `05 PLG-05`）。
+"""toolchain_page.py 的六段引擎重活必须经任务壳 worker。
 
-口径来源：★ **用户 2026-10-12 拍板 A** —— 不改产品，只修夹具页；产品代码零改动。
+静态接线检查：_run_off_ui_thread 调用 api.ui.task_run，worker 内调用
+api.ui.on_ui_thread，界面侧恰好六处调用。
+引擎可调用性通过无界面 thread_probe 验证。
 
-事实（修前）：三块面板的按钮回调**直接在主线程**调 `api.engine.*`
-（`patch_identify` / `patch_apply` / `font_pack` / `text_extract_dir` / `pkg_install` / `pkg_restore`）
-—— 都是长任务 ⇒ 跑起来界面死住（拖不动、日志不刷、取消点不动）。
+无界面进程没有任务壳，task_probe 会报告 worker=unavailable；
+运行期 worker 证据需在真实 Hub 中通过 marker 获取，本判据不作此声称。
 
-判据（分**静态接线**与**引擎可调用性**两半；**能证到哪一步就说哪一步**）
-------------------------------------------------------------------------
-**① 静态接线**（AST，不靠正则糊）：`toolchain_page.py` 的 `_run_off_ui_thread()` 必须
-   · 调 `api.ui.task_run(`（worker 的唯一入口）；
-   · 在 worker 里调 `api.ui.on_ui_thread()`（取证位）；
-   · 界面那一侧**恰好 6 处** `_run_off_ui_thread(api, panel, ...)` 调用（六段重活各一处）。
-
-**② 引擎可调用性**（真跑）：无界面跑 `headless(action="thread_probe")`，逐段报告
-   "这段引擎调用在哪个线程、能不能被调"。
-
-★ **判据自曝的边界（不许当"已证"）**：无界面进程里**没有任务壳** ⇒
-  `task_probe` 会如实报 `worker=unavailable`；也就是说
-  **"这段活真的跑在非 UI 线程上"这条运行期证据，本判据拿不到**
-  （它需要真 Hub；`_run_off_ui_thread` 已内置 marker 取证位 —— 设
-  `XRKIT_TOOLCHAIN_MARKER=<文件>` 后点一次按钮，marker 里会出现 `on_ui_thread=False`）。
-  ⇒ 本判据只声称"**接线对 ＋ 六段引擎调用都调得动**"，**不**声称"跑过 worker"。
-
-输出：`TOOLCHAIN-WORKER ok …` / `… fail …`；退出码 0=绿 / 1=有断言不成立 / 2=外部前提缺失。
+输出 TOOLCHAIN-WORKER ok 或 fail；退出码 0=通过，1=断言不成立，2=外部前提缺失。
 """
 
 from __future__ import annotations
@@ -134,7 +118,7 @@ def runtime_probe(cli: Path) -> tuple:
 
 def main() -> int:
     cli = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CLI
-    print("== P17-107 `toolchain_page` 六段重活经任务壳 worker（审计 `05 PLG-05`，口径 A）==")
+    print("== toolchain_page 六段重活经任务壳 worker ==")
     if not PAGE.is_file():
         print("!! 缺夹具页：%s" % PAGE)
         print("TOOLCHAIN-WORKER skip 缺夹具页")
@@ -149,10 +133,8 @@ def main() -> int:
         want(True, "界面侧恰好 6 处调用（六段重活各一处）")
         want(True, "`HEAVY_STEPS` 六段齐全")
 
-    # ★★ 2026-10-12 复审计 [High] 的**回归锁**：无任务壳那条同步路**真跑一遍**。
-    #   修前那里写着上一版残留的 `show_holder` ⇒ 一点长任务按钮就 `NameError`；
-    #   而"AST 查某串在不在"**抓不到"名字根本不存在"** ⇒ 这条必须**真执行**。
-    print("-- ①-b 无任务壳那条同步路（真跑；复审计 [High] 的回归锁）--")
+    # 无任务壳同步路的回归锁：必须实际执行，AST 字符串检查无法发现未定义名称。
+    print("-- ①-b 无任务壳同步路（实际执行）--")
     sync_script = ROOT / "tests" / "check_toolchain_sync_path.py"
     if not sync_script.is_file():
         want(False, "缺同步路回归锁脚本", str(sync_script))
@@ -169,8 +151,7 @@ def main() -> int:
 
     print("-- ② 引擎可调用性（真跑 thread_probe）--")
     if not cli.is_file():
-        # ★★ 2026-10-12 复审计 [Medium]：这里原来只"跳过这一半"就**当绿** —— 而那一步的名字里
-        #   写着"（真跑）" ⇒ **假绿形状**（缺产物看着像通过）。改成：缺产物 ⇒ **红**。
+        # 缺少构建产物时判红，不得当作通过
         want(False, "缺构建产物 ⇒ 这一半**没跑**（不许当绿）", str(cli))
     else:
         rc, text, lines = runtime_probe(cli)
@@ -183,10 +164,10 @@ def main() -> int:
             ok_steps = [l for l in lines if "called=ok" in l]
             want(len(ok_steps) >= 6,
                  "六段引擎调用都调得动（主线程那侧）", "called=ok %d 条" % len(ok_steps))
-            # ★ 边界必须**打印出来**，不许悄悄放过
+            # 边界必须打印出来
             if any("worker=unavailable" in l for l in lines):
-                print("   ⚠ **边界（判据自曝）**：无界面进程没有任务壳 ⇒ "
-                      "「真的跑在非 UI 线程」这条运行期证据本判据拿不到")
+                print("   ⚠ 边界：无界面进程没有任务壳，"
+                      "无法取得运行期 worker 证据")
                 print("     （`_run_off_ui_thread` 已内置 marker 取证位：设 "
                       "`XRKIT_TOOLCHAIN_MARKER=<文件>` 后点一次按钮，marker 里会出现 "
                       "`on_ui_thread=False`）")
@@ -197,9 +178,8 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("TOOLCHAIN-WORKER ok %d 项（**静态接线对 ＋ 六段引擎调用都调得动**；"
-          "★ «真的跑在 worker 上» 这条运行期证据本判据**拿不到**，边界已如实打印；"
-          "审计 05 PLG-05）" % CASES)
+    print("TOOLCHAIN-WORKER ok %d 项（静态接线正确，六段引擎调用可用；"
+          "运行期 worker 证据不在本判据范围内）" % CASES)
     return 0
 
 

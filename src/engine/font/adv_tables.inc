@@ -1,11 +1,11 @@
 // 本文件由 tools/gen_font_tables.py 生成，请勿手改。
-// 数据源：1.x font_pack/adv_tables.json（sha256 70932aadbf282141c35fbd089b0b676273bf3fa99603245bfe3bc218421d5b04）
+// 数据源：参照实现 font_pack/adv_tables.json（sha256 70932aadbf282141c35fbd089b0b676273bf3fa99603245bfe3bc218421d5b04）
 // 原版交叉核对：与 汉化包生成工具2024 的 ui_font_NN_chs.ini 重叠 1020 条，不一致 0 条
 //
 // 语义：`rect_w_for` 的第一步 —— 表里有就用表里的值。表外的字符再看是不是
 // 方块字符（eaw_tables.inc），还不是才按字体 advance 现算。
 
-// 槽位名（= 1.x SIZES 的 10 个档位；行序即此序）
+// 槽位名（10 个字号档位，行序即此序）
 static const int kFontSlotSizes[10] = {11, 13, 15, 16, 17, 18, 20, 21, 23, 25};
 
 // 有标定宽度的码位（升序；10 个档位共用同一批）

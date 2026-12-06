@@ -1,28 +1,12 @@
 # -*- coding: utf-8 -*-
-r"""判据 C-03：**诊断动作不该加载插件**（第三方只读审计 C-03）。
+r"""诊断动作不得加载插件。
 
-修前事实（审计原话）
---------------------
-`tools/cli/main.cpp` 在动作分派前**无条件** `load_all_plugins_from_dir`
-⇒ 每条命令都加载插件（`.py` 插件还会把 **CPython 起起来**）——诊断动作因此
-变慢、有副作用，**输出会被坏插件污染**。
+白名单仅包含完全不访问注册表的动作，当前为 --exe-version。
+--dump、--list、--unpack-*、--pack-*、--convert-* 与 --selftest 不得进入白名单；
+用户显式指定 --plugins 时仍按原样加载。
 
-修法
-----
-**白名单**，只收"完全不碰注册表"的动作：`--exe-version`（只读 exe 的 VERSIONINFO）。
-★ `--help`/`--version`/无动作 本来就在参数解析阶段返回，走不到加载那一段。
-⚠ **绝不能进白名单**：`--dump`/`--list`（要解密插件）、`--unpack-*`、`--pack-*`、
-  `--convert-*`、`--selftest`（它自己就在验插件加载）。
-★ 用户**显式**给 `--plugins` 就照旧加载（明确要求的事不做"贴心的忽略"）。
-
-断言（黑盒：把 CLI ＋ 两枚 Python DLL 拷到临时目录跑，**不污染构建树**）
-----------------------------------------------------------------------
-A 默认目录里有坏 `plugins\bogus_plugin.py` 时：
-  · `--exe-version` ⇒ stderr **没有** `PLUGINS-DEFAULT`（＝没去加载插件）；
-A2 同一次运行 stdout 里也没有 `PLUGINS`（逐字节一致口径不变）；
-B 对照：`--dump <不存在的文件>` ⇒ **仍然加载**（stderr 有 `PLUGINS-DEFAULT`）——
-  证明白名单没把"需要插件的动作"一起关掉；
-C 静态锁：源码里 `skip_plugins` 的白名单**只有** `--exe-version`（多收一个就要重新论证）。
+断言使用黑盒运行：--exe-version 不输出 PLUGINS-DEFAULT，
+--dump 仍加载插件，静态白名单仅含 --exe-version。
 
 退出码：0=绿 / 1=红 / 2=缺输入（CLI 产物或源码）。
 """
@@ -95,7 +79,7 @@ def main() -> int:
                   if a != "--exe-version"]
         want(not strays, "C2 白名单里**只有** `--exe-version`（每多收一个都要重新论证它不碰注册表）",
              ("多收：" + ",".join(strays)) if strays else "")
-        want("plugins_given" in expr, "C3 显式 `--plugins` 时照旧加载（不替用户做主）")
+        want("plugins_given" in expr, "C3 显式 --plugins 时仍加载插件")
     want("!skip_plugins && (plugins_given || dir_exists)" in src,
          "C4 加载那一支真的用上了 `skip_plugins`（不是只声明）")
 
@@ -113,7 +97,7 @@ def main() -> int:
         (plugged / "bogus_plugin.py").write_text(
         "def register(api):\n"
         "    raise RuntimeError('夹具：故意失败的插件')\n",
-        encoding="utf-8")   # ★ 决策 1：C ABI 退净后，加载失败只可能来自 .py
+        encoding="utf-8")   # C ABI 退役后，加载失败只可能来自 .py
 
         rc, out, err = run(box, ["--exe-version", str(box / "xrkit_cli.exe")])
         want("PLUGINS-DEFAULT" not in err,
@@ -135,8 +119,8 @@ def main() -> int:
         for item in PROBLEMS:
             print("  · " + item)
         return 1
-    print("PLUGINS-SKIP-DIAG ok %d 项（`--exe-version` 不加载插件；`--dump` 照旧加载；"
-          "显式 `--plugins` 照旧）" % CASES)
+    print("PLUGINS-SKIP-DIAG ok %d 项（--exe-version 不加载插件；--dump 仍加载；"
+          "显式 --plugins 仍加载）" % CASES)
     return 0
 
 

@@ -1,22 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""页面级消息标签必须是"有父、进布局"的控件（审计 2026-10-06 补充 F3 的第 1 条）。
+"""页面级消息标签必须是有父控件且进入布局的控件。
 
-审计原文（F3，标 S3/S4，但**效应等同用户可见缺陷**，所以要修）：
-  · `xml_page.cpp:166` / `text_page.cpp:111` / `convert_page.cpp:241` 都写
-    `status_ = new QLabel(task_->status())` —— `TaskShell::status()` 返回的是 **QString**
-    （控件访问器叫 `status_label()`）⇒ `QLabel(const QString&, QWidget* = nullptr)` 造出一个
-    **无父**标签 ⇒ 它是**顶层窗口**、**从不进布局**（全仓 `addWidget(status_)` 零命中）
-    ⇒ 全页消息（空目录 / 导出成功失败 / 复制 id / 还没选源）**用户完全看不见**，
-    且无人拥有（泄漏）。
+判据：页面 status_ 赋值后必须加入布局；仓库中不得出现
+new QLabel(task_->status()) 这类把 QString 当控件的写法；
+分析器需以反例自证。行为面由 shell 自检覆盖。
 
-判据：
-  ① 静态：三页（+ 视频页）的 `status_` 赋值之后**必须**把它加进布局；且全仓不许再出现
-     `new QLabel(task_->status())` 这种"把 QString 当控件"的写法；
-  ② 分析器**自证**：喂反例（就是修前那一行）必须报红。
-
-行为面（真的画出来、真的可见）在 `src/shell/smoke.cpp` 里，随 shell 自检跑。
-退出码：0 = 全绿；1 = 有判据不成立。
+退出码 0=通过，1=断言不成立。
 """
 
 from __future__ import annotations
@@ -54,7 +44,7 @@ STATUS_ASSIGN = re.compile(r"status_\s*=\s*new\s+QLabel[^;]*;")
 
 def label_wiring_problems(source: str) -> list[str]:
     problems: list[str] = []
-    # ① 把 QString 当控件（修前那一行）：`new QLabel(task_->status())`
+    # 把 QString 当控件的形态：new QLabel(task_->status())
     if re.search(r"new\s+QLabel\s*\(\s*task_->status\(\)", source):
         problems.append("有 `new QLabel(task_->status())`：`status()` 返回 QString，"
                         "造出来的标签**无父**（顶层窗口、从不进布局）")
@@ -91,11 +81,11 @@ def main() -> int:
         check(not problems, "%s：%d 处页面级消息标签都接进了布局" % (name, count),
               "\n      ".join(problems))
 
-    # ★ 自证：修前那一行必须被判红（否则这条锁只是"文件里出现过"式的假判据）
+    # 自证：该错误写法必须判红，避免退化为字符串存在性检查
     bad = ("    status_ = new QLabel(task_->status());\n"
            "    status_->setObjectName(QStringLiteral(\"xml_status\"));\n")
     check(bool(label_wiring_problems(bad)),
-          "自证：修前那种 `new QLabel(task_->status())` 必须被判红",
+          "自证：new QLabel(task_->status()) 必须被判红",
           str(label_wiring_problems(bad)))
     bad2 = "    status_ = new QLabel;\n    status_->setObjectName(QStringLiteral(\"x\"));\n"
     check(bool(label_wiring_problems(bad2)),
