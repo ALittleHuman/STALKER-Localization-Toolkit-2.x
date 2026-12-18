@@ -202,6 +202,11 @@ bool parse_update_payload(const std::string& body, bool allow_test, AppUpdateInf
         const QString npm_alias_url = npm_update_url_for(out->version, npm_alias);
         if (!npm_alias_url.isEmpty()) out->packages.prepend(npm_alias_url);
         if (!npm_url.isEmpty() && npm_url != npm_alias_url) out->packages.prepend(npm_url);
+        // 正式版优先走 npm 的 latest：同版本重新发布 npm 后客户端也能拿到新内容。
+        if (!HostUpdate::isTestVersion(out->version)) {
+            const QString npm_latest_url = npm_update_url_for(out->version, QStringLiteral("latest"));
+            if (!npm_latest_url.isEmpty()) out->packages.prepend(npm_latest_url);
+        }
         out->packages.removeDuplicates();
         if (!out->packages.isEmpty()) out->package = out->packages.first();
         return !out->version.isEmpty() && !out->packages.isEmpty();
