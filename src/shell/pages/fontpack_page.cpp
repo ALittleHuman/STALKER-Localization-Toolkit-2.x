@@ -254,6 +254,10 @@ FontPackPage::FontPackPage(QWidget* parent)
                 for (const QString& lang : langs) {
                     if (lang_combo_->findData(lang) < 0) lang_combo_->addItem(lang, lang);
                 }
+                if (!model.lang.empty()) {
+                    const int at = lang_combo_->findData(QString::fromStdString(model.lang));
+                    if (at >= 0) lang_combo_->setCurrentIndex(at);
+                }
             }
             if (state_label_ != nullptr) state_label_->setText(text);
         });
@@ -290,7 +294,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     lang_combo_->setObjectName(QStringLiteral("font_lang"));
     for (const char* lang : {"eng", "rus", "chs"}) lang_combo_->addItem(utf8(lang), utf8(lang));
     lang_combo_->addItem(xrkit::shell::tr_zh("自定义"), QStringLiteral("__custom__"));
-    lang_combo_->setCurrentText(QStringLiteral("chs"));
+    lang_combo_->setCurrentText(QStringLiteral("rus"));
     lang_edit_ = new QLineEdit;
     lang_edit_->setObjectName(QStringLiteral("font_lang_custom"));
     lang_edit_->setPlaceholderText(xrkit::shell::tr_zh("自定义"));
@@ -413,7 +417,7 @@ FontPackPage::FontPackPage(QWidget* parent)
                 }
             }
         jsgme_at_start_ = jsgme_box_ != nullptr && jsgme_box_->isChecked();
-        jsgme_name_at_start_ = ixr_lang_at_start_.isEmpty() ? QStringLiteral("chs")
+        jsgme_name_at_start_ = ixr_lang_at_start_.isEmpty() ? QStringLiteral("rus")
                                                             : ixr_lang_at_start_;
         if (game_combo_->currentData().toString() == QStringLiteral("IX-Ray") &&
             ixr_pack_at_start_.isEmpty()) {

@@ -80,7 +80,7 @@ struct FontStateMarks {
 
 struct FontPackOptions {
     std::string game = "SoC";             // SoC / ClS / CoP
-    std::string lang = "chs";
+    std::string lang = "rus";
     std::string xml_dir;
     std::string font_path;
     std::string out_dir;
