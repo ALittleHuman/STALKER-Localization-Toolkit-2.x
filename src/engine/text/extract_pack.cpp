@@ -216,7 +216,6 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
             core::path_to_utf8(join(out_root, rel_prefix)), cfg_name, lang));
     }
     std::error_code ec;
-    fs::create_directories(texts_out, ec);
     out.texts_out = texts_out.string();
     out.lang = lang;
     std::vector<fs::path> output_text_dirs =
@@ -269,7 +268,6 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
         if (!options.write_rewritten) {
             target = fs::temp_directory_path() / "xrkit_extract_discard" / job.label;
         }
-        fs::create_directories(target, ec);
         ExtractOptions eo;
         eo.should_stop = options.should_stop;
         eo.id_prefix = job.id_prefix;

@@ -1705,12 +1705,6 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
             out.error = "已取消：停在文件边界";
             break;
         }
-        fs::create_directories(job.target, ec);
-        fs::create_directories(job.xml_dir, ec);
-        if (ec) {
-            out.error = "无法创建输出目录：" + ec.message();
-            return out;
-        }
         ExtractOptions one = options;
         one.clean = false;
         one.append_texts = false;
