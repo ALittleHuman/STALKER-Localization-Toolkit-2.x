@@ -102,7 +102,7 @@ struct FontPackRequest {
     //   "bitmap" / "vector" = 强制（混合包/异常包用）。
     std::string writer;
     int font_weight = 700;   // 可变字体的 wght 轴（默认 700 = 粗体）
-    std::string lang = "rus";      // 语言（`--langs` 与它同义；单个也接受）
+    std::string lang = "chs";      // 语言（`--langs` 与它同义；单个也接受）
     std::string langs;             // 矢量：`rus,eng`；空 = 用包内 primary
     bool missing_warn = false;     // 语料缺字降级为警告
     bool require_full_cyrillic = false;

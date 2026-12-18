@@ -254,11 +254,6 @@ FontPackPage::FontPackPage(QWidget* parent)
                 for (const QString& lang : langs) {
                     if (lang_combo_->findData(lang) < 0) lang_combo_->addItem(lang, lang);
                 }
-                if (!model.lang.empty() && lang_combo_->findData(
-                                                QString::fromStdString(model.lang)) >= 0) {
-                    lang_combo_->setCurrentIndex(
-                        lang_combo_->findData(QString::fromStdString(model.lang)));
-                }
             }
             if (state_label_ != nullptr) state_label_->setText(text);
         });
