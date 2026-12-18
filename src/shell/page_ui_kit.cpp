@@ -1,4 +1,4 @@
-﻿#include "page_ui_kit.h"
+#include "page_ui_kit.h"
 
 #include <QVBoxLayout>
 
@@ -31,7 +31,8 @@ QWidget* make_transparent_row(QWidget* parent) {
     auto* row = new QWidget(parent);
     row->setObjectName(QStringLiteral("field_row"));
     row->setAutoFillBackground(false);
-    row->setStyleSheet(QStringLiteral("background: transparent;"));
+    // 透明规则统一写在主题 QSS（QWidget#field_row）。不要在行上直接 setStyleSheet：
+    // 那种写法会向下冒泡，把行里的 QComboBox 底色也改成透明/黑色。
     return row;
 }
 

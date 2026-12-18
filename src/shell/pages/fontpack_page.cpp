@@ -145,12 +145,8 @@ FontPackPage::FontPackPage(QWidget* parent)
         layout->addWidget(new QLabel(xrkit::shell::tr_zh("字重：")), 0);
         weight_combo_ = new QComboBox;
         weight_combo_->setObjectName(QStringLiteral("font_weight"));
-        // 这一行是后加的，直接套主题令牌；否则 QComboBox 默认底色在离屏渲染里是黑。
-        weight_combo_->setStyleSheet(
-            QStringLiteral("QComboBox { background: %1; color: %2; } QComboBox:disabled { background: %1; color: %3; }")
-                .arg(QString::fromLatin1(xrkit::core::theme_color_current("entry_bg")),
-                     QString::fromLatin1(xrkit::core::theme_color_current("text")),
-                     QString::fromLatin1(xrkit::core::theme_color_current("text_dim"))));
+        // 颜色/字体全部交给主题 QSS：切换亮色/暗色时要热更新，
+        // 不能在构造时把当时的主题色写死进控件样式表。
         for (int weight = 100; weight <= 900; weight += 100) {
             weight_combo_->addItem(QString::number(weight), weight);
         }
