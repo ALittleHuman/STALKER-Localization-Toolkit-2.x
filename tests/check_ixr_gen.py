@@ -376,6 +376,74 @@ def main() -> int:
             problems += 1
             fail("裸参照生成失败：rc=%d\n%s" % (rc_br, so_br[-600:]))
 
+        # 缺字统计只算当前语言字体树（+ 会处理的 addon），不把其他语言/编辑器字体算进来。
+        scope_pack = build_pack(tmp / "scope_pack", BASE_FONT, TEXT)
+        (scope_pack / "gamedata" / "fonts" / "eng").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BASE_FONT, scope_pack / "gamedata" / "fonts" / "eng" / "arial.ttf")
+        out_scope = tmp / "out_scope"
+        rc_sc, so_sc = run_tool(scope_pack, CJK_FONT, out_scope, ["--langs", "rus"])
+        if rc_sc == 0:
+            rep_sc = report_of(so_sc)
+            rr_sc = rep_sc.get("reports", [{}])[0] if rep_sc.get("reports") else {}
+            if rep_sc.get("missing") == 0:
+                ok("其他语言字体树缺汉字不算进目标语言缺字")
+            else:
+                problems += 1
+                fail("其他语言字体树被算进了缺字：%r" % (rep_sc.get("missing"),))
+            names = [f.get("name", "") for f in rr_sc.get("fonts", [])]
+            if names and all(n.startswith("gamedata/fonts/rus/") for n in names):
+                ok("缺字报告只列当前语言字体树")
+            else:
+                problems += 1
+                fail("缺字报告混入了非目标语言的字体：%r" % (names[:6],))
+            if (out_scope / "gamedata" / "fonts" / "eng" / "arial.ttf").is_file():
+                ok("其他语言字体仍原样保留，只是不参与缺字统计")
+            else:
+                problems += 1
+                fail("其他语言字体被删了，应只影响统计")
+        else:
+            problems += 1
+            fail("目标语言统计生成失败：rc=%d\n%s" % (rc_sc, so_sc[-600:]))
+
+        out_scope_fail = tmp / "out_scope_fail"
+        rc_sf, so_sf = run_tool(scope_pack, CJK_FONT, out_scope_fail,
+                                ["--langs", "rus", "--on-missing", "fail"])
+        if rc_sf == 0:
+            ok("--on-missing fail 也只被当前语言树约束，其他语言字体不会误拦")
+        else:
+            problems += 1
+            fail("--on-missing fail 仍被其他语言字体误拦：rc=%d\n%s" % (rc_sf, so_sf[-600:]))
+
+        # 扩展西里尔默认不计；只有显式 --require-full-cyrillic 才恢复完整西里尔统计。
+        rare_pack = build_pack(tmp / "rare_pack", CJK_FONT, "你好")
+        out_rare = tmp / "out_rare"
+        rc_ra, so_ra = run_tool(rare_pack, CJK_FONT, out_rare, ["--langs", "rus"])
+        if rc_ra == 0:
+            rep_ra = report_of(so_ra)
+            if rep_ra.get("missing") == 0:
+                ok("扩展西里尔缺字默认不计入统计（常见俄文仍要求）")
+            else:
+                problems += 1
+                fail("默认仍把扩展西里尔算成缺字：%r" % (rep_ra.get("missing"),))
+        else:
+            problems += 1
+            fail("扩展西里尔默认统计生成失败：rc=%d\n%s" % (rc_ra, so_ra[-600:]))
+
+        out_rare_full = tmp / "out_rare_full"
+        rc_rf, so_rf = run_tool(rare_pack, CJK_FONT, out_rare_full,
+                                ["--langs", "rus", "--require-full-cyrillic"])
+        if rc_rf == 0:
+            rep_rf = report_of(so_rf)
+            if rep_rf.get("missing", 0) > 0:
+                ok("--require-full-cyrillic 重新计入扩展西里尔（%d）" % rep_rf["missing"])
+            else:
+                problems += 1
+                fail("--require-full-cyrillic 没有恢复扩展西里尔统计：%r"
+                     % (rep_rf.get("missing"),))
+        else:
+            problems += 1
+            fail("--require-full-cyrillic 生成失败：rc=%d\n%s" % (rc_rf, so_rf[-600:]))
+
         # 输出必须是汉化包而非俄语包，含两条回归：
         #   (1) `fonts.ltx` 的**行尾注释**必须剥掉：`name = arial ;Arial is default...`
         #       不剥 ⇒ 字体名带注释 ⇒ 找不到文件 ⇒ 主字体被跳过 ⇒ 出来还是原语言字库。

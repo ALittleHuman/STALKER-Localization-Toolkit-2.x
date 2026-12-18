@@ -1002,6 +1002,7 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
         opt.merge_glyphs = request.merge_glyphs;
         opt.force = request.force;
         opt.missing_warn = request.missing_warn;
+        opt.require_full_cyrillic = request.require_full_cyrillic;
 
         // 字符集由 C++ extract_chars 统一提取，写成码位文件交给 ixrgen.py。
         CharsetResult vector_cs;

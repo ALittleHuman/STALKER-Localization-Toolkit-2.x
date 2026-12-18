@@ -126,6 +126,39 @@ def _text_scan_dir(root: Path, lang: str) -> tuple[Path, bool] | None:
     return (root / lang if (root / lang).is_dir() else root), False
 
 
+_STANDARD_CYRILLIC = set(range(0x0410, 0x0450)) | {0x0401, 0x0451}
+
+
+def _report_required(wanted: list[int], require_full: bool) -> list[int]:
+    """缺字统计口径：默认忽略 U+0400..U+04FF 里的扩展西里尔，只保留标准俄文。"""
+    if require_full:
+        return wanted
+    return [cp for cp in wanted
+            if not (0x0400 <= cp <= 0x04FF and cp not in _STANDARD_CYRILLIC)]
+
+
+def _extra_fonts_enabled(args) -> bool:
+    return not getattr(args, "no_extra_fonts", False) and not getattr(args, "fonts_only", False)
+
+
+def _font_is_relevant(path: Path, root: Path, target_dir: Path, args) -> bool:
+    """缺字只统计当前语言字体树 + 会处理的 addon/额外字体，不算其他语言和编辑器字体。"""
+    try:
+        path.relative_to(target_dir)
+        return True
+    except ValueError:
+        pass
+    if not _extra_fonts_enabled(args):
+        return False
+    try:
+        parts = [x.lower() for x in path.relative_to(root).parts]
+    except ValueError:
+        return False
+    if getattr(args, "merge_glyphs", ""):
+        return True
+    return "ixr_addons" in parts
+
+
 def _addon_of(rel: str) -> str:
     parts = rel.replace("\\", "/").split("/")
     if parts and parts[0].lower() == "ixr_addons" and len(parts) > 2:
@@ -297,6 +330,9 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         raise SystemExit("IXRGEN error reason=缺 --charset-file：字符集必须由 "
                          "xrkit_cli/font-pack 的 extract_chars 提供（不再支持 Python 自扫 XML）")
 
+    require_full = bool(getattr(args, "require_full_cyrillic", False))
+    required = _report_required(wanted, require_full)
+
     # --on-missing fail：写任何输出前按最终覆盖能力预扫，仍有缺字则不出包
     if getattr(args, "on_missing", "warn") == "fail":
         cover = set(cjk_cmap)
@@ -308,11 +344,13 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         lacking = {}
         total = 0
         for one_font in sorted(pack.rglob("*.ttf")):
+            if not _font_is_relevant(one_font, pack, fonts_dir, args):
+                continue
             try:
                 cmap = set(TTFont(str(one_font), fontNumber=0).getBestCmap() or {})
             except Exception:
                 continue
-            miss = [cp for cp in wanted if cp not in cmap and cp not in cover]
+            miss = [cp for cp in required if cp not in cmap and cp not in cover]
             if miss:
                 lacking[str(one_font.relative_to(pack))] = miss
                 total += len(miss)
@@ -789,13 +827,15 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     total_missing = 0
     missing_union: set[int] = set()
     for path in _all_fonts(out):
+        if not _font_is_relevant(path, out, out_fonts, args):
+            continue
         try:
             cmap = TTFont(str(path), fontNumber=0, recalcBBoxes=False,
                           recalcTimestamp=False).getBestCmap() or {}
         except Exception as exc:  # noqa: BLE001
             log("IXRGEN warn 复扫字体失败（%s）：%r" % (path.name, exc))
             continue
-        miss = [cp for cp in wanted if cp not in cmap]
+        miss = [cp for cp in required if cp not in cmap]
         rel = path.relative_to(out).as_posix()
         final_fonts.append({"name": rel, "added": added_by_name.get(rel, added_by_name.get(path.name, 0)),
                             "missing": len(miss),
@@ -816,6 +856,8 @@ def main() -> int:
     ap.add_argument("--pack", required=True)
     ap.add_argument("--on-missing", choices=("fail", "warn"), default="warn",
                     help="缺字策略：fail=不出包（默认由 --font-pack 传入）；warn=继续")
+    ap.add_argument("--require-full-cyrillic", action="store_true",
+                    help="缺字统计也要求 U+0400..U+04FF 的扩展西里尔（默认只要求常用俄文）")
     ap.add_argument("--force", action="store_true",
                     help="允许覆盖已有非空输出目录（默认拒绝，防止误删用户目录）")
     ap.add_argument("--no-extra-fonts", action="store_true",

@@ -38,6 +38,8 @@ struct IxrBuildOptions {
     // ★ 2026-11-08：`--force`（输出目录非空也覆盖）+ 缺字策略（fail 时生成器**不出包**）
     bool force = false;
     bool missing_warn = false;
+    // 缺字统计默认忽略扩展西里尔；显式 require 时把它们也算进缺字/预检。
+    bool require_full_cyrillic = false;
 };
 
 struct IxrBuildResult {

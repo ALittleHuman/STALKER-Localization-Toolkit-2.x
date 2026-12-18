@@ -114,6 +114,9 @@ IxrBuildResult ixr_build(const IxrBuildOptions& options) {
     if (options.force) run.args.push_back("--force");
     run.args.push_back("--on-missing");
     run.args.push_back(options.missing_warn ? "warn" : "fail");
+    if (options.require_full_cyrillic) {
+        run.args.push_back("--require-full-cyrillic");
+    }
     if (!options.merge_glyphs.empty()) {
         run.args.push_back("--merge-glyphs");
         run.args.push_back(options.merge_glyphs);
