@@ -112,14 +112,37 @@ void trace_page_build(const QString& page_id, const QString& event) {
         append_shell_page_trace(page_id.toStdString(), event.toStdString(), std::string());
 }
 
+// 占位页标题和页面标题一样缓存了字体；应用字体变化时要重新套用。
+class PlaceholderTitle final : public QLabel {
+public:
+    explicit PlaceholderTitle(const QString& text) : QLabel(text) {
+        setObjectName(QStringLiteral("page_placeholder_title"));
+        refresh_font();
+    }
+
+protected:
+    void changeEvent(QEvent* event) override {
+        if (event != nullptr && event->type() == QEvent::ApplicationFontChange) refresh_font();
+        QLabel::changeEvent(event);
+    }
+
+private:
+    void refresh_font() {
+        QFont font = QApplication::font();
+        if (font.pointSizeF() > 0.0) {
+            font.setPointSizeF(font.pointSizeF() + 3.0);
+        } else {
+            font.setPixelSize(std::max(1, font.pixelSize() + 4));
+        }
+        font.setBold(true);
+        setFont(font);
+    }
+};
+
 QWidget* make_placeholder(const PageSpec& spec) {
     auto* widget = new QWidget;
     auto* layout = new QVBoxLayout(widget);
-    auto* title = new QLabel(spec.title);
-    QFont font = title->font();
-    font.setPointSizeF(font.pointSizeF() + 3.0);
-    font.setBold(true);
-    title->setFont(font);
+    auto* title = new PlaceholderTitle(spec.title);
     // 占位页只显示一句简短提示。
     auto* note = new QLabel(xrkit::shell::tr_zh("本页尚未接入"));
     note->setObjectName(QStringLiteral("page_placeholder_note"));

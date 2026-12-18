@@ -9,6 +9,7 @@
 
 #include <QEvent>
 #include <QFont>
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QFrame>
 #include <QLabel>
@@ -21,6 +22,7 @@
 #include <QThread>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <mutex>
 
 namespace xrkit::shell {
@@ -85,10 +87,7 @@ PageBase::PageBase(const QString& page_id, const QString& title, QWidget* parent
 
     header_ = new QLabel(title_, this);
     header_->setObjectName(QStringLiteral("page_header"));
-    QFont header_font = header_->font();
-    header_font.setPointSizeF(header_font.pointSizeF() + 3.0);
-    header_font.setBold(true);
-    header_->setFont(header_font);
+    refresh_theme_fonts();
 
     // 副标题：次要色、比正文略小（QSS 里 #page_subtitle 定色）
     subtitle_ = new QLabel(this);
@@ -339,6 +338,25 @@ QComboBox* PageBase::plugin_option_combo(const QString& area) const {
 QString PageBase::plugin_option_value(const QString& area) const {
     QComboBox* combo = plugin_option_combos_.value(area, nullptr);
     return combo != nullptr ? combo->currentText() : QString();
+}
+
+void PageBase::refresh_theme_fonts() {
+    if (header_ == nullptr) return;
+    QFont header_font = QApplication::font();
+    if (header_font.pointSizeF() > 0.0) {
+        header_font.setPointSizeF(header_font.pointSizeF() + 3.0);
+    } else {
+        header_font.setPixelSize(std::max(1, header_font.pixelSize() + 4));
+    }
+    header_font.setBold(true);
+    header_->setFont(header_font);
+}
+
+void PageBase::changeEvent(QEvent* event) {
+    if (event != nullptr && event->type() == QEvent::ApplicationFontChange) {
+        refresh_theme_fonts();
+    }
+    QWidget::changeEvent(event);
 }
 
 }  // namespace xrkit::shell

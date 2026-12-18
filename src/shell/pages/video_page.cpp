@@ -7,6 +7,7 @@
 #include "xrkit/engine/video/probe_text.h"
 #include "xrkit/engine/video/capabilities.h"
 
+#include <QApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -1038,11 +1039,7 @@ VideoPage::VideoPage(QWidget* parent)
     info_->setMinimumHeight(xrkit::core::px(200));
     info_->setLineWrapMode(QPlainTextEdit::NoWrap);
     // 在主题字体上设置等宽 style hint，不另行查找系统等宽字体。
-    {
-        QFont mono = info_->font();
-        mono.setStyleHint(QFont::Monospace);
-        info_->setFont(mono);
-    }
+    refresh_theme_fonts();
     info_->setPlainText(info_panel_text());
     auto* info_pane = new ui::ResultPane;
     info_pane->setObjectName(QStringLiteral("video_info_pane"));
@@ -1231,6 +1228,14 @@ DialogStart VideoPage::output_dialog_start() const {
     const QString current = output_edit_->text().trimmed();
     if (!current.isEmpty()) spec.inherited = QFileInfo(current).absolutePath();
     return spec;
+}
+
+void VideoPage::refresh_theme_fonts() {
+    PageBase::refresh_theme_fonts();
+    if (info_ == nullptr) return;
+    QFont mono = QApplication::font();
+    mono.setStyleHint(QFont::Monospace);
+    info_->setFont(mono);
 }
 
 }  // namespace xrkit::shell

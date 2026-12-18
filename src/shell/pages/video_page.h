@@ -116,6 +116,7 @@ public:
     void note_skip(const QString& reason);
 
 protected:
+    void refresh_theme_fonts() override;
     // ffmpeg 和 ffprobe 路径的唯一来源，默认使用 locator 的探测结果。
     // 这里只读取，不触发 ensure；需要探测时调用 ensure_ffmpeg。
     static QString video_filter();

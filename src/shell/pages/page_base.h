@@ -125,6 +125,10 @@ public:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 protected:
+    // 页面自己缓存的字体（标题/等宽等）必须在应用字体变化时重新套用，
+    // 否则切主题/界面大小后这些控件仍停在旧值，看起来像“要重启才生效”。
+    void changeEvent(QEvent* event) override;
+    virtual void refresh_theme_fonts();
     // 拖放区域登记簿的唯一实例
     DropZones drop_zones_;
 
