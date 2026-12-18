@@ -274,12 +274,25 @@ def merge_text_by_id(ref_text: str, tr_text: str) -> str:
     return merged
 
 
+def _halfwidth_fullwidth(cp: int, font, cmap: dict[str, str]) -> bool:
+    if not (0xFF01 <= cp <= 0xFF5E):
+        return False
+    glyph = cmap.get(cp)
+    if glyph is None:
+        return False
+    try:
+        return font["hmtx"][glyph][0] * 5 < font["head"].unitsPerEm * 4
+    except Exception:
+        return False
+
+
 def merge_into(base_path: Path, cjk_source, cjk_cmap: dict, wanted: list[int]) -> tuple[int, list[int]]:
     dst = TTFont(str(base_path), fontNumber=0)
     if "glyf" not in dst:
         raise RuntimeError("not-glyf")
     dst_cmap = dst.getBestCmap() or {}
-    need = [cp for cp in wanted if cp not in dst_cmap and cp in cjk_cmap]
+    need = [cp for cp in wanted if cp in cjk_cmap and
+            (cp not in dst_cmap or _halfwidth_fullwidth(cp, dst, dst_cmap))]
     missing = [cp for cp in wanted if cp not in dst_cmap and cp not in cjk_cmap]
     if need:
         from fontTools.pens.recordingPen import DecomposingRecordingPen
