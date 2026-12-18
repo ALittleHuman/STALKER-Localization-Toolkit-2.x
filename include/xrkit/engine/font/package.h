@@ -71,6 +71,9 @@ struct PackageResult {
 
 PackageResult build_package(const PackageOptions& opt);
 
+// 把 <out> 的 gamedata/ixr_addons/localization 与 _patches 摆成 JSGME 结构。
+bool wrap_jsgme_layout(const std::string& out_root, const std::string& name, std::string* error);
+
 // ★ 2026-11-06（最小统一·段表归一）：从 fonts.ltx 文本解析**段名序列**。
 //   · 内置模板与参照包 `configs/fonts.ltx` 走**同一个**解析器 ⇒ 两者产出同一结构；
 //   · 调用方据此打印 `SEGMENTS source=builtin|ref n=N`，并可在 writer 之外做校验。

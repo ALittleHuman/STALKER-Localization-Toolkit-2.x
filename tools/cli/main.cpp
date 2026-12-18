@@ -41,6 +41,7 @@
 #include "xrkit/engine/font/glyph.h"
 #include "xrkit/engine/font/metrics.h"
 #include "xrkit/engine/font/ixr.h"
+#include "xrkit/engine/font/package.h"
 #include "xrkit/engine/font/langpack.h"
 #include "xrkit/engine/font/distribution.h"
 #include "xrkit/engine/font/render.h"
@@ -3156,78 +3157,15 @@ static std::string default_font_path() {
 
 static int wrap_jsgme_layout(const std::string& out_root, const std::string& category,
                              const std::string& name) {
-    // <out>/MODS/<name>/{gamedata,ixr_addons,…}；并把 JSGME.exe/.lng 放到 <out>/
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    const fs::path out = xrkit::core::path_from_utf8(out_root);
-    const fs::path mods = out / "MODS";
-    // JSGME 只扫描 MODS 下一层，因此统一平铺到 MODS/<name>；
-    // category 仅为兼容历史命令行保留，传入时忽略并告警。
     if (!category.empty()) {
         std::cout << "FONTPACK warn reason=--jsgme-category 已忽略：JSGME 只认 MODS 下一层，分类目录不会被加载\n";
     }
-    const fs::path mod = mods / xrkit::core::path_from_utf8(name);
-    fs::create_directories(mod, ec);
-    int moved = 0;
-    for (const char* top : {"gamedata", "ixr_addons", "localization"}) {
-        const fs::path src = out / top;
-        if (!fs::exists(src, ec)) continue;
-        const fs::path dst = mod / top;
-        fs::remove_all(dst, ec);
-        fs::rename(src, dst, ec);
-        if (ec) {
-            std::cerr << "FONTPACK error reason=JSGME 摆盘失败：" << top << "（" << ec.message()
-                      << "）\n";
-            return kExitFail;
-        }
-        ++moved;
+    std::string error;
+    if (!xrkit::engine::font::wrap_jsgme_layout(out_root, name, &error)) {
+        std::cerr << "FONTPACK error reason=JSGME 摆盘失败：" << error << "\n";
+        return kExitFail;
     }
-    // 字号补丁：<out>/_patches/font+7 → MODS/字号补丁 字号+7/
-    const fs::path patches_root = out / "_patches";
-    if (fs::is_directory(patches_root, ec)) {
-        for (fs::directory_iterator it(patches_root, ec), end; !ec && it != end;
-             it.increment(ec)) {
-            if (!it->is_directory(ec)) continue;
-            std::string suffix = xrkit::core::path_to_utf8(it->path().filename());
-            if (suffix.rfind("font", 0) == 0) suffix = suffix.substr(4);
-            const std::string patch_name = "字号补丁 字号" + suffix;
-            const fs::path patch_mod =
-                mod.parent_path() / xrkit::core::path_from_utf8(patch_name);
-            fs::create_directories(patch_mod, ec);
-            for (const char* top : {"gamedata", "ixr_addons", "localization"}) {
-                const fs::path src = it->path() / top;
-                if (!fs::exists(src, ec)) continue;
-                const fs::path dst = patch_mod / top;
-                fs::remove_all(dst, ec);
-                fs::rename(src, dst, ec);
-                if (ec) {
-                    std::cerr << "FONTPACK error reason=JSGME 字号补丁摆盘失败：" << top
-                              << "（" << ec.message() << "）\n";
-                    return kExitFail;
-                }
-            }
-            std::cout << "FONTPACK jsgme patch=MODS/"
-                      << patch_name << "\n";
-        }
-        fs::remove_all(patches_root, ec);
-    }
-    // JSGME 最小包随工具发在场（third_party/jsgme）；能找到就复制到 <out>/
-    const fs::path app = xrkit::core::path_from_utf8(xrkit::core::app_dir());
-    for (const fs::path& cand : {app / "third_party" / "jsgme",
-                                 app / ".." / "third_party" / "jsgme",
-                                 app / ".." / ".." / "third_party" / "jsgme",
-                                 app / ".." / ".." / ".." / "third_party" / "jsgme",
-                                 app / ".." / ".." / ".." / ".." / "third_party" / "jsgme"}) {
-        if (!fs::is_directory(cand, ec)) continue;
-        for (const char* f : {"JSGME.exe", "JSGME.lng"}) {
-            const fs::path src = cand / f;
-            if (!fs::exists(src, ec)) continue;
-            fs::copy_file(src, out / f, fs::copy_options::overwrite_existing, ec);
-        }
-        break;
-    }
-    std::cout << "FONTPACK jsgme mod=MODS/" << name
-              << " top=" << moved << "\n";
+    std::cout << "FONTPACK jsgme mod=MODS/" << name << "\n";
     return kExitOk;
 }
 

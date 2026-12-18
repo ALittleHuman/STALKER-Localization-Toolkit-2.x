@@ -64,6 +64,7 @@ constexpr const char* kFontSection = "font";
 constexpr const char* kFontKey = "path";
 constexpr const char* kFontNameKey = "name";
 constexpr const char* kFontWeightKey = "weight";
+constexpr const char* kJsgmeKey = "jsgme";
 
 // 支持的字体后缀，比较时统一转小写。
 const char* kFontExts[] = {".ttf", ".ttc", ".otf"};
@@ -329,6 +330,16 @@ FontPackPage::FontPackPage(QWidget* parent)
     cyrillic_box_ = new QCheckBox(xrkit::shell::tr_zh("包含完整西里尔"));
     cyrillic_box_->setObjectName(QStringLiteral("font_full_cyrillic"));
     cyrillic_box_->setChecked(true);
+    jsgme_box_ = new QCheckBox(xrkit::shell::tr_zh("启用 JSGME"));
+    jsgme_box_->setObjectName(QStringLiteral("font_jsgme"));
+    {
+        const std::string saved = xrkit::core::load_user_value("font", kJsgmeKey, "");
+        jsgme_box_->setChecked(saved != "0");
+        if (saved.empty()) xrkit::core::save_user_value("font", kJsgmeKey, "1");
+    }
+    QObject::connect(jsgme_box_, &QCheckBox::toggled, this, [](bool on) {
+        xrkit::core::save_user_value("font", kJsgmeKey, on ? "1" : "0");
+    });
     auto* opt_row = new QHBoxLayout;
     opt_row->addWidget(new QLabel(xrkit::shell::tr_zh("游戏：")), 0);
     opt_row->addWidget(game_combo_, 0);
@@ -341,6 +352,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     opt_row->addWidget(suffix_combo_, 0);
     opt_row->addWidget(suffix_edit_, 0);
     opt_row->addWidget(cyrillic_box_, 0);
+    opt_row->addWidget(jsgme_box_, 0);
     opt_row->addStretch(1);
     body_layout()->addLayout(opt_row);
     QObject::connect(lang_combo_, &QComboBox::currentTextChanged, this,
@@ -406,6 +418,9 @@ FontPackPage::FontPackPage(QWidget* parent)
                     ixr_lang_at_start_ = lang_edit_->text().trimmed();
                 }
             }
+        jsgme_at_start_ = jsgme_box_ != nullptr && jsgme_box_->isChecked();
+        jsgme_name_at_start_ = ixr_lang_at_start_.isEmpty() ? QStringLiteral("chs")
+                                                            : ixr_lang_at_start_;
         if (game_combo_->currentData().toString() == QStringLiteral("IX-Ray") &&
             ixr_pack_at_start_.isEmpty()) {
             result_label_->setText(xrkit::shell::tr_zh("IX-Ray 需要「参照包」（能当模组打的整包目录）"));
@@ -722,7 +737,7 @@ engine::font::PackageOptions FontPackPage::prepare(const QString& xml_dir, const
 FontPackPage::BuildOutcome FontPackPage::run_build(
     const engine::font::PackageOptions& options) const {
     BuildOutcome base = run_build_one(options);
-    if (!base.ok || base.refused || options.patch_offsets.empty()) return base;
+    if (!base.ok || base.refused) return base;
     if (base.ixr) {
         // IX-Ray 补丁只修改 fonts.ltx 中的字号，不重新烘焙字体。
         for (int off : options.patch_offsets) {
@@ -741,23 +756,33 @@ FontPackPage::BuildOutcome FontPackPage::run_build(
             ++base.patch_count;
             base.patch_dirs << utf8(patch.out_file);
         }
-        return base;
-    }
-    for (int off : options.patch_offsets) {
-        engine::font::PackageOptions one = options;
-        one.patch_only = true;
-        one.offset = off;
-        one.patch_offsets.clear();
-        one.out_dir = options.out_dir + "/_patches/font" + (off >= 0 ? "+" : "") +
-                      std::to_string(off);
-        BuildOutcome patch = run_build_one(one);
-        if (!patch.ok) {
-            base.ok = false;
-            base.reason = xrkit::shell::tr_zh("字号补丁 %1 生成失败：%2").arg(off).arg(patch.reason);
-            return base;
+    } else {
+        for (int off : options.patch_offsets) {
+            engine::font::PackageOptions one = options;
+            one.patch_only = true;
+            one.offset = off;
+            one.patch_offsets.clear();
+            one.out_dir = options.out_dir + "/_patches/font" + (off >= 0 ? "+" : "") +
+                          std::to_string(off);
+            BuildOutcome patch = run_build_one(one);
+            if (!patch.ok) {
+                base.ok = false;
+                base.reason = xrkit::shell::tr_zh("字号补丁 %1 生成失败：%2").arg(off).arg(patch.reason);
+                return base;
+            }
+            ++base.patch_count;
+            base.patch_dirs << utf8(patch.result.out_gamedata);
         }
-        ++base.patch_count;
-        base.patch_dirs << utf8(patch.result.out_gamedata);
+    }
+    if (jsgme_at_start_) {
+        std::string error;
+        if (!engine::font::wrap_jsgme_layout(options.out_dir,
+                                             jsgme_name_at_start_.toStdString(), &error)) {
+            base.ok = false;
+            base.result.ok = false;
+            base.result.error = error;
+            base.reason = xrkit::shell::tr_zh("JSGME 摆盘失败：%1").arg(utf8(error));
+        }
     }
     return base;
 }

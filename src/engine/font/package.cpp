@@ -4,6 +4,7 @@
 
 #include "xrkit/core/io.h"
 #include "xrkit/core/path.h"
+#include "xrkit/core/theme.h"
 #include "xrkit/engine/font/charset.h"
 #include "xrkit/engine/font/render.h"
 #include "xrkit/engine/font/xml_bytes.h"
@@ -1640,6 +1641,80 @@ PackageResult build_package(const PackageOptions& opt) {
     res.ok = true;
     res.out_gamedata = final_gd;
     return res;
+}
+
+bool wrap_jsgme_layout(const std::string& out_root, const std::string& name,
+                       std::string* error) {
+    namespace fs = std::filesystem;
+    if (name.empty()) {
+        if (error != nullptr) *error = "JSGME 名称为空";
+        return false;
+    }
+    const fs::path out = core::path_from_utf8(out_root);
+    const fs::path mods = out / "MODS";
+    const fs::path mod = mods / core::path_from_utf8(name);
+    std::error_code ec;
+    fs::create_directories(mod, ec);
+    if (ec) {
+        if (error != nullptr) *error = "无法创建 MODS 目录：" + ec.message();
+        return false;
+    }
+    const auto move_tops = [&](const fs::path& src_root, const fs::path& dst_root) {
+        for (const char* top : {"gamedata", "ixr_addons", "localization"}) {
+            const fs::path src = src_root / top;
+            std::error_code exists_ec;
+            if (!fs::exists(src, exists_ec)) continue;
+            const fs::path dst = dst_root / top;
+            std::error_code rm_ec;
+            fs::remove_all(dst, rm_ec);
+            std::error_code rename_ec;
+            fs::rename(src, dst, rename_ec);
+            if (rename_ec) {
+                if (error != nullptr) {
+                    *error = std::string("无法移动 ") + top + "：" + rename_ec.message();
+                }
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!move_tops(out, mod)) return false;
+
+    const fs::path patches = out / "_patches";
+    std::error_code patch_ec;
+    if (fs::is_directory(patches, patch_ec)) {
+        for (fs::directory_iterator it(patches, patch_ec), end; !patch_ec && it != end;
+             it.increment(patch_ec)) {
+            std::error_code dir_ec;
+            if (!it->is_directory(dir_ec)) continue;
+            std::string suffix = core::path_to_utf8(it->path().filename());
+            if (suffix.rfind("font", 0) == 0) suffix = suffix.substr(4);
+            const fs::path patch_mod =
+                mods / core::path_from_utf8("字号补丁 字号" + suffix);
+            fs::create_directories(patch_mod, dir_ec);
+            if (!move_tops(it->path(), patch_mod)) return false;
+        }
+        std::error_code rm_ec;
+        fs::remove_all(patches, rm_ec);
+    }
+
+    const fs::path app = core::path_from_utf8(core::app_dir());
+    for (const fs::path& cand : {app / "third_party" / "jsgme",
+                                 app / ".." / "third_party" / "jsgme",
+                                 app / ".." / ".." / "third_party" / "jsgme",
+                                 app / ".." / ".." / ".." / "third_party" / "jsgme",
+                                 app / ".." / ".." / ".." / ".." / "third_party" / "jsgme"}) {
+        std::error_code dir_ec;
+        if (!fs::is_directory(cand, dir_ec)) continue;
+        for (const char* file : {"JSGME.exe", "JSGME.lng"}) {
+            std::error_code copy_ec;
+            const fs::path src = cand / file;
+            if (!fs::exists(src, copy_ec)) continue;
+            fs::copy_file(src, out / file, fs::copy_options::overwrite_existing, copy_ec);
+        }
+        break;
+    }
+    return true;
 }
 
 }  // namespace xrkit::engine::font

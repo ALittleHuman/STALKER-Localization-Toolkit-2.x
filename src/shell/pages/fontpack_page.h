@@ -132,6 +132,8 @@ private:
     QString ixr_pack_at_start_;          // 起 worker 前的快照（worker 不许读控件）
     QString ixr_text_at_start_;          // 「文本 XML」快照＝字符集来源
     QString ixr_lang_at_start_;  // 语言选择快照，供工作线程读取
+    bool jsgme_at_start_ = false;
+    QString jsgme_name_at_start_;
     QComboBox* game_combo_ = nullptr;
     QComboBox* weight_combo_ = nullptr;
     QLabel* weight_hint_ = nullptr;
@@ -142,6 +144,7 @@ private:
     QLineEdit* suffix_edit_ = nullptr;
     MultiSelectComboBox* size_combo_ = nullptr;
     QCheckBox* cyrillic_box_ = nullptr;
+    QCheckBox* jsgme_box_ = nullptr;
     QPushButton* open_out_button_ = nullptr;
     QLabel* state_label_ = nullptr;
     QLabel* result_label_ = nullptr;
