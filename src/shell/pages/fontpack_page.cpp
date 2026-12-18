@@ -335,7 +335,6 @@ FontPackPage::FontPackPage(QWidget* parent)
     {
         const std::string saved = xrkit::core::load_user_value("font", kJsgmeKey, "");
         jsgme_box_->setChecked(saved != "0");
-        if (saved.empty()) xrkit::core::save_user_value("font", kJsgmeKey, "1");
     }
     QObject::connect(jsgme_box_, &QCheckBox::toggled, this, [](bool on) {
         xrkit::core::save_user_value("font", kJsgmeKey, on ? "1" : "0");
