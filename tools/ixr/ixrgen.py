@@ -70,6 +70,62 @@ def detect_langs(pack: Path) -> list[str]:
     return sorted(d.name for d in fonts.iterdir() if d.is_dir())
 
 
+def _gamedata_root(path: Path) -> Path | None:
+    """译文根可能是包根（含 gamedata）或裸 gamedata 根；返回其中 gamedata 容器。"""
+    if (path / "gamedata").is_dir():
+        return path / "gamedata"
+    if (path / "configs").is_dir() or (path / "config").is_dir():
+        return path
+    if (path / "fonts").is_dir() and (
+            (path / "scripts").is_dir() or (path / "textures").is_dir()):
+        return path
+    return None
+
+
+def _work_text_base(gd: Path) -> Path | None:
+    """work 的文本表目录；标准布局为 configs/text（SoC 为 config/text）。"""
+    for name in ("configs", "config"):
+        text_dir = gd / name / "text"
+        if text_dir.is_dir():
+            return text_dir
+    return None
+
+
+def _work_overlay_skip(rel: str) -> bool:
+    """work 中由字体/文本生成流程接管的路径，不按原样覆盖。"""
+    low = rel.replace("\\", "/").lower()
+    if low.startswith(("configs/text/", "config/text/", "fonts/")):
+        return True
+    return low in {
+        "configs/fonts.ltx", "configs/localization.ltx", "configs/engine_external.ltx",
+        "config/fonts.ltx", "config/localization.ltx", "config/engine_external.ltx",
+    }
+
+
+def _is_text_rel(rel: str) -> bool:
+    low = "/" + rel.replace("\\", "/").lower()
+    return "/configs/text/" in low or "/config/text/" in low
+
+
+def _ref_output_rel(pack: Path, rel: str) -> str:
+    """参照包内路径 → 产物包根下路径（裸 gamedata 根参照也要落进 gamedata 容器）。"""
+    rel = rel.replace("\\", "/")
+    if (pack / "gamedata").is_dir():
+        return rel
+    if rel.lower().startswith("ixr_addons/"):
+        return rel
+    return "gamedata/" + rel
+
+
+def _text_scan_dir(root: Path, lang: str) -> tuple[Path, bool] | None:
+    """返回 (文本 XML 扫描目录, 是否强制映射到目标语言目录)。"""
+    gd = _gamedata_root(root)
+    if gd is not None:
+        text_base = _work_text_base(gd)
+        return (text_base, True) if text_base is not None else None
+    return (root / lang if (root / lang).is_dir() else root), False
+
+
 def _addon_of(rel: str) -> str:
     parts = rel.replace("\\", "/").split("/")
     if parts and parts[0].lower() == "ixr_addons" and len(parts) > 2:
@@ -428,40 +484,52 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         log("IXRGEN warn 没有给译文（--text-root /「文本 XML」）⇒ 只能按原文语言包出包，"
             "这不是汉化包")
     out.mkdir(parents=True, exist_ok=True)
-    # ① 译文原样复制（文本落 `<out>/gamedata/configs/text/<lang>`；scripts/gameplay 落根）
+    # ① 译文：文本表映射到目标语言目录；work 里其余内容保持相对结构落进 gamedata。
     text_copied = 0
     rewritten_copied = 0
     text_reencoded = 0            # 规范化成 UTF-8 无 BOM 的文本 XML 数
     tr_rels: set[str] = set()
     if text_dirs and not args.no_texts:
+        dst_texts = out / "gamedata" / "configs" / "text" / lang
+        dst_texts.mkdir(parents=True, exist_ok=True)
         for root in text_dirs:
-            base = root / lang if (root / lang).is_dir() else root
-            dst_texts = out / "gamedata" / "configs" / "text" / lang
-            dst_texts.mkdir(parents=True, exist_ok=True)
+            gd = _gamedata_root(root)
+            if gd is not None:
+                # work 结构里除文本表、字体与字体配置外都按相对路径带进 gamedata。
+                # 文本提取会忽略部分内容，脚本/gameplay 等文件本身必须随包保留。
+                for src in sorted(gd.rglob("*")):
+                    if not src.is_file():
+                        continue
+                    rel = src.relative_to(gd).as_posix()
+                    if _work_overlay_skip(rel):
+                        continue
+                    target = out / "gamedata" / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, target)
+                    rewritten_copied += 1
+                    tr_rels.add(target.relative_to(out).as_posix().lower())
+            scan = _text_scan_dir(root, lang)
+            if scan is None:
+                continue
+            base, force_text_dir = scan
             for xml in sorted(base.rglob("*.xml")):
                 # 保留相对路径，避免不同来源的同名文本 XML 挤进同一目录
                 rel_from_root = xml.relative_to(root).as_posix()
                 low_rel = rel_from_root.lower()
-                target = (out / rel_from_root
-                          if low_rel.startswith(("gamedata/", "ixr_addons/"))
-                          else (dst_texts / xml.name))
+                if force_text_dir:
+                    target = dst_texts / xml.name
+                else:
+                    target = (out / rel_from_root
+                              if low_rel.startswith(("gamedata/", "ixr_addons/"))
+                              else (dst_texts / xml.name))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(xml, target)
                 if _normalize_text_xml(target):
                     text_reencoded += 1
-                tr_rels.add(str(target.relative_to(out)).replace("\\", "/").lower())
+                tr_rels.add(target.relative_to(out).as_posix().lower())
                 text_copied += 1
                 scan_long(xml)
-            for sub in ("scripts", "gameplay"):
-                src_sub = root / sub
-                if src_sub.is_dir():
-                    shutil.copytree(src_sub, out / sub, dirs_exist_ok=True)
-                    rewritten_copied += sum(1 for x in src_sub.rglob("*") if x.is_file())
-                    for x in src_sub.rglob("*"):
-                        if x.is_file():
-                            tr_rels.add(str((out / sub / x.relative_to(src_sub))
-                                            .relative_to(out)).replace("\\", "/").lower())
-        log("IXRGEN 译文：%d 个文本 XML + %d 个改造产物（原样复制；%d 个规范化成 UTF-8 无 BOM）"
+        log("IXRGEN 译文：%d 个文本 XML + %d 个随包文件（保持 work 相对结构；%d 个规范化成 UTF-8 无 BOM）"
             % (text_copied, rewritten_copied, text_reencoded))
 
     # ② 结构基准＝原文语言包；只补本地化路径里**译文缺**的文件
@@ -475,7 +543,10 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     tr_flat_names: set[str] = set()
     if text_dirs and not args.no_texts:
         for root in text_dirs:
-            base = root / lang if (root / lang).is_dir() else root
+            scan = _text_scan_dir(root, lang)
+            if scan is None:
+                continue
+            base, _force_text_dir = scan
             for xml in sorted(base.rglob("*.xml")):
                 tr_by_name.setdefault(xml.name, xml)
                 rel_from_root = xml.relative_to(root).as_posix()
@@ -489,21 +560,20 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
                 tr_by_name_addon.setdefault((addon, xml.name.lower()), xml)
                 if not low.startswith(("gamedata/", "ixr_addons/")):
                     tr_flat_names.add(xml.name.lower())
-    src_gd = pack / "gamedata" if (pack / "gamedata").is_dir() else pack
     ref_files = [x for x in pack.rglob("*") if x.is_file()]
     for src in ref_files:
         rel = str(src.relative_to(pack)).replace("\\", "/")
         if not _is_localization(rel):
             ref_skipped.append(rel)
             continue
-        if rel.lower() in tr_rels:
+        dst_rel = _ref_output_rel(pack, rel)
+        if dst_rel.lower() in tr_rels:
             continue
-        dst = out / rel
+        dst = out / dst_rel
         if dst.is_file():
             continue                      # 译文里已经有（同路径）⇒ 不覆盖内容
         dst.parent.mkdir(parents=True, exist_ok=True)
-        rel_norm = rel.replace("\\", "/").lower()
-        is_text = "/configs/text/" in rel_norm
+        is_text = _is_text_rel(rel)
         tr_same = None
         if is_text:
             key = (_addon_of(rel), _text_tail(rel))
@@ -534,8 +604,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         else:
             shutil.copy2(tr_same if tr_same is not None else src, dst)
         # 补全的文本 XML 同样规范为 UTF-8 无 BOM
-        low_rel2 = rel.replace("\\", "/").lower()
-        if "/configs/text/" in low_rel2:
+        if _is_text_rel(rel):
             if _normalize_text_xml(dst):
                 text_reencoded += 1
         supplemented.append(rel)
@@ -567,7 +636,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     report_unused = len(ref_skipped)
     text_merged_ids = text_copied
     text_missing_ids = len(supplemented)
-    out_gd = out / "gamedata" if (out / "gamedata").is_dir() else out
+    out_gd = out / "gamedata"
     out_fonts = out_gd / "fonts" / lang
 
     by_name: dict[str, list[str]] = {}

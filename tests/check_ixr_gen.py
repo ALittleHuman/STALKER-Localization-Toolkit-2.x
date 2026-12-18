@@ -98,6 +98,33 @@ def build_pack(root: Path, font: Path, text: str) -> Path:
     return pack
 
 
+def make_work_tree(root: Path, *, bare: bool = True) -> Path:
+    """造一个译文根：文本表在 configs/text/chs，附带被文本提取忽略的脚本/gameplay。"""
+    gd = root if bare else root / "gamedata"
+    (gd / "configs" / "text" / "chs").mkdir(parents=True, exist_ok=True)
+    (gd / "scripts" / "sub").mkdir(parents=True, exist_ok=True)
+    (gd / "configs" / "gameplay").mkdir(parents=True, exist_ok=True)
+    (gd / "configs" / "scripts").mkdir(parents=True, exist_ok=True)
+    (gd / "configs" / "ui").mkdir(parents=True, exist_ok=True)
+    (gd / "fonts" / "rus").mkdir(parents=True, exist_ok=True)
+    (gd / "configs" / "text" / "chs" / "trans.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><string_table>'
+        '<string id="t"><text>附加译文</text></string></string_table>', encoding="utf-8")
+    (gd / "scripts" / "a.script").write_text('local x = "脚本残留"\n', encoding="utf-8")
+    (gd / "scripts" / "sub" / "b.script").write_text('local y = "嵌套脚本"\n', encoding="utf-8")
+    (gd / "configs" / "gameplay" / "g.xml").write_text(
+        '<string_table><string id="g"><text>gameplay 原样</text></string></string_table>',
+        encoding="utf-8")
+    (gd / "configs" / "scripts" / "s.ltx").write_text('local t = "配置脚本"\n', encoding="utf-8")
+    (gd / "configs" / "ui" / "ui.xml").write_text(
+        '<ui><text>UI 残留</text></ui>', encoding="utf-8")
+    (gd / "configs" / "fonts.ltx").write_text("WORK_MUST_NOT_COPY\n", encoding="utf-8")
+    (gd / "configs" / "localization.ltx").write_text("WORK_MUST_NOT_COPY\n", encoding="utf-8")
+    (gd / "configs" / "engine_external.ltx").write_text("WORK_MUST_NOT_COPY\n", encoding="utf-8")
+    shutil.copy2(BASE_FONT, gd / "fonts" / "rus" / "WorkOnly.ttf")
+    return root
+
+
 def _charset_file(pack: Path, out: Path, extra: list | None) -> Path:
     """测试侧夹具：模拟 C++ extract_chars 的码位表；产品路径不提供 Python 扫描回退。"""
     chars = set()
@@ -270,6 +297,84 @@ def main() -> int:
             else:
                 problems += 1
                 fail("参照包的文本被改了（只许读）")
+
+        # 结构：work 的非文本内容按原相对结构落进 gamedata；文本表按目标语言落点。
+        #   参照包本身是包根 / 裸 gamedata 根都必须是同一个成品结构（顶层只有 gamedata）。
+        work_gd = make_work_tree(tmp / "work_gd", bare=True)
+        out_work = tmp / "out_work"
+        rc_wk, so_wk = run_tool(pack, CJK_FONT, out_work,
+                                ["--text-root", str(work_gd), "--langs", "rus"])
+        if rc_wk == 0:
+            top = sorted(p.name for p in out_work.iterdir())
+            (ok if top == ["gamedata"] else fail)(
+                "包根参照：产物顶层只有 gamedata（实得 %r）" % (top,))
+            if top != ["gamedata"]:
+                problems += 1
+            expected_keep = {
+                "gamedata/scripts/a.script": work_gd / "scripts" / "a.script",
+                "gamedata/scripts/sub/b.script": work_gd / "scripts" / "sub" / "b.script",
+                "gamedata/configs/gameplay/g.xml": work_gd / "configs" / "gameplay" / "g.xml",
+                "gamedata/configs/scripts/s.ltx": work_gd / "configs" / "scripts" / "s.ltx",
+                "gamedata/configs/ui/ui.xml": work_gd / "configs" / "ui" / "ui.xml",
+            }
+            for rel, src in expected_keep.items():
+                dst = out_work / rel
+                if dst.is_file() and dst.read_bytes() == src.read_bytes():
+                    ok("work 保留：%s" % rel)
+                else:
+                    problems += 1
+                    fail("work 文件没按结构保留：%s" % rel)
+            if (out_work / "gamedata" / "configs" / "text" / "rus" / "trans.xml").is_file():
+                ok("work 文本表映射到目标语言目录")
+            else:
+                problems += 1
+                fail("work 文本表没映射到 configs/text/rus")
+            if not (out_work / "gamedata" / "configs" / "text" / "chs").exists() and \
+                    not (out_work / "gamedata" / "configs" / "text" / "rus" / "ui.xml").exists():
+                ok("非文本 XML 没被当成文本表；源语言壳目录没进产物")
+            else:
+                problems += 1
+                fail("非文本 XML 被误放进文本表目录或源语言目录进了产物")
+            if not (out_work / "scripts").exists() and not (out_work / "configs").exists() \
+                    and not (out_work / "fonts").exists():
+                ok("包根没有 scripts / configs / fonts（全部进 gamedata）")
+            else:
+                problems += 1
+                fail("包根出现了 scripts / configs / fonts：结构仍分裂")
+            if (out_work / "gamedata" / "configs" / "fonts.ltx").read_bytes() == \
+                    (pack / "gamedata" / "configs" / "fonts.ltx").read_bytes() and \
+                    not (out_work / "gamedata" / "fonts" / "rus" / "WorkOnly.ttf").exists():
+                ok("work 的 fonts/fonts.ltx/localization.ltx 没有覆盖参照结构")
+            else:
+                problems += 1
+                fail("work 的字体或字体配置覆盖了参照结构")
+        else:
+            problems += 1
+            fail("work 结构生成失败：rc=%d\n%s" % (rc_wk, so_wk[-600:]))
+
+        bare_ref = tmp / "bare_ref"
+        shutil.copytree(pack / "gamedata", bare_ref, dirs_exist_ok=True)
+        out_bare = tmp / "out_bare"
+        rc_br, so_br = run_tool(bare_ref, CJK_FONT, out_bare,
+                                ["--text-root", str(work_gd), "--langs", "rus"])
+        if rc_br == 0:
+            top = sorted(p.name for p in out_bare.iterdir())
+            (ok if top == ["gamedata"] else fail)(
+                "裸 gamedata 参照：产物顶层只有 gamedata（实得 %r）" % (top,))
+            if top != ["gamedata"]:
+                problems += 1
+            if (out_bare / "gamedata" / "configs" / "fonts.ltx").is_file() and \
+                    (out_bare / "gamedata" / "scripts" / "a.script").is_file() and \
+                    not (out_bare / "configs").exists() and \
+                    not (out_bare / "fonts").exists() and \
+                    not (out_bare / "scripts").exists():
+                ok("裸参照的文件与 work 脚本都落进 gamedata，没有根级混合")
+            else:
+                problems += 1
+                fail("裸参照仍产生根级 configs/fonts/scripts 或脚本没进 gamedata")
+        else:
+            problems += 1
+            fail("裸参照生成失败：rc=%d\n%s" % (rc_br, so_br[-600:]))
 
         # 输出必须是汉化包而非俄语包，含两条回归：
         #   (1) `fonts.ltx` 的**行尾注释**必须剥掉：`name = arial ;Arial is default...`
