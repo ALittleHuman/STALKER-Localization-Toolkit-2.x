@@ -55,7 +55,7 @@ def headless(api, args):
         "out_dir": str(args.get("out_dir", "")),
         "offset": int(args.get("offset", 0)),
         "suffix": str(args.get("suffix", "")),
-        "full_cyrillic": bool(args.get("full_cyrillic", True)),
+        "full_cyrillic": bool(args.get("full_cyrillic", False)),
         "only_sizes": list(args.get("only_sizes", [])),
     }
     return generate(api, options)

@@ -1646,19 +1646,48 @@ PackageResult build_package(const PackageOptions& opt) {
 bool wrap_jsgme_layout(const std::string& out_root, const std::string& name,
                        std::string* error) {
     namespace fs = std::filesystem;
-    if (name.empty()) {
-        if (error != nullptr) *error = "JSGME 名称为空";
+    if (name.empty() || name == "." || name == ".." ||
+        name.find_first_of("/\\:*?\"<>|") != std::string::npos) {
+        if (error != nullptr) *error = "非法 JSGME 名称：" + name;
+        return false;
+    }
+    std::error_code ec;
+    const fs::path app = core::path_from_utf8(core::app_dir());
+    fs::path jsgme_dir;
+    for (const fs::path& cand : {app / "third_party" / "jsgme",
+                                 app / ".." / "third_party" / "jsgme",
+                                 app / ".." / ".." / "third_party" / "jsgme",
+                                 app / ".." / ".." / ".." / "third_party" / "jsgme",
+                                 app / ".." / ".." / ".." / ".." / "third_party" / "jsgme"}) {
+        std::error_code dir_ec;
+        if (fs::is_directory(cand, dir_ec) &&
+            fs::is_regular_file(cand / "JSGME.exe", dir_ec)) {
+            jsgme_dir = cand;
+            break;
+        }
+    }
+    if (jsgme_dir.empty()) {
+        if (error != nullptr) *error = "找不到随包的 JSGME.exe（third_party/jsgme）";
         return false;
     }
     const fs::path out = core::path_from_utf8(out_root);
     const fs::path mods = out / "MODS";
     const fs::path mod = mods / core::path_from_utf8(name);
-    std::error_code ec;
     fs::create_directories(mod, ec);
     if (ec) {
         if (error != nullptr) *error = "无法创建 MODS 目录：" + ec.message();
         return false;
     }
+    std::vector<std::pair<fs::path, fs::path>> moved;
+    const auto rollback = [&moved]() {
+        for (auto it = moved.rbegin(); it != moved.rend(); ++it) {
+            std::error_code rollback_ec;
+            fs::remove_all(it->second, rollback_ec);
+            fs::create_directories(it->first.parent_path(), rollback_ec);
+            fs::rename(it->second, it->first, rollback_ec);
+        }
+        moved.clear();
+    };
     const auto move_tops = [&](const fs::path& src_root, const fs::path& dst_root) {
         for (const char* top : {"gamedata", "ixr_addons", "localization"}) {
             const fs::path src = src_root / top;
@@ -1675,10 +1704,14 @@ bool wrap_jsgme_layout(const std::string& out_root, const std::string& name,
                 }
                 return false;
             }
+            moved.emplace_back(src, dst);
         }
         return true;
     };
-    if (!move_tops(out, mod)) return false;
+    if (!move_tops(out, mod)) {
+        rollback();
+        return false;
+    }
 
     const fs::path patches = out / "_patches";
     std::error_code patch_ec;
@@ -1692,27 +1725,26 @@ bool wrap_jsgme_layout(const std::string& out_root, const std::string& name,
             const fs::path patch_mod =
                 mods / core::path_from_utf8("字号补丁 字号" + suffix);
             fs::create_directories(patch_mod, dir_ec);
-            if (!move_tops(it->path(), patch_mod)) return false;
+            if (!move_tops(it->path(), patch_mod)) {
+                rollback();
+                return false;
+            }
         }
         std::error_code rm_ec;
         fs::remove_all(patches, rm_ec);
     }
 
-    const fs::path app = core::path_from_utf8(core::app_dir());
-    for (const fs::path& cand : {app / "third_party" / "jsgme",
-                                 app / ".." / "third_party" / "jsgme",
-                                 app / ".." / ".." / "third_party" / "jsgme",
-                                 app / ".." / ".." / ".." / "third_party" / "jsgme",
-                                 app / ".." / ".." / ".." / ".." / "third_party" / "jsgme"}) {
-        std::error_code dir_ec;
-        if (!fs::is_directory(cand, dir_ec)) continue;
-        for (const char* file : {"JSGME.exe", "JSGME.lng"}) {
-            std::error_code copy_ec;
-            const fs::path src = cand / file;
-            if (!fs::exists(src, copy_ec)) continue;
-            fs::copy_file(src, out / file, fs::copy_options::overwrite_existing, copy_ec);
+    for (const char* file : {"JSGME.exe", "JSGME.lng"}) {
+        const fs::path src = jsgme_dir / file;
+        std::error_code exists_ec;
+        if (!fs::exists(src, exists_ec)) continue;
+        std::error_code copy_ec;
+        fs::copy_file(src, out / file, fs::copy_options::overwrite_existing, copy_ec);
+        if (copy_ec) {
+            if (error != nullptr) *error = std::string("无法复制 ") + file + "：" + copy_ec.message();
+            rollback();
+            return false;
         }
-        break;
     }
     return true;
 }

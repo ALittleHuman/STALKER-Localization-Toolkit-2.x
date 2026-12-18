@@ -204,7 +204,7 @@ def headless(api, args):
             "out_dir": str(args.get("out_dir", "")),
             "offset": int(args.get("offset", 0)),
             "suffix": str(args.get("suffix", "")),
-            "full_cyrillic": bool(args.get("full_cyrillic", True)),
+            "full_cyrillic": bool(args.get("full_cyrillic", False)),
             "only_sizes": [int(x) for x in (args.get("only_sizes") or [])],
         }
         return font_pack_regions(api, options)
@@ -338,7 +338,7 @@ def run_pipeline(api, options):
         "game": str(options.get("game", "SoC")), "lang": str(options.get("lang", "chs")),
         "xml_dir": out_dir, "font_path": str(options.get("font_path", "")),
         "out_dir": out_dir, "offset": int(options.get("offset", 0)),
-        "suffix": str(options.get("suffix", "")), "full_cyrillic": True,
+        "suffix": str(options.get("suffix", "")), "full_cyrillic": False,
         "only_sizes": [int(x) for x in (options.get("only_sizes") or [])],
     })
     out["pack"] = packed
@@ -567,7 +567,7 @@ def _build_font_tab(api, host, tab):
             "xml_dir": ui.get_text(xml_entry).strip(),
             "font_path": ui.get_text(font_entry).strip(),
             "out_dir": ui.get_text(out_entry).strip(),
-            "offset": 0, "suffix": "", "full_cyrillic": True,
+            "offset": 0, "suffix": "", "full_cyrillic": False,
             "only_sizes": chosen_slots,
         }
         host.pref_set("font", "xml_dir", options["xml_dir"])

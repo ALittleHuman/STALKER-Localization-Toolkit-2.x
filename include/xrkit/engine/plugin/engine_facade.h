@@ -86,7 +86,7 @@ struct FontPackOptions {
     std::string out_dir;
     int offset = 0;
     std::string suffix;
-    bool full_cyrillic = true;
+    bool full_cyrillic = false;
     std::vector<int> only_sizes;          // 空 = 全部槽位
 };
 

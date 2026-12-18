@@ -329,7 +329,7 @@ FontPackPage::FontPackPage(QWidget* parent)
     update_size_button_text();
     cyrillic_box_ = new QCheckBox(xrkit::shell::tr_zh("包含完整西里尔"));
     cyrillic_box_->setObjectName(QStringLiteral("font_full_cyrillic"));
-    cyrillic_box_->setChecked(true);
+    cyrillic_box_->setChecked(false);
     jsgme_box_ = new QCheckBox(xrkit::shell::tr_zh("启用 JSGME"));
     jsgme_box_->setObjectName(QStringLiteral("font_jsgme"));
     {
@@ -750,6 +750,8 @@ FontPackPage::BuildOutcome FontPackPage::run_build(
                 engine::font::build_font_size_patch(req);
             if (!patch.ok) {
                 base.ok = false;
+                base.result.ok = false;
+                base.result.error = patch.error;
                 base.reason = xrkit::shell::tr_zh("字号补丁 %1 生成失败：%2").arg(off).arg(utf8(patch.error));
                 return base;
             }
@@ -767,6 +769,9 @@ FontPackPage::BuildOutcome FontPackPage::run_build(
             BuildOutcome patch = run_build_one(one);
             if (!patch.ok) {
                 base.ok = false;
+                base.result.ok = false;
+                base.result.error = patch.result.error.empty() ? patch.reason.toStdString()
+                                                               : patch.result.error;
                 base.reason = xrkit::shell::tr_zh("字号补丁 %1 生成失败：%2").arg(off).arg(patch.reason);
                 return base;
             }
@@ -861,6 +866,10 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
                     outcome.ixr_fonts += one.value(QStringLiteral("fonts")).toArray().size();
                     outcome.ixr_texts += one.value(QStringLiteral("texts")).toInt();
                     outcome.ixr_copied += one.value(QStringLiteral("copied")).toInt();
+                    for (const QJsonValue& warning :
+                         one.value(QStringLiteral("warnings")).toArray()) {
+                        outcome.ixr_warnings << warning.toString();
+                    }
                 }
             }
         }
@@ -904,6 +913,17 @@ void FontPackPage::apply_result(const BuildOutcome& outcome) {
                 result_label_->text() +
                 xrkit::shell::tr_zh("；字号补丁 %1 个（_patches/…，只含 fonts.ltx）")
                     .arg(outcome.patch_count));
+        }
+        if (outcome.ok && !outcome.ixr_warnings.isEmpty()) {
+            for (const QString& warning : outcome.ixr_warnings) {
+                log_to_host(xrkit::shell::tr_zh("汉化包告警：%1").arg(warning));
+            }
+            if (result_label_ != nullptr) {
+                result_label_->setText(
+                    result_label_->text() +
+                    xrkit::shell::tr_zh("；其他语言告警 %1 条（见日志）")
+                        .arg(outcome.ixr_warnings.size()));
+            }
         }
         // 缺字不阻止出包，但需要弹窗说明影响和处理方式；离屏自检不弹窗。
         if (outcome.ok && outcome.ixr_missing > 0 && !qEnvironmentVariableIsSet("XRKIT_SMOKE")) {

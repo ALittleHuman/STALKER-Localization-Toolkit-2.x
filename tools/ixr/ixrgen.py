@@ -122,7 +122,12 @@ def _text_scan_dir(root: Path, lang: str) -> tuple[Path, bool] | None:
     gd = _gamedata_root(root)
     if gd is not None:
         text_base = _work_text_base(gd)
-        return (text_base, True) if text_base is not None else None
+        if text_base is None:
+            return None
+        target = text_base / lang
+        if target.is_dir() and any(target.rglob("*.xml")):
+            return target, True
+        return text_base, True
     return (root / lang if (root / lang).is_dir() else root), False
 
 
@@ -139,6 +144,59 @@ def _report_required(wanted: list[int], require_full: bool) -> list[int]:
 
 def _extra_fonts_enabled(args) -> bool:
     return not getattr(args, "no_extra_fonts", False) and not getattr(args, "fonts_only", False)
+
+
+def _text_xml_chars(path: Path) -> set[int]:
+    try:
+        root = ET.fromstring(path.read_bytes())
+    except Exception:
+        return set()
+    chars: set[int] = set()
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1].lower() != "text":
+            continue
+        for ch in "".join(elem.itertext()):
+            cp = ord(ch)
+            if cp > 0x20 and not (0x80 <= cp <= 0x9F):
+                chars.add(cp)
+    return chars
+
+
+def _other_language_warnings(out: Path, target: str) -> list[str]:
+    gd = _gamedata_root(out) or out
+    warnings: list[str] = []
+    seen: set[Path] = set()
+    for cfg in ("configs", "config"):
+        text_root = gd / cfg / "text"
+        if not text_root.is_dir() or text_root in seen:
+            continue
+        seen.add(text_root)
+        for lang_dir in sorted(text_root.iterdir()):
+            if not lang_dir.is_dir() or lang_dir.name == target:
+                continue
+            chars: set[int] = set()
+            for xml in sorted(lang_dir.rglob("*.xml")):
+                chars |= _text_xml_chars(xml)
+            if not chars:
+                continue
+            fonts_dir = gd / "fonts" / lang_dir.name
+            fonts = [p for p in fonts_dir.rglob("*")
+                     if p.is_file() and p.suffix.lower() in FONT_EXTS] \
+                if fonts_dir.is_dir() else []
+            if not fonts:
+                continue
+            covered: set[int] = set()
+            for font in fonts:
+                try:
+                    covered |= set(TTFont(str(font), fontNumber=0, recalcBBoxes=False,
+                                          recalcTimestamp=False).getBestCmap() or {})
+                except Exception:
+                    continue
+            missing = chars - covered
+            if missing:
+                warnings.append("其他语言 %s 的字体缺 %d 个字；游戏用该语言仍会空白"
+                                % (lang_dir.name, len(missing)))
+    return warnings
 
 
 def _font_is_relevant(path: Path, root: Path, target_dir: Path, args) -> bool:
@@ -167,9 +225,13 @@ def _addon_of(rel: str) -> str:
 
 
 def _text_tail(rel: str) -> str:
-    low = rel.replace("\\", "/").lower()
-    at = low.find("configs/text/")
-    return (rel.replace("\\", "/")[at:] if at >= 0 else "").lower()
+    norm = rel.replace("\\", "/")
+    low = norm.lower()
+    for marker in ("configs/text/", "config/text/"):
+        at = low.find(marker)
+        if at >= 0:
+            return norm[at:].lower()
+    return ""
 
 
 def merge_text_by_id(ref_text: str, tr_text: str) -> str:
@@ -848,6 +910,9 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     report["missing_total"] = total_missing
     report["missing_cps"] = ["U+%04X" % cp for cp in sorted(missing_union)]
     report["fonts_scanned"] = len(final_fonts)
+    warnings = _other_language_warnings(out, lang)
+    if warnings:
+        report["warnings"] = warnings
     return report
 
 
@@ -946,6 +1011,8 @@ def main() -> int:
         reports.append(rep)
         log("IXRGEN 语言 %s：字形 +%d，缺字 %d，状态 %s"
             % (lang, rep.get("added", 0), rep.get("missing", 0), rep.get("status")))
+        for warning in rep.get("warnings", []):
+            log("IXRGEN 警告（%s）：%s" % (lang, warning))
     total = {"langs": langs, "reports": reports,
              "added": sum(r.get("added", 0) for r in reports),
              "missing": sum(r.get("missing", 0) for r in reports)}
