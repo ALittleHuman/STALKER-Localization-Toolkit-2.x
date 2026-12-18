@@ -9802,11 +9802,13 @@ SmokeResult run_smoke() {
         {
             const QColor mark = color_of("text");
             // 使用亮度计数判断勾是否画出，避免依赖抗锯齿后的精确色值。
-            const auto mark_pixels = [indicator = QSize(px(14), px(14))](bool on) {
+            const auto mark_pixels = [indicator = QSize(px(14), px(14))](bool on,
+                                                                         bool partial = false) {
                 QStyleOptionButton option;
                 option.rect = QRect(0, 0, indicator.width(), indicator.height());
                 option.state = QStyle::State_Enabled;
-                if (on) option.state |= QStyle::State_On;
+                if (partial) option.state |= QStyle::State_NoChange | QStyle::State_On;
+                else if (on) option.state |= QStyle::State_On;
                 option.palette = qApp->palette();
                 QImage image(indicator, QImage::Format_ARGB32_Premultiplied);
                 image.fill(QColor(255, 0, 255));   // 哨兵底（亮品红）——**不算**亮笔画
@@ -9835,6 +9837,11 @@ SmokeResult run_smoke() {
                   QStringLiteral("⑭ 勾选框选中态要真的画出勾（亮笔画像素 %1 < 12）").arg(on_hits));
             check(off_hits <= 2,
                   QStringLiteral("⑭ 勾选框未选中态不许有勾（实测 %1 个亮笔画像素）").arg(off_hits));
+            const int partial_hits = mark_pixels(false, true);
+            check(partial_hits > 2 && partial_hits < on_hits,
+                  QStringLiteral("⑭ 勾选框部分选中态画横线、不能等同未选中（部分 %1 / 选中 %2）")
+                      .arg(partial_hits)
+                      .arg(on_hits));
             // 尺寸令牌也一起钉住：勾随界面缩放（px(14)@1.5 时是 21）
             {
                 const double saved = xrkit::core::ui_scale();

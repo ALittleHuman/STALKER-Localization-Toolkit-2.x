@@ -118,8 +118,8 @@ private:
             return;
         }
         const auto* button = qstyleoption_cast<const QStyleOptionButton*>(option);
-        const bool on = button != nullptr && (button->state & State_On) != 0 &&
-                        !(button->state & State_NoChange);
+        const bool partial = button != nullptr && (button->state & State_NoChange) != 0;
+        const bool on = button != nullptr && (button->state & State_On) != 0 && !partial;
         const QRectF box = QRectF(option->rect).adjusted(0.5, 0.5, -0.5, -0.5);
         const QColor fill = option->palette.color(on ? QPalette::Button : QPalette::Base);
         QColor edge = option->palette.color(QPalette::Mid);
@@ -144,6 +144,18 @@ private:
             painter->drawPolyline(QPolygonF({QPointF(ox + 3.0 * u, oy + 7.6 * u),
                                              QPointF(ox + 5.9 * u, oy + 10.4 * u),
                                              QPointF(ox + 11.0 * u, oy + 4.0 * u)}));
+        } else if (partial) {
+            // 三态中间态：方框里画一条横线，不能看起来和未选中一样。
+            QColor mark_color = option->palette.color(QPalette::Text);
+            if (widget != nullptr) mark_color = widget->palette().color(QPalette::Text);
+            QPen pen(mark_color);
+            pen.setWidthF(std::max(1.6, option->rect.height() / 8.0));
+            pen.setCapStyle(Qt::RoundCap);
+            painter->setPen(pen);
+            const double u = option->rect.width() / 14.0;
+            const double ox = option->rect.left();
+            const double cy = option->rect.center().y() + 0.5;
+            painter->drawLine(QPointF(ox + 3.5 * u, cy), QPointF(ox + 10.5 * u, cy));
         }
         painter->restore();
     }
