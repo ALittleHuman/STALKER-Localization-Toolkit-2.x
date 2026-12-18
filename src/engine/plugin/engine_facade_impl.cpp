@@ -249,7 +249,7 @@ const EngineFacade kFontFacade = {
         native.out_dir = options.out_dir;
         native.offset = options.offset;
         native.suffix = options.suffix;
-        native.full_cyrillic = options.full_cyrillic;
+        native.require_full_cyrillic = options.full_cyrillic;
         native.only_sizes = options.only_sizes;
         const efont::PackageResult result = efont::build_package(native);
         FontPackResult out;

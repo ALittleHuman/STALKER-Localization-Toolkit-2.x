@@ -288,7 +288,6 @@ FontPackPage::FontPackPage(QWidget* parent)
                                      : xrkit::shell::tr_zh("标准始终生成；勾选额外档位会生成只含字体纹理的补丁"));
                          }
                          refresh_weight_controls();
-                         if (cyrillic_box_ != nullptr) cyrillic_box_->setEnabled(!ixr);
                      });
     // 初始语言为 eng/rus/chs，扫描后追加参照包中的语言。
     lang_combo_ = new QComboBox;
@@ -708,7 +707,7 @@ engine::font::PackageOptions FontPackPage::options_for(const QString& xml_dir,
     options.offset = 0;
     options.patch_offsets = size_offsets();
     options.font_weight = weight_combo_ != nullptr ? weight_combo_->currentData().toInt() : 700;
-    options.full_cyrillic = cyrillic_box_->isChecked();
+    options.require_full_cyrillic = cyrillic_box_->isChecked();
     return options;
 }
 
