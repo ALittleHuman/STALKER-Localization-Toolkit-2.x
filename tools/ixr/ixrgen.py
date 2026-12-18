@@ -162,9 +162,9 @@ def _text_xml_chars(path: Path) -> set[int]:
     return chars
 
 
-def _other_language_warnings(out: Path, target: str) -> list[str]:
+def _other_language_missing(out: Path, target: str) -> list[tuple[str, int]]:
     gd = _gamedata_root(out) or out
-    warnings: list[str] = []
+    missing_langs: list[tuple[str, int]] = []
     seen: set[Path] = set()
     for cfg in ("configs", "config"):
         text_root = gd / cfg / "text"
@@ -194,9 +194,13 @@ def _other_language_warnings(out: Path, target: str) -> list[str]:
                     continue
             missing = chars - covered
             if missing:
-                warnings.append("其他语言 %s 的字体缺 %d 个字；游戏用该语言仍会空白"
-                                % (lang_dir.name, len(missing)))
-    return warnings
+                missing_langs.append((lang_dir.name, len(missing)))
+    return missing_langs
+
+
+def _other_language_warnings(out: Path, target: str) -> list[str]:
+    return ["其他语言 %s 的字体缺 %d 个字；游戏用该语言仍会空白" % (name, count)
+            for name, count in _other_language_missing(out, target)]
 
 
 def _font_is_relevant(path: Path, root: Path, target_dir: Path, args) -> bool:
@@ -825,6 +829,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
     # 否则分区用例里 letterica（size=16 被跳过）会被额外字体那一遍偷偷合并。
     all_names = {str(sec["kv"].get("name", "")) for sec in sections.values()}
     all_names |= set(by_name)
+    other_needs_merge = {name for name, _ in _other_language_missing(out, lang)}
     processed: set[str] = set()
     for n in all_names:
         if not n:
@@ -850,7 +855,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
                     sub = parts[idx + 1]
                     if sub in ("editors",):
                         return True
-                    if sub != lang.lower():
+                    if sub != lang.lower() and sub not in other_needs_merge:
                         return True
             return False
 
