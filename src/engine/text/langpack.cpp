@@ -433,9 +433,23 @@ std::string normalize_cfg_dir(const std::string& p) {
     return out;
 }
 
+bool is_jsgme_meta(const std::string& rel) {
+    std::size_t pos = 0;
+    while (pos <= rel.size()) {
+        const std::size_t slash = rel.find('/', pos);
+        const std::string seg =
+            rel.substr(pos, (slash == std::string::npos ? rel.size() : slash) - pos);
+        if (seg == "!BACKUP" || seg == "!INSTLOGS") return true;
+        if (slash == std::string::npos) break;
+        pos = slash + 1;
+    }
+    return false;
+}
+
 bool collect_keep(const std::string& rel_raw, const std::vector<std::string>& langs,
                   const std::set<std::string>& roots) {
     const std::string rel = normalize_cfg_dir(rel_raw);
+    if (is_jsgme_meta(rel)) return false;
     const auto path_prefix = [](const std::string& p, const std::string& marker,
                                 std::string* rest) -> std::string {
         const std::size_t at = p.find(marker);

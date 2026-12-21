@@ -126,6 +126,9 @@ def main() -> int:
         (mod_a / "configs" / "text" / "rus").mkdir(parents=True)
         (mod_a / "scripts" / "a.script").write_text(
             'local t = "addon hardcode"\n', encoding="utf-8")
+        (mod_a / "configs" / "scripts").mkdir(parents=True)
+        (mod_a / "configs" / "scripts" / "extra.ltx").write_text(
+            'title = "附加配置文本"\n', encoding="utf-8")
         (mod_a / "configs" / "text" / "rus" / "a.xml").write_text(
             '<string_table><string id="a"><text>附加语言包</text></string></string_table>',
             encoding="utf-8")
@@ -133,6 +136,11 @@ def main() -> int:
         mod_b.mkdir(parents=True)
         (mod_b / "b.xml").write_text(
             '<string_table><string id="b"><text>嵌套文本</text></string></string_table>',
+            encoding="utf-8")
+        backup = addons / "!BACKUP" / "gamedata" / "configs" / "text" / "rus"
+        backup.mkdir(parents=True)
+        (backup / "backup.xml").write_text(
+            '<string_table><string id="old"><text>备份文本</text></string></string_table>',
             encoding="utf-8")
 
         out4 = work / "out4"
@@ -143,9 +151,15 @@ def main() -> int:
         want((out4 / "mod-a" / "gamedata" / "configs" / "text" / "rus" /
               "gs_scripts_texts.xml").is_file(),
              "addons 根：硬编码文本表落在对应语言目录")
+        merged = (out4 / "mod-a" / "gamedata" / "configs" / "text" / "rus" /
+                  "gs_scripts_texts.xml").read_text(encoding="utf-8")
+        want("addon hardcode" in merged and "附加配置文本" in merged,
+             "addons 根：同一 mod 的根 scripts 与 configs/scripts 合并")
         want((out4 / "mod-b" / "nested" / "gamedata" / "configs" / "text" / "rus" /
               "b.xml").is_file(),
              "addons 根：嵌套语言包逐路径复制")
+        want(not (out4 / "!BACKUP").exists(),
+             "addons 根：JSGME 备份目录不作为语言包复制")
 
         out5 = work / "out5"
         rc5, text5 = run(["--extract-pack", str(addons), str(out5), "--no-rewritten"])
@@ -190,6 +204,20 @@ def main() -> int:
              "XML 筛选：文本引用 ID 不提取")
         want("%s" not in body and "translate_string" not in body,
              "XML 筛选：占位符与脚本表达式不提取")
+
+        eng_addons = work / "addons_eng"
+        eng_gp = eng_addons / "mod-e" / "gamedata"
+        (eng_gp / "scripts").mkdir(parents=True)
+        (eng_gp / "configs" / "text" / "eng").mkdir(parents=True)
+        (eng_gp / "scripts" / "e.script").write_text(
+            'local t = "english hardcode"\n', encoding="utf-8")
+        out7 = work / "out7"
+        rc7, text7 = run(["--extract-pack", str(eng_addons), str(out7),
+                          "--no-language-pack"])
+        want(rc7 == 0, "addons 根：英文包退出码 0", text7[-300:])
+        want((out7 / "mod-e" / "gamedata" / "configs" / "text" / "eng" /
+              "gs_scripts_texts.xml").is_file(),
+             "addons 根：未指定语言时按源语言目录推断")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

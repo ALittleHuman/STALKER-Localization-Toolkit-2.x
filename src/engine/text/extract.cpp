@@ -1738,6 +1738,7 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
               [](const Job& a, const Job& b) { return a.label < b.label; });
 
     // 先验证每个子树，再允许 --clean 删除任何东西。
+    std::set<std::string> text_dirs;
     for (const Job& job : jobs) {
         ExtractRequest request;
         request.source_dir = core::path_to_utf8(job.source);
@@ -1765,7 +1766,7 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         }
         ExtractOptions one = options;
         one.clean = false;
-        one.append_texts = false;
+        one.append_texts = !text_dirs.insert(core::path_to_utf8(job.xml_dir)).second;
         uint32_t hash = 2166136261u;
         for (unsigned char ch : job.label) {
             hash ^= ch;
