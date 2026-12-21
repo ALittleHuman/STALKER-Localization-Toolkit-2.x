@@ -326,9 +326,6 @@ FontPackPage::FontPackPage(QWidget* parent)
     QObject::connect(size_combo_, &MultiSelectComboBox::checkedChanged, this,
                      [this] { update_size_button_text(); });
     update_size_button_text();
-    cyrillic_box_ = new QCheckBox(xrkit::shell::tr_zh("包含完整西里尔"));
-    cyrillic_box_->setObjectName(QStringLiteral("font_full_cyrillic"));
-    cyrillic_box_->setChecked(false);
     jsgme_box_ = new QCheckBox(xrkit::shell::tr_zh("启用 JSGME"));
     jsgme_box_->setObjectName(QStringLiteral("font_jsgme"));
     {
@@ -349,7 +346,6 @@ FontPackPage::FontPackPage(QWidget* parent)
     opt_row->addWidget(new QLabel(xrkit::shell::tr_zh("后缀：")), 0);
     opt_row->addWidget(suffix_combo_, 0);
     opt_row->addWidget(suffix_edit_, 0);
-    opt_row->addWidget(cyrillic_box_, 0);
     opt_row->addWidget(jsgme_box_, 0);
     opt_row->addStretch(1);
     body_layout()->addLayout(opt_row);
@@ -720,7 +716,6 @@ engine::font::PackageOptions FontPackPage::options_for(const QString& xml_dir,
     options.offset = 0;
     options.patch_offsets = size_offsets();
     options.font_weight = weight_combo_ != nullptr ? weight_combo_->currentData().toInt() : 700;
-    options.require_full_cyrillic = cyrillic_box_->isChecked();
     return options;
 }
 
@@ -813,22 +808,8 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
     request.only_sizes = options.only_sizes;
     request.patch_only = options.patch_only;
     request.font_weight = options.font_weight;
-    request.missing_warn = true;   // 缺字不阻断（弹窗告知处置）
-    request.require_full_cyrillic = options.require_full_cyrillic;
-
-    // 位图路径保留"先判后建"（缺字形/检测失败 ⇒ 拒绝，不建任何目录）
-    if (!request.use_ref) {
-        outcome.check = check_font(utf8(request.font));
-        if (outcome.check.state == engine::font::CjkFontState::Missing ||
-            outcome.check.state == engine::font::CjkFontState::Unknown) {
-            outcome.refused = true;
-            refused_count_.fetch_add(1);
-            outcome.reason =
-                xrkit::shell::tr_zh("拒绝生成：%1（缺字形或字体不可用；没有创建任何目录）")
-                    .arg(utf8(engine::font::cjk_state_mark(outcome.check.state)));
-            return outcome;
-        }
-    }
+    request.missing_warn = true;
+    if (!request.use_ref) outcome.check = check_font(utf8(request.font));
 
     const engine::font::FontPackOutcome built = engine::font::build_font_pack(request);
     outcome.ixr = built.vector_path;

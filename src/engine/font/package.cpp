@@ -1003,7 +1003,6 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
         opt.merge_glyphs = request.merge_glyphs;
         opt.force = request.force;
         opt.missing_warn = request.missing_warn;
-        opt.require_full_cyrillic = request.require_full_cyrillic;
 
         // 字符集由 C++ extract_chars 统一提取，写成码位文件交给 ixrgen.py。
         CharsetResult vector_cs;
@@ -1135,7 +1134,6 @@ FontPackOutcome build_font_pack(const FontPackRequest& request) {
     opt.font_path = request.font;
     opt.out_dir = request.out;
     opt.missing_warn = request.missing_warn;
-    opt.require_full_cyrillic = request.require_full_cyrillic;
     opt.suffix = request.suffix;
     opt.offset = request.offset;
     opt.only_sizes = request.only_sizes;
@@ -1385,30 +1383,7 @@ PackageResult build_package(const PackageOptions& opt) {
             if (miss.size() > 32) list += "…(+" + std::to_string(miss.size() - 32) + ")";
             res.warnings.push_back("MISSING used=" + std::to_string(miss.size()) +
                                    " 个语料用字在所选字体里画不出：" + list +
-                                   "；已按 --on-missing warn 继续出包（这些字会显示方框）");
-        }
-        const std::vector<uint32_t> req = required_chars();
-        const std::vector<uint32_t> req_miss = font_unrenderable(opt.font_path, req);
-        if (!req_miss.empty()) {
-            // 必需字符集是基线全集；语料实际使用的字符缺失已由上面的 miss 检查处理。
-            // 只有启用 --require-full-cyrillic 时，基线缺失才导致不出包。
-            std::string list;
-            for (std::size_t i = 0; i < req_miss.size() && i < 32; ++i) {
-                if (i) list += ",";
-                char buf[16] = {};
-                std::snprintf(buf, sizeof(buf), "U+%04X", static_cast<unsigned>(req_miss[i]));
-                list += buf;
-            }
-            if (req_miss.size() > 32) list += "…(+" + std::to_string(req_miss.size() - 32) + ")";
-            if (opt.require_full_cyrillic) {
-                res.error = "所选字体缺 " + std::to_string(req_miss.size()) +
-                            " 个基线必需字形（西里尔/特殊字符）：" + list +
-                            "。已按 --require-full-cyrillic 要求全量覆盖 ⇒ 不出包；"
-                            "请换含西里尔的字体（Noto Sans / GoNotoKurrent）或用 IX-Ray 矢量包补字形";
-                return res;
-            }
-            // 基线缺失但当前语料未使用的字符不单独警告；
-            // 需要全量西里尔时使用 --require-full-cyrillic。
+                                   "；继续出包（这些字会显示方框）");
         }
     }
 

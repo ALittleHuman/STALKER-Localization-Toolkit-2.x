@@ -55,7 +55,6 @@ def headless(api, args):
         "out_dir": str(args.get("out_dir", "")),
         "offset": int(args.get("offset", 0)),
         "suffix": str(args.get("suffix", "")),
-        "full_cyrillic": bool(args.get("full_cyrillic", False)),
         "only_sizes": list(args.get("only_sizes", [])),
     }
     return generate(api, options)
@@ -125,7 +124,6 @@ def register(api):
         suffix_combo = ui.combo(None, ["无", "_chs", "自定义"])
         lang_entry = ui.entry(None, "", 16)
         suffix_entry = ui.entry(None, "", 16)
-        cyrillic = ui.checkbox(None, "包含全西里尔字母", None)
 
         panel = ui.task_panel(None, False)   # 本页不提供取消
         result_label = ui.label(None, "就绪")
@@ -164,7 +162,6 @@ def register(api):
                 "out_dir": out_dir,
                 "offset": SIZES[combo_at(size_combo, ["原尺寸", "+1", "+2"])],
                 "suffix": suffix_value(),
-                "full_cyrillic": ui.checkbox_state(cyrillic),
             }
 
             # worker 不得直接访问控件，日志通过主线程消息回调追加

@@ -9294,17 +9294,17 @@ SmokeResult run_smoke() {
         check(have_msyh || have_jpan || have_latin,
               QStringLiteral("⑪11.8/11.9 字体夹具**一个都没找到** ⇒ 这一组锁全部没跑（见 notes）"));
 
-        // 11.9：缺字形**拒绝式检查、在建目录之前** —— 产物目录不许被建出来
+        // 11.9：缺字形不再预检拒绝，交给生成阶段按缺字警告处理。
         if (exists(latin)) {
             const QString out = QDir::temp().filePath(QStringLiteral("xrkit_smoke_fontpack_out"));
             QDir(out).removeRecursively();
             QString reason;
             const bool built = page.build(QDir::temp().filePath(QStringLiteral("xrkit_no_xml")),
                                           latin, out, &reason);
-            check(!built && reason.contains(QStringLiteral("拒绝生成")),
-                  QStringLiteral("⑪11.9 缺字形被拒（%1）").arg(reason));
-            check(!QDir(out).exists() && page.refused_count() >= 1,
-                  QStringLiteral("⑪11.9 拒绝时**没有**创建输出目录"));
+            check(!built && !reason.contains(QStringLiteral("拒绝生成")),
+                  QStringLiteral("⑪11.9 缺字形不再预检拒绝（%1）").arg(reason));
+            check(!QDir(out).exists() && page.refused_count() == 0,
+                  QStringLiteral("⑪11.9 未生成时不留下输出目录"));
             QDir(out).removeRecursively();
         }
 

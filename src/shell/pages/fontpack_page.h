@@ -144,7 +144,6 @@ private:
     QComboBox* suffix_combo_ = nullptr;
     QLineEdit* suffix_edit_ = nullptr;
     MultiSelectComboBox* size_combo_ = nullptr;
-    QCheckBox* cyrillic_box_ = nullptr;
     QCheckBox* jsgme_box_ = nullptr;
     QPushButton* open_out_button_ = nullptr;
     QLabel* state_label_ = nullptr;

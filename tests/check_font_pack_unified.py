@@ -196,8 +196,13 @@ def main() -> int:
             '<string_table><string id="b"><text>汉化</text></string></string_table>', encoding="utf-8")
         rc4, out4 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
                         "--text-root", xml, "--font", LATIN, "--out", td / "m1")
-        (ok if rc4 != 0 and "FONTPACK error" in out4 else fail)(
-            "④ 默认 fail：语料缺字 ⇒ 不出包（rc=%d）" % rc4)
+        (ok if rc4 == 0 and "MISSING used=" in out4 else fail)(
+            "④ 默认 warn：语料缺字 ⇒ 继续出包并打 MISSING used=N（rc=%d）" % rc4)
+        rc4f, out4f = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
+                          "--text-root", xml, "--font", LATIN, "--out", td / "m1f",
+                          "--on-missing", "fail")
+        (ok if rc4f != 0 and "FONTPACK error" in out4f else fail)(
+            "④ 显式 fail：语料缺字 ⇒ 不出包（rc=%d）" % rc4f)
         rc5, out5 = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs", "rus",
                         "--text-root", xml, "--font", LATIN, "--out", td / "m2",
                         "--on-missing", "warn")

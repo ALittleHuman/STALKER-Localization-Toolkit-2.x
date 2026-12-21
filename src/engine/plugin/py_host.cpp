@@ -1124,7 +1124,6 @@ FontPackOptions font_options_from_python(const py::object& options) {
     take_string("out_dir", out.out_dir);
     take_string("suffix", out.suffix);
     if (data.contains("offset")) out.offset = py::cast<int>(data["offset"]);
-    if (data.contains("full_cyrillic")) out.full_cyrillic = py::cast<bool>(data["full_cyrillic"]);
     if (data.contains("only_sizes")) {
         for (auto item : py::list(data["only_sizes"])) {
             out.only_sizes.push_back(py::cast<int>(item));

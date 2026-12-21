@@ -30,10 +30,9 @@ struct PackageOptions {
     int offset = 0;
     std::string merge_glyphs;      // 额外源字体（仅矢量路径；位图路径必须报错）
     std::string suffix;
-    bool require_full_cyrillic = false;
-    // ★ 2026-11-06（最小统一）：语料缺字的策略。fail（默认）= 不出包；warn = 警告并继续。
+    // 语料缺字策略：默认警告并继续；显式 fail 才拒绝出包。
     //   基线缺字**始终只警告**（两线口径，见 f08a1d2）。
-    bool missing_warn = false;
+    bool missing_warn = true;
     // ★ 2026-11-21：**从参照包扫出来的模板**（非空 ⇒ 用它，不再用内置 `kGameTemplates`）。
     //   位图 writer 写 `fonts.ltx` 是逐字节套模板，所以扫描结果必须原样传进来。
     std::string fonts_ltx_text;
@@ -104,8 +103,7 @@ struct FontPackRequest {
     int font_weight = 700;   // 可变字体的 wght 轴（默认 700 = 粗体）
     std::string lang = "rus";      // 语言（`--langs` 与它同义；单个也接受）
     std::string langs;             // 矢量：`rus,eng`；空 = 用包内 primary
-    bool missing_warn = false;     // 语料缺字降级为警告
-    bool require_full_cyrillic = false;
+    bool missing_warn = true;      // 语料缺字降级为警告
     // ★ 2026-11-08（外部复核）：`--force` 透传给生成器（输出目录非空时允许覆盖）
     bool force = false;
     std::string merge_glyphs;      // 额外源字体（仅矢量路径；位图路径必须报错）

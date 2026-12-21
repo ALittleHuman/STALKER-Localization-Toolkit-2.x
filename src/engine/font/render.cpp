@@ -768,8 +768,8 @@ TextSample render_text_sample(const std::string& font_path, const std::string& u
         Raster r;
         raster_glyph(face, FT_Get_Char_Index(face, cell.cp), r);
         if (!r.has_ink) continue;
-        // 墨迹画布 r 的 y=box_y0 对应"ascent 线以上 box_y0 像素" ⇒ 贴到 pen_y = asc - box_y0
-        const int pen_y = pad + asc - r.box_y0;
+        // 墨迹画布顶部相对 ascent 线向下偏移 box_y0，按同一基线放置。
+        const int pen_y = pad + r.box_y0;
         for (int y = 0; y < r.canvas_h; ++y) {
             const uint8_t* row = r.px.data() + static_cast<size_t>(y) * r.canvas_w;
             const int ty = pen_y + y;

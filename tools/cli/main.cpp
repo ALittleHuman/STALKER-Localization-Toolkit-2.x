@@ -199,7 +199,7 @@ const ActionSpec kActionSpecs[] = {
      "仅 IX-Ray 矢量 fonts.ltx；位图字号补丁走 --font-pack --patch-offsets",
      "xrkit_cli --font-size-patch <参照包> -3 <输出目录>", "--font-pack"},
     {"--font-pack", "汉化包生成主入口（按段表来源选 writer）",
-     "--ref <参照包|builtin> --text-root <译文根|包根> [--font <TTF>] --out <目录> [--game SoC|ClS|CoP] [--lang rus] [--langs rus] [--on-missing fail|warn] [--font-weight 700] [--require-full-cyrillic] [--merge-glyphs <源TTF>] [--patch-offsets 3,-1] [--jsgme --jsgme-name <名>]（`--jsgme-category` 已废弃：JSGME 只认 MODS 下一层）",
+     "--ref <参照包|builtin> --text-root <译文根|包根> [--font <TTF>] --out <目录> [--game SoC|ClS|CoP] [--lang rus] [--langs rus] [--on-missing fail|warn] [--font-weight 700] [--merge-glyphs <源TTF>] [--patch-offsets 3,-1] [--jsgme --jsgme-name <名>]（`--jsgme-category` 已废弃：JSGME 只认 MODS 下一层）",
      "参照包（--ref 目录时，只读）· 译文根（只读）· 字体（只读）", "输出目录",
      "0=成功｜1=出错｜3=用法错误",
      "--ref 目录 ⇒ 扫描参照 fonts.ltx（source=ref，矢量 writer）；--ref builtin ⇒ 内置模板（source=builtin，位图 writer）；缺字策略 --on-missing；--text-root 可用包根/gamedata/configs/text/<lang> 或文本目录；",
@@ -370,7 +370,7 @@ void print_usage() {
            "  --font-pack --ref <参照包|builtin> --text-root <译文根|包根> [--font <TTF>] --out <目录>\n"
            "                     [--font-weight 700]  可变字体 wght 轴（100..900；静态字体忽略）\n"
            "                     [--game SoC|ClS|CoP] [--langs rus] [--suffix s] [--offset n]\n"
-           "                     [--only-size 11,14] [--on-missing fail|warn] [--require-full-cyrillic]\n"
+           "                     [--only-size 11,14] [--on-missing fail|warn]\n"
            "                     [--patch-offsets 7]  base=标准字号；每个 offset 生成一个只含 DDS/INI 的补丁\n"
            "                     [--merge-glyphs <源TTF>]  仅矢量路径：把源字体缺的字形合并进 target（只增不改）\n"
            "                     [--force] [--jsgme] [--jsgme-name <名>]\n"
@@ -5975,16 +5975,13 @@ if (action == "--diff-snapshot") {
     if (action == "--font-pack") {
         // 只调用统一引擎入口 build_font_pack，不直接调用 build_package 或 ixr_build
         std::map<std::string, std::string> kv;
-        bool require_full_cyrillic = false;
         bool missing_warn = false;
-        std::string on_missing = "fail";
+        std::string on_missing = "warn";
         std::vector<int> only_sizes;
         std::vector<int> patch_offsets;
         for (std::size_t i = 0; i < operands.size(); ++i) {
             const std::string& a = operands[i];
-            if (a == "--require-full-cyrillic") {
-                require_full_cyrillic = true;
-            } else if (a == "--force") {
+            if (a == "--force") {
                 kv["force"] = "1";
             } else if (a == "--jsgme") {
                 // 无值开关：成品按 JSGME 结构摆盘（提取不做这件事）
@@ -5997,7 +5994,7 @@ if (action == "--diff-snapshot") {
                 std::cerr << "FONTPACK error reason=用法：--font-pack --ref <参照包|builtin> "
                              "--text-root <译文根> --font <TTF> --out <目录> "
                              "[--game SoC|ClS|CoP] [--langs rus] [--suffix s] [--offset n] "
-                             "[--only-size 11,14] [--on-missing fail|warn] [--require-full-cyrillic] "
+                             "[--only-size 11,14] [--on-missing fail|warn] "
                              "[--patch-offsets 3,-1]\n";
                 return kExitUsage;
             }
@@ -6026,7 +6023,6 @@ if (action == "--diff-snapshot") {
             req.lang = req.langs;
         }
         req.missing_warn = missing_warn;
-        req.require_full_cyrillic = require_full_cyrillic;
         req.suffix = kv.count("suffix") ? kv["suffix"] : std::string();
         req.offset = kv.count("offset") ? std::atoi(kv["offset"].c_str()) : 0;
         if (kv.count("only-size")) {
@@ -6206,8 +6202,7 @@ if (action == "--diff-snapshot") {
                 std::cout << "FONTPACK !!!   1) 换字体：--font <含这些字的 TTF>\n";
                 std::cout << "FONTPACK !!!   2) 合并字形：--merge-glyphs <源 TTF>（只增不改）\n";
                 std::cout << "FONTPACK !!!   3) 缩字符集：改 --text-root 里的文本，别用这些字\n";
-                std::cout << "FONTPACK !!! 本次包**已生成**（缺字不阻断）；"
-                             "要强制完整西里尔加 --require-full-cyrillic（缺则不出包）\n";
+                std::cout << "FONTPACK !!! 本次包**已生成**（缺字不阻断）\n";
                 std::cout << "FONTPACK !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n\n";
             }
             if (!res.vector_result.stdout_tail.empty()) {

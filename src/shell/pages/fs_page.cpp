@@ -662,7 +662,7 @@ QString FsPage::format_hint_text() const {
     if (format_combo_ == nullptr) return QString();
     const std::string key = format_combo_->currentData().toString().toStdString();
     if (efs::format_key_is_auto(key)) {
-        return xrkit::shell::tr_zh("自动检测（不给格式：按包自洽判定；歧义时显式拒绝）");
+        return xrkit::shell::tr_zh("自动检测");
     }
     return format_combo_->currentText();
 }

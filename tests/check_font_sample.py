@@ -79,6 +79,35 @@ def main() -> int:
             else:
                 problems += 1
                 fail("画布几乎没有墨迹（%d）—— 字体没被用上？" % ink)
+
+            # 同一基线：小写字母不能按各自墨迹高度居中；y/p 只在下伸部超出。
+            rows = {}
+            for ch in ("A", "e", "y", "p"):
+                glyph_path = tmp / (ch + ".ppm")
+                rc_ch, _ = run_sample(CJK, ch, 40, glyph_path)
+                if rc_ch != 0 or not glyph_path.is_file():
+                    rows = {}
+                    break
+                gw, gh, gp = ppm_info(glyph_path)
+                ink_rows = [y for y in range(gh)
+                            if any(gp[(y * gw + x) * 3] > 0x40 for x in range(gw))]
+                if not ink_rows:
+                    rows = {}
+                    break
+                rows[ch] = (ink_rows[0], ink_rows[-1])
+            if len(rows) == 4:
+                aligned = (rows["e"][0] > rows["A"][0] and
+                           abs(rows["A"][1] - rows["e"][1]) <= 2 and
+                           rows["y"][1] > rows["e"][1] + 2 and
+                           rows["p"][1] > rows["e"][1] + 2)
+                if aligned:
+                    ok("基线对齐：y/p 下伸、A/e 底边一致，不按墨迹中心对齐")
+                else:
+                    problems += 1
+                    fail("基线没对齐：%r" % (rows,))
+            else:
+                problems += 1
+                fail("单字样张没跑全")
         else:
             problems += 1
             fail("没写出 PPM")
