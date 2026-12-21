@@ -134,7 +134,8 @@ int run_write_version(const std::vector<std::string>& operands) {
     }
     // kChannel 只放**通道名**；版本串由 version.cpp 拼成 `x.y.z.<build>`
     const std::string full = pre;
-    if (!xrkit::core::save_version_header("include/xrkit/core/version.h", full, build_no, err)) {
+    if (!xrkit::core::save_version_header("include/xrkit/core/version.h", operands[0], full,
+                                          build_no, err)) {
         std::cerr << "BUILDPKG error reason=写 version.h 失败：" << err << "\n";
         return kFail;
     }
@@ -307,7 +308,8 @@ int run_build_package(const std::vector<std::string>& operands) {
     // kBuildNumber 使用全局构建号，kChannel 只放通道名，版本串由 version.cpp 拼接
     const int global_build = store.build_counter > 0 ? store.build_counter : want_index;
     const std::string want_prerelease_full = want_prerelease;
-    if (!xrkit::core::save_version_header(header_path, want_prerelease_full, global_build, err)) {
+    if (!xrkit::core::save_version_header(header_path, want_version, want_prerelease_full,
+                                          global_build, err)) {
         std::cout << "BUILDPKG error reason=写回 version.h 失败：" << err << "\n";
         return kFail;
     }

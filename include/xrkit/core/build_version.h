@@ -78,11 +78,11 @@ std::string version_backup_path(const std::string& path);
 //     （开发构建用缺省值合法）；期望值**从 tree 现算**，**不读 `current.index`**
 //     （它是"下一个号"，门禁与构建 GUI 都会推它）。
 
-// 把 `<标记>.<序号>` / 序号写回 `path`（= `include/xrkit/core/version.h`）。
-// 只改 `kChannel` 与 `kBuildNumber` 两行，其余字节原样；写盘前后各自校验一次。
+// 把版本号、标签与构建号写回 `path`（= `include/xrkit/core/version.h`）。
+// 改版本元组、kChannel 与 kBuildNumber 五行，其余字节原样；写盘前后各自校验一次。
 // `prerelease` 传**完整串**（形如 "ALPHA.60"；正式版传空串）。失败 ⇒ false + error。
-bool save_version_header(const std::string& path, const std::string& prerelease, int build_count,
-                         std::string& error);
+bool save_version_header(const std::string& path, const std::string& version,
+                         const std::string& prerelease, int build_count, std::string& error);
 
 // 读回 `kChannel` / `kBuildNumber` 的当前值（回滚断言 / 判据探针 / 幂等检查用）。
 bool load_version_header(const std::string& path, std::string& prerelease, int& build_count,

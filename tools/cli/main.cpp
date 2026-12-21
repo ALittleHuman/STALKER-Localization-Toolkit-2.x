@@ -3626,7 +3626,7 @@ int run_cli(const std::vector<std::string>& args) {
                                          ? std::string()
                                          : last_prerelease + "." + std::to_string(last_index);
             std::string herr;
-            if (!xrkit::core::save_version_header(header, want, last_index, herr)) {
+            if (!xrkit::core::save_version_header(header, last_version, want, last_index, herr)) {
                 std::cout << "VERSIONSTORE error reason=" << herr << "\n";
                 return kExitFail;
             }

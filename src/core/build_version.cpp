@@ -423,7 +423,10 @@ bool restore_version_store(const std::string& backup_path, const std::string& pa
 
 namespace {
 
-// 这两行是**唯一的**写回点（形态变了必须在这里改，且 `--check` 会红）。
+// 这些行是**唯一的**写回点（形态变了必须在这里改，且 `--check` 会红）。
+constexpr const char* kMajorLine = "inline constexpr int kVersionMajor = ";
+constexpr const char* kMinorLine = "inline constexpr int kVersionMinor = ";
+constexpr const char* kPatchLine = "inline constexpr int kVersionPatch = ";
 constexpr const char* kChannelLine = "inline constexpr const char* kChannel = ";
 constexpr const char* kBuildNumberLine = "inline constexpr int kBuildNumber = ";
 
@@ -492,12 +495,21 @@ bool load_version_header(const std::string& path, std::string& prerelease, int& 
     return true;
 }
 
-bool save_version_header(const std::string& path, const std::string& prerelease, int build_count,
-                         std::string& error) {
+bool save_version_header(const std::string& path, const std::string& version,
+                         const std::string& prerelease, int build_count, std::string& error) {
     error.clear();
     // ① 先把"要写的东西"算出来（值必须合法：序号 ≥ 0；标记串不许带引号/分号）：
     if (build_count < 0) {
         error = "序号不能为负：" + std::to_string(build_count);
+        return false;
+    }
+    int major = 0;
+    int minor = 0;
+    int patch = 0;
+    char tail = 0;
+    if (std::sscanf(version.c_str(), "%d.%d.%d%c", &major, &minor, &patch, &tail) != 3 ||
+        major < 0 || minor < 0 || patch < 0) {
+        error = "版本号格式应为 x.y.z：" + version;
         return false;
     }
     for (char c : prerelease) {
@@ -506,10 +518,13 @@ bool save_version_header(const std::string& path, const std::string& prerelease,
             return false;
         }
     }
-    // ② 读原文（保留其余字节原样）→ 只改两行：
+    // ② 读原文（保留其余字节原样）→ 只改版本号、通道与构建号：
     std::string text;
     if (!read_text(path, text, error)) return false;
     const std::string before = text;
+    if (!replace_value_line(text, kMajorLine, std::to_string(major), error)) return false;
+    if (!replace_value_line(text, kMinorLine, std::to_string(minor), error)) return false;
+    if (!replace_value_line(text, kPatchLine, std::to_string(patch), error)) return false;
     if (!replace_value_line(text, kChannelLine, "\"" + prerelease + "\"", error)) return false;
     if (!replace_value_line(text, kBuildNumberLine, std::to_string(build_count), error)) return false;
     if (text == before) {
