@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -117,6 +118,35 @@ struct Job {
     bool append = false;
 };
 
+struct TempDirGuard {
+    fs::path path;
+    ~TempDirGuard() {
+        if (!path.empty()) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    }
+};
+
+void sync_generated_texts(const fs::path& root, const std::vector<std::string>& rels) {
+    for (const std::string& rel : rels) {
+        const fs::path p = core::path_from_utf8(rel);
+        const fs::path lang_dir = p.parent_path();
+        const fs::path text_root = lang_dir.parent_path();
+        if (text_root.empty()) continue;
+        std::error_code ec;
+        for (fs::directory_iterator it(root / text_root, ec), end; it != end && !ec;
+             it.increment(ec)) {
+            if (!it->is_directory(ec)) continue;
+            if (it->path().filename() == lang_dir.filename()) continue;
+            const fs::path dst = root / text_root / it->path().filename() / p.filename();
+            if (fs::exists(dst, ec)) continue;
+            fs::create_directories(dst.parent_path(), ec);
+            fs::copy_file(root / p, dst, fs::copy_options::none, ec);
+        }
+    }
+}
+
 }  // namespace
 
 ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
@@ -149,7 +179,105 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
         }
     }
     if (cfg_root.empty()) {
-        out.error = "提取只接受已解包的松散目录（需含 gamedata/configs|config 或 configs|config）";
+        // addons 根：不要求顶层有 gamedata/configs，按实际 scripts/gameplay 子树提取并保留相对路径。
+        const auto say = [&options](const std::string& text) {
+            if (options.message) options.message(text);
+        };
+        const auto stop = [&options]() { return options.should_stop && options.should_stop(); };
+        const auto progress = [&options](int pct) {
+            if (options.progress) options.progress(pct);
+        };
+        if (options.copy_language_pack) {
+            LangPackCollectOptions co;
+            co.source_root = options.source_root;
+            co.out_root = options.out_root;
+            const LangPackCollectResult collected = collect_language_pack(co);
+            out.copied = static_cast<int>(collected.copied);
+            out.langs = collected.langs;
+            if (!collected.langs.empty()) {
+                std::string langs;
+                for (const std::string& one : collected.langs) {
+                    if (!langs.empty()) langs += ",";
+                    langs += one;
+                }
+                say("语言包收敛：" + std::to_string(collected.copied) + " 个文件；语言=" + langs);
+            } else {
+                say("语言包收敛跳过：" + collected.error);
+            }
+        } else {
+            say("跳过语言包复制：只抽硬编码文本（不复制 text/fonts/localization）");
+        }
+        progress(25);
+        TempDirGuard temp;
+        fs::path target = out_root;
+        if (!options.write_rewritten) {
+            std::error_code ec;
+            temp.path = fs::temp_directory_path(ec) /
+                        ("xrkit_extract_pack_" +
+                         std::to_string(static_cast<unsigned long long>(
+                             std::chrono::steady_clock::now().time_since_epoch().count())));
+            if (ec) {
+                out.error = "无法取得临时目录：" + ec.message();
+                return out;
+            }
+            fs::create_directories(temp.path, ec);
+            if (ec) {
+                out.error = "无法创建临时输出目录：" + ec.message();
+                return out;
+            }
+            target = temp.path;
+        }
+        ExtractOptions eo;
+        eo.lang = options.lang.empty() ? "rus" : options.lang;
+        eo.should_stop = options.should_stop;
+        int last_progress = 25;
+        eo.progress = [&progress, &last_progress](uint64_t done, uint64_t total) {
+            if (total == 0) return;
+            const int pct = 25 + static_cast<int>(70 * done / total);
+            if (pct <= last_progress) return;
+            last_progress = pct;
+            progress(pct);
+        };
+        const ExtractRootStats st = extract_root(options.source_root,
+                                                 core::path_to_utf8(target), eo);
+        if (st.cancelled) {
+            out.cancelled = true;
+            out.error = "已取消：停在文件边界";
+            return out;
+        }
+        if (!st.ok) {
+            if (st.jobs == 0) {
+                out.ok = true;
+                out.empty = true;
+                say("目录里没有 scripts/ 或 gameplay/：" + options.source_root);
+                return out;
+            }
+            out.error = st.error;
+            return out;
+        }
+        out.jobs = static_cast<int>(st.jobs);
+        out.files = static_cast<int>(st.files);
+        out.strings = static_cast<int>(st.strings);
+        out.no_text = static_cast<int>(st.no_text_files);
+        out.texts_out = core::path_to_utf8(out_root);
+        out.lang = eo.lang;
+        out.empty = st.empty;
+        if (!options.write_rewritten) {
+            for (const std::string& rel : st.texts) {
+                const fs::path from = target / core::path_from_utf8(rel);
+                const fs::path to = out_root / core::path_from_utf8(rel);
+                std::error_code ec;
+                fs::create_directories(to.parent_path(), ec);
+                fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+                if (ec) {
+                    out.error = "写文本表失败：" + core::path_to_utf8(to) + "（" + ec.message() + "）";
+                    return out;
+                }
+            }
+        }
+        if (options.copy_language_pack) sync_generated_texts(out_root, st.texts);
+        progress(100);
+        out.ok = true;
         return out;
     }
     const std::string cfg_name = base_name(cfg_root);

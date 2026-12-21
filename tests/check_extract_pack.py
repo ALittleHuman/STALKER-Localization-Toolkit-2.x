@@ -118,6 +118,78 @@ def main() -> int:
         rc3, text3 = run(["--extract-pack", str(work / "empty"), str(work / "out3")])
         want(rc3 != 0 and "未找到可提取的源文件/文本" in text3,
              "空成果返回非 0 并说明原因", text3[-300:])
+
+        # addons 根：由嵌套目录结构发现，不要求顶层 gamedata/configs。
+        addons = work / "addons"
+        mod_a = addons / "mod-a" / "gamedata"
+        (mod_a / "scripts").mkdir(parents=True)
+        (mod_a / "configs" / "text" / "rus").mkdir(parents=True)
+        (mod_a / "scripts" / "a.script").write_text(
+            'local t = "addon hardcode"\n', encoding="utf-8")
+        (mod_a / "configs" / "text" / "rus" / "a.xml").write_text(
+            '<string_table><string id="a"><text>附加语言包</text></string></string_table>',
+            encoding="utf-8")
+        mod_b = addons / "mod-b" / "nested" / "gamedata" / "configs" / "text" / "rus"
+        mod_b.mkdir(parents=True)
+        (mod_b / "b.xml").write_text(
+            '<string_table><string id="b"><text>嵌套文本</text></string></string_table>',
+            encoding="utf-8")
+
+        out4 = work / "out4"
+        rc4, text4 = run(["--extract-pack", str(addons), str(out4)])
+        want(rc4 == 0, "addons 根：退出码 0", text4[-500:])
+        want((out4 / "mod-a" / "gamedata" / "scripts" / "a.script").is_file(),
+             "addons 根：嵌套 scripts 产物保留相对路径")
+        want((out4 / "mod-a" / "gamedata" / "configs" / "text" / "rus" /
+              "gs_scripts_texts.xml").is_file(),
+             "addons 根：硬编码文本表落在对应语言目录")
+        want((out4 / "mod-b" / "nested" / "gamedata" / "configs" / "text" / "rus" /
+              "b.xml").is_file(),
+             "addons 根：嵌套语言包逐路径复制")
+
+        out5 = work / "out5"
+        rc5, text5 = run(["--extract-pack", str(addons), str(out5), "--no-rewritten"])
+        want(rc5 == 0, "addons 根：--no-rewritten 退出码 0", text5[-500:])
+        want(not (out5 / "mod-a" / "gamedata" / "scripts" / "a.script").exists(),
+             "addons 根：--no-rewritten 不写改写脚本")
+        want((out5 / "mod-a" / "gamedata" / "configs" / "text" / "rus" /
+              "gs_scripts_texts.xml").is_file(),
+             "addons 根：--no-rewritten 仍写文本表")
+
+        # XML 按内容区分文本表、配置和脚本/占位符；只提取硬编码正文。
+        xml_case = work / "xml_case"
+        gp = xml_case / "gamedata" / "configs" / "gameplay"
+        gp.mkdir(parents=True)
+        (xml_case / "gamedata" / "configs" / "text" / "rus").mkdir(parents=True)
+        (gp / "table.xml").write_text(
+            '<string_table>'
+            '<string id="a"><text>Привет мир</text></string>'
+            '<string id="b"><text>%s</text></string>'
+            '<string id="c"><text>a = b</text></string>'
+            '</string_table>', encoding="utf-8")
+        (gp / "config.xml").write_text(
+            '<config>'
+            '<name>bar_barmen_name</name>'
+            '<text>%s</text>'
+            '<text>game.translate_string("x")</text>'
+            '<text>Doctor.</text>'
+            '<text>Привет мир</text>'
+            '</config>', encoding="utf-8")
+        (gp / "wrapper.xml").write_text(
+            '<xml><text>Hardcoded in wrapper</text><name>some_name_id</name></xml>',
+            encoding="utf-8")
+        out6 = work / "out6"
+        rc6, text6 = run(["--extract-pack", str(xml_case), str(out6), "--no-language-pack"])
+        want(rc6 == 0, "XML 筛选：退出码 0", text6[-500:])
+        xml_out = out6 / "gamedata" / "configs" / "text" / "rus" / "gs_gameplay_texts.xml"
+        body = xml_out.read_text(encoding="utf-8") if xml_out.is_file() else ""
+        want("Привет мир" in body and "Doctor." in body and "Hardcoded in wrapper" in body,
+             "XML 筛选：硬编码正文保留（含非 string_table 与 xml 根）")
+        want("a = b" in body, "XML 筛选：string_table 的正文按文本表保留")
+        want("bar_barmen_name" not in body and "some_name_id" not in body,
+             "XML 筛选：文本引用 ID 不提取")
+        want("%s" not in body and "translate_string" not in body,
+             "XML 筛选：占位符与脚本表达式不提取")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -182,6 +182,16 @@ const Regex& re_looks_like_script_2() {
     return r;
 }
 
+const Regex& re_looks_like_script_3() {
+    static const Regex& r = *[] {
+        auto* x = new Regex();
+        std::string err;
+        x->compile("[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*\\s*\\(", 0, err);
+        return x;
+    }();
+    return r;
+}
+
 const Regex& re_self_output() {
     static const Regex& r = *[] {
         auto* x = new Regex();
@@ -444,13 +454,64 @@ std::string field_head_preview(const std::string& seg, size_t max_cp = 40) {
 bool looks_like_id(const std::string& text) {
     if (has_non_ascii_text_letter(text)) return false;
     if (text.find('_') != std::string::npos) return true;
-    return text.find(' ') == std::string::npos;
+    if (text.empty()) return false;
+    const char last = text.back();
+    if (last == '.' || last == '!' || last == '?' || last == ',' || last == ';' ||
+        last == ':') {
+        return false;
+    }
+    for (const unsigned char c : text) {
+        if (std::isspace(c)) return false;
+        if (!std::isalnum(c) && c != '.' && c != '-' && c != '/' && c != '\\' && c != ':' &&
+            c != '@') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool looks_like_placeholder_only(const std::string& text) {
+    std::string rest;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '%') {
+            ++i;
+            while (i < text.size() && (std::isdigit(static_cast<unsigned char>(text[i])) ||
+                                       text[i] == '.' || text[i] == '-' || text[i] == '+' ||
+                                       text[i] == '#')) {
+                ++i;
+            }
+            if (i < text.size() && text[i] == '$') ++i;
+            while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+            if (i < text.size()) {
+                const unsigned char c = static_cast<unsigned char>(text[i]);
+                if (std::isalpha(c) || c == '%') ++i;
+            }
+            continue;
+        }
+        if (text[i] == '{' || text[i] == '$') {
+            const char close = text[i] == '{' ? '}' : '$';
+            const size_t end = text.find(close, i + 1);
+            if (end != std::string::npos) {
+                i = end + 1;
+                continue;
+            }
+        }
+        if (text[i] == '\\' && i + 1 < text.size()) {
+            i += 2;
+            continue;
+        }
+        rest.push_back(text[i]);
+        ++i;
+    }
+    return !has_text_letter(rest);
 }
 
 bool looks_like_script(const std::string& text) {
     if (has_non_ascii_text_letter(text)) return false;
     if (text.find('=') != std::string::npos || text.find('@') != std::string::npos) return true;
-    return re_looks_like_script_1().search(text) || re_looks_like_script_2().search(text);
+    return re_looks_like_script_1().search(text) || re_looks_like_script_2().search(text) ||
+           re_looks_like_script_3().search(text);
 }
 
 std::vector<std::string> sorted_unique(std::vector<std::string> v) {
@@ -1393,13 +1454,9 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
 
         std::vector<std::string> cands;
         std::string out_text;
+        bool text_table = false;
         if (gameplay) {
-            // 根节点为 <xml> 的 gameplay 配置不是文本表，直接跳过；
-            // 其它非 string_table 根节点仍按普通配置处理。
-            if (xml_root_name(dec.text) == "xml") {
-                ++st.no_text_files;
-                continue;
-            }
+            text_table = (xml_root_name(dec.text) == "string_table");
             const std::string whole = normalize_xml_string(dec.text, false, false);
             cands = config_xml_candidates(whole);
             out_text = whole;
@@ -1425,8 +1482,9 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
             if (gameplay || is_ltx) {
                 if (py_strip(raw).empty()) continue;
             }
+            if (looks_like_placeholder_only(inner)) continue;
             if (looks_like_id(inner)) continue;
-            if (!gameplay && looks_like_script(inner)) continue;
+            if (!text_table && looks_like_script(inner)) continue;
 
             std::string old_text;
             if (gameplay) {
