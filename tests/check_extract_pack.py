@@ -129,6 +129,9 @@ def main() -> int:
         (mod_a / "configs" / "scripts").mkdir(parents=True)
         (mod_a / "configs" / "scripts" / "extra.ltx").write_text(
             'title = "附加配置文本"\n', encoding="utf-8")
+        (mod_a / "configs" / "ui").mkdir(parents=True)
+        (mod_a / "configs" / "ui" / "hud.xml").write_text(
+            '<window><text>addon ui text</text></window>', encoding="utf-8")
         (mod_a / "configs" / "text" / "rus" / "a.xml").write_text(
             '<string_table><string id="a"><text>附加语言包</text></string></string_table>',
             encoding="utf-8")
@@ -155,6 +158,10 @@ def main() -> int:
                   "gs_scripts_texts.xml").read_text(encoding="utf-8")
         want("addon hardcode" in merged and "附加配置文本" in merged,
              "addons 根：同一 mod 的根 scripts 与 configs/scripts 合并")
+        want((out4 / "mod-a" / "gamedata" / "configs" / "ui" / "hud.xml").is_file() and
+             "addon ui text" in (out4 / "mod-a" / "gamedata" / "configs" / "text" / "rus" /
+                                  "gs_gameplay_texts.xml").read_text(encoding="utf-8"),
+             "addons 根：ui 子树提取并保留路径")
         want((out4 / "mod-b" / "nested" / "gamedata" / "configs" / "text" / "rus" /
               "b.xml").is_file(),
              "addons 根：嵌套语言包逐路径复制")
@@ -174,12 +181,20 @@ def main() -> int:
         xml_case = work / "xml_case"
         gp = xml_case / "gamedata" / "configs" / "gameplay"
         gp.mkdir(parents=True)
-        (xml_case / "gamedata" / "configs" / "text" / "rus").mkdir(parents=True)
+        ui = xml_case / "gamedata" / "configs" / "ui"
+        ui.mkdir(parents=True)
+        text_dir = xml_case / "gamedata" / "configs" / "text" / "rus"
+        text_dir.mkdir(parents=True)
+        original_text = (
+            '<string_table><string id="keep"><text>原文保持</text></string></string_table>'
+        ).encode("utf-8")
+        (text_dir / "keep.xml").write_bytes(original_text)
         (gp / "table.xml").write_text(
             '<string_table>'
             '<string id="a"><text>Привет мир</text></string>'
             '<string id="b"><text>%s</text></string>'
             '<string id="c"><text>a = b</text></string>'
+            '<string id="d"><text>OK</text></string>'
             '</string_table>', encoding="utf-8")
         (gp / "config.xml").write_text(
             '<config>'
@@ -192,6 +207,9 @@ def main() -> int:
         (gp / "wrapper.xml").write_text(
             '<xml><text>Hardcoded in wrapper</text><name>some_name_id</name></xml>',
             encoding="utf-8")
+        (ui / "hud.xml").write_text(
+            '<window><text>UI hardcoded</text><name>st_ui_id</name>'
+            '<hint>%s</hint></window>', encoding="utf-8")
         out6 = work / "out6"
         rc6, text6 = run(["--extract-pack", str(xml_case), str(out6), "--no-language-pack"])
         want(rc6 == 0, "XML 筛选：退出码 0", text6[-500:])
@@ -200,10 +218,20 @@ def main() -> int:
         want("Привет мир" in body and "Doctor." in body and "Hardcoded in wrapper" in body,
              "XML 筛选：硬编码正文保留（含非 string_table 与 xml 根）")
         want("a = b" in body, "XML 筛选：string_table 的正文按文本表保留")
+        want("<text>OK</text>" in body, "XML 筛选：文本表 ASCII 短词保留")
+        want("UI hardcoded" in body, "ui：硬编码正文提取")
         want("bar_barmen_name" not in body and "some_name_id" not in body,
              "XML 筛选：文本引用 ID 不提取")
+        want("st_ui_id" not in body, "ui：文本引用 ID 不提取")
         want("%s" not in body and "translate_string" not in body,
              "XML 筛选：占位符与脚本表达式不提取")
+
+        out8 = work / "out8"
+        rc8, text8 = run(["--extract-pack", str(xml_case), str(out8)])
+        want(rc8 == 0, "text 原样复制：退出码 0", text8[-300:])
+        copied_text = out8 / "gamedata" / "configs" / "text" / "rus" / "keep.xml"
+        want(copied_text.is_file() and copied_text.read_bytes() == original_text,
+             "text：内容直接复制，不做改写")
 
         eng_addons = work / "addons_eng"
         eng_gp = eng_addons / "mod-e" / "gamedata"

@@ -111,8 +111,8 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
                          const std::string& xml_out_dir,
                          const ExtractOptions& options = ExtractOptions{});
 
-// ── 2026-11-25（用户实测）：输入游戏根/模组根，自动找所有 scripts/gameplay ─────
-// 低层 `extract_dir` 仍只接受 scripts/gameplay 本身；本入口负责：
+// ── 2026-11-25（用户实测）：输入游戏根/模组根，自动找所有 scripts/gameplay/ui ─────
+// 低层 `extract_dir` 仍只接受 scripts/gameplay/ui 本身；本入口负责：
 //   · 递归发现 `scripts` / `gameplay` 目录（不进入已发现的目录再往下找）；
 //   · 每个子树的输出路径保持它相对源根的路径（例如 addon/gamedata/scripts/...）；
 //   · 文本表写到该子树的上一级目录（与原有 `{prefix}_{kind}_texts.xml` 命名一致）；
@@ -135,7 +135,7 @@ struct ExtractRootStats {
     double elapsed_ms = 0.0;
 };
 
-// 源根可以是游戏根、模组根、addons 根；根下面没有 scripts/gameplay ⇒ ok=false + error。
+// 源根可以是游戏根、模组根、addons 根；根下面没有 scripts/gameplay/ui ⇒ ok=false + error。
 // 文本表落点只此一份：<game_root>/<cfg_name>/text/<lang>。
 // 根提取、extract_pack、GUI 共用；CLI/GUI 不再各自拼目录。
 std::string text_table_dir(const std::string& game_root, const std::string& cfg_name,

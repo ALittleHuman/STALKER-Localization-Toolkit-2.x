@@ -367,7 +367,7 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
         (options.copy_language_pack && !copied_text_dirs.empty()) ? copied_text_dirs
                                                                   : std::vector<fs::path>{texts_out};
 
-    // ③ 三个源分支（根 scripts / configs/scripts / configs/gameplay）
+    // ③ 四个源分支（根 scripts / configs/scripts / configs/gameplay / configs/ui）
     std::vector<Job> jobs;
     bool have_scripts_table = false;
     const fs::path root_scripts = is_dir(join(game_root, "scripts"))
@@ -394,10 +394,16 @@ ExtractPackResult extract_language_pack(const ExtractPackOptions& options) {
         jobs.push_back({gameplay, join(join(join(out_root, rel_prefix), cfg_name), "gameplay"),
                         "gameplay", "", false});
     }
+    const fs::path ui = join(cfg_root, "ui");
+    if (is_dir(ui)) {
+        const bool append_ui = is_dir(gameplay);
+        jobs.push_back({ui, join(join(join(out_root, rel_prefix), cfg_name), "ui"),
+                        cfg_name + "/ui", append_ui ? "sgtat_ui_gp_0" : "", append_ui});
+    }
     if (jobs.empty()) {
         out.ok = true;
         out.empty = true;
-        say("目录里没有 scripts/ 或 gameplay/：" + cfg_root.string());
+        say("目录里没有 scripts/、gameplay/ 或 ui/：" + cfg_root.string());
         return out;
     }
 

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -72,6 +73,27 @@ public:
             const size_t idx = (rc > static_cast<int>(group)) ? group : 0;
             if (ov[2 * idx] != PCRE2_UNSET) {
                 out.emplace_back(subject, ov[2 * idx], ov[2 * idx + 1] - ov[2 * idx]);
+            }
+            offset = (ov[1] > offset) ? ov[1] : offset + 1;
+        }
+        pcre2_match_data_free_8(md);
+        return out;
+    }
+
+    std::vector<std::pair<size_t, size_t>> findall_spans(const std::string& subject,
+                                                         size_t group = 1) const {
+        std::vector<std::pair<size_t, size_t>> out;
+        pcre2_match_data* md = pcre2_match_data_create_from_pattern_8(code_, nullptr);
+        PCRE2_SIZE offset = 0;
+        while (offset <= subject.size()) {
+            const int rc = pcre2_match_8(code_, reinterpret_cast<PCRE2_SPTR>(subject.data()),
+                                         subject.size(), offset, 0, md, nullptr);
+            if (rc < 0) break;
+            PCRE2_SIZE* ov = pcre2_get_ovector_pointer_8(md);
+            const size_t idx = (rc > static_cast<int>(group)) ? group : 0;
+            if (ov[2 * idx] != PCRE2_UNSET) {
+                out.emplace_back(static_cast<size_t>(ov[2 * idx]),
+                                 static_cast<size_t>(ov[2 * idx + 1]));
             }
             offset = (ov[1] > offset) ? ov[1] : offset + 1;
         }
@@ -792,18 +814,65 @@ std::vector<std::string> script_texts(const std::string& text) {
 }
 
 
+struct XmlValueSpan {
+    size_t begin = 0;
+    size_t end = 0;
+    std::string text;
+    bool tag_body = false;
+};
+
+std::vector<XmlValueSpan> config_xml_spans(const std::string& text) {
+    std::vector<XmlValueSpan> out;
+    for (const auto& span : re_config_tag().findall_spans(text, 1)) {
+        const std::string raw = text.substr(span.first, span.second - span.first);
+        const std::string trimmed = py_strip(raw);
+        if (trimmed.empty()) continue;
+        const size_t off = raw.find(trimmed);
+        if (off == std::string::npos) continue;
+        out.push_back({span.first + off, span.first + off + trimmed.size(), trimmed, true});
+    }
+    for (const auto& span : re_config_attr().findall_spans(text, 1)) {
+        if (span.second - span.first > 2) {
+            out.push_back({span.first + 1, span.second - 1,
+                           text.substr(span.first + 1, span.second - span.first - 2), false});
+        }
+    }
+    return out;
+}
+
+std::string replace_xml_values(const std::string& xml, const std::vector<XmlValueSpan>& spans,
+                               const std::map<std::string, std::string>& ids) {
+    struct Hit {
+        size_t begin;
+        size_t end;
+        const std::string* id;
+    };
+    std::vector<Hit> hits;
+    for (const XmlValueSpan& span : spans) {
+        const auto it = ids.find(span.text);
+        if (it != ids.end()) hits.push_back({span.begin, span.end, &it->second});
+    }
+    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        return a.begin < b.begin;
+    });
+    std::string out;
+    size_t copied = 0;
+    for (const Hit& hit : hits) {
+        if (hit.begin < copied) continue;
+        out.append(xml, copied, hit.begin - copied);
+        out += *hit.id;
+        copied = hit.end;
+    }
+    out.append(xml, copied, xml.size() - copied);
+    return out;
+}
+
 }  // namespace
 
 // ── 公开接口 ─────────────────────────────────────────────────────────
 std::vector<std::string> config_xml_candidates(const std::string& text) {
     std::vector<std::string> candidates;
-    for (const std::string& m : re_config_tag().findall(text, 1)) {
-        const std::string t = py_strip(m);
-        if (!t.empty()) candidates.push_back(t);
-    }
-    for (const std::string& m : re_config_attr().findall(text, 1)) {
-        if (m.size() > 2) candidates.push_back(m.substr(1, m.size() - 2));
-    }
+    for (const XmlValueSpan& span : config_xml_spans(text)) candidates.push_back(span.text);
     return sorted_unique(candidates);
 }
 
@@ -1253,7 +1322,7 @@ bool kind_from_dir_name(const std::string& source_dir, ExtractKind& out, std::st
     std::string base = to_utf8(p.filename());
     if (base.empty()) base = to_utf8(p.parent_path().filename());
     const std::string lower = ascii_lower(base);
-    if (lower == "gameplay") {
+    if (lower == "gameplay" || lower == "ui") {
         out = ExtractKind::Gameplay;
         return true;
     }
@@ -1261,7 +1330,7 @@ bool kind_from_dir_name(const std::string& source_dir, ExtractKind& out, std::st
         out = ExtractKind::Scripts;
         return true;
     }
-    err = "请选择 scripts 或 gameplay 文件夹本身（不要选它们的上层目录）";
+    err = "请选择 scripts、gameplay 或 ui 文件夹本身（不要选它们的上层目录）";
     return false;
 }
 
@@ -1453,12 +1522,20 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         }
 
         std::vector<std::string> cands;
+        std::vector<XmlValueSpan> xml_spans;
+        std::set<std::string> text_table_tag_values;
         std::string out_text;
         bool text_table = false;
         if (gameplay) {
             text_table = (xml_root_name(dec.text) == "string_table");
             const std::string whole = normalize_xml_string(dec.text, false, false);
-            cands = config_xml_candidates(whole);
+            xml_spans = config_xml_spans(whole);
+            cands.reserve(xml_spans.size());
+            for (const XmlValueSpan& span : xml_spans) {
+                cands.push_back(span.text);
+                if (text_table && span.tag_body) text_table_tag_values.insert(span.text);
+            }
+            cands = sorted_unique(cands);
             out_text = whole;
         } else {
             const bool file_is_ltx = ascii_lower(f.rel.substr(f.rel.find_last_of('.'))) == ".ltx";
@@ -1483,7 +1560,8 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
                 if (py_strip(raw).empty()) continue;
             }
             if (looks_like_placeholder_only(inner)) continue;
-            if (looks_like_id(inner)) continue;
+            const bool text_table_value = text_table && text_table_tag_values.count(inner) != 0;
+            if (!text_table_value && looks_like_id(inner)) continue;
             if (!text_table && looks_like_script(inner)) continue;
 
             std::string old_text;
@@ -1527,8 +1605,12 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
         }
 
         std::string body = out_text;
-        // 脚本只在引号字面量内替换；gameplay 保持裸文本替换，ltx 走保护性替换。
-        if (!gameplay && !is_ltx) {
+        if (gameplay) {
+            // XML 只替换命中的文本值区间，不能把短 ASCII 字替换进标签名。
+            std::map<std::string, std::string> ids;
+            for (const Repl& r : repls) ids.emplace(r.old_text, r.id);
+            body = replace_xml_values(out_text, xml_spans, ids);
+        } else if (!is_ltx) {
             std::vector<std::pair<std::string, std::string>> pairs;
             pairs.reserve(repls.size());
             for (const Repl& r : repls) {
@@ -1536,22 +1618,16 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
                                    "game.translate_string(\"" + r.id + "\")");
             }
             body = rewrite_literals_only(out_text, pairs, &st.repl_skipped, f.rel);
-        }
-        for (const Repl& r : repls) {
-            if (!gameplay && !is_ltx) break;   // 脚本已经整份处理过，别再来一遍裸替换
-            // ltx 使用保护性替换：跳过注释和更长标识符内部的命中，并记录到台账。
-            if (is_ltx) {
+        } else {
+            for (const Repl& r : repls) {
+                // ltx 使用保护性替换：跳过注释和更长标识符内部的命中，并记录到台账。
                 const bool quoted = r.old_text.size() >= 2 && r.old_text.front() == '"' &&
                                     r.old_text.back() == '"';
                 body = replace_all_protected(body, r.old_text,
                                              "game.translate_string(\"" + r.id + "\")", quoted,
                                              out_text, &st.repl_skipped, f.rel);
-                continue;
             }
-            body = replace_all(body, r.old_text,
-                               gameplay ? r.id : ("game.translate_string(\"" + r.id + "\")"));
         }
-        if (repls.empty()) body = out_text;
 
         // gameplay 使用检测到的编码写回；脚本和 ltx 始终写 UTF-8。
         const std::string out_encoding = gameplay ? dec.encoding : std::string(kUtf8);
@@ -1619,7 +1695,7 @@ ExtractStats extract_dir(const std::string& source_dir, const std::string& targe
 
 
 // 游戏根/addons 根的文本提取编排。
-// 低层 extract_dir 只接受 scripts/gameplay 本身；这里先发现子树，再逐棵调用。
+// 低层 extract_dir 只接受 scripts/gameplay/ui 本身；这里先发现子树，再逐棵调用。
 std::string text_table_dir(const std::string& game_root, const std::string& cfg_name,
                            const std::string& lang) {
     const std::string safe_lang = lang.empty() ? "rus" : lang;
@@ -1677,13 +1753,19 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         if (!item.is_dir) continue;
         const std::string name = ascii_lower(core::path_to_utf8(
             core::path_from_utf8(item.path).filename()));
-        if (name != "scripts" && name != "script" && name != "gameplay") continue;
+        if (path_has_segment(ascii_lower(item.path), "text", false)) continue;
+        if (name != "scripts" && name != "script" && name != "gameplay" && name != "ui") continue;
+        if (name == "ui") {
+            const std::string parent = ascii_lower(core::path_to_utf8(
+                core::path_from_utf8(item.path).parent_path().filename()));
+            if (parent != "configs" && parent != "config") continue;
+        }
         // 同时存在 scripts/ 与 script/ 时优先标准复数目录，避免重复输出。
         if (name == "script") {
             const fs::path rel_test = core::path_from_utf8(item.path);
             if (fs::is_directory(root / rel_test.parent_path() / "scripts", ec)) continue;
         }
-        // 已选中的 scripts/gameplay 子树不再继续向下发现。
+        // 已选中的 scripts/gameplay/ui 子树不再继续向下发现。
         bool nested = false;
         for (const std::string& parent : chosen) {
             if (item.path.size() > parent.size() &&
@@ -1696,7 +1778,8 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         if (nested) continue;
         Job job;
         job.source = root / core::path_from_utf8(item.path);
-        job.kind = name == "gameplay" ? ExtractKind::Gameplay : ExtractKind::Scripts;
+        job.kind = (name == "gameplay" || name == "ui") ? ExtractKind::Gameplay
+                                                       : ExtractKind::Scripts;
         const fs::path rel = core::path_from_utf8(item.path);
         // 只做输入兼容：输出保留源目录名，别擅自补 s/改名。
         job.target = out_root / rel;
@@ -1731,7 +1814,7 @@ ExtractRootStats extract_root(const std::string& source_root, const std::string&
         chosen.push_back(item.path);
     }
     if (jobs.empty()) {
-        out.error = "源目录下没有 scripts/gameplay 子目录：" + source_root;
+        out.error = "源目录下没有 scripts/gameplay/ui 子目录：" + source_root;
         return out;
     }
     std::sort(jobs.begin(), jobs.end(),

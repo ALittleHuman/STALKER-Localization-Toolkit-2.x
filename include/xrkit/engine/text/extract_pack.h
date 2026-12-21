@@ -4,7 +4,7 @@
 // CLI 与 GUI 都只做参数收集/展示；下面这些事不再各写一份：
 //   · 语言包收集（可选）
 //   · 源根 → configs/config 定位、输出相对前缀
-//   · 根 scripts / configs/scripts / configs/gameplay 三个 job
+//   · 根 scripts / configs/scripts / configs/gameplay / configs/ui job
 //   · 语言目录选择、文本表合并（append）
 //   · 无文本文件跳过、统计汇总
 //
@@ -31,7 +31,7 @@ struct ExtractPackOptions {
 struct ExtractPackResult {
     bool ok = false;
     bool cancelled = false;
-    bool empty = false;        // 没有 scripts/gameplay，或 files/strings 全 0
+    bool empty = false;        // 没有 scripts/gameplay/ui，或 files/strings 全 0
     std::string error;
     std::string source;
     std::string out;

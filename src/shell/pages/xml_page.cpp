@@ -1353,7 +1353,7 @@ void XmlPage::run_extract() {
             }
             if (result.empty) {
                 post_status(result.jobs == 0
-                                ? xrkit::shell::tr_zh("目录里没有 scripts/ 或 gameplay/：%1")
+                                ? xrkit::shell::tr_zh("目录里没有 scripts/、gameplay/ 或 ui/：%1")
                                       .arg(QDir::toNativeSeparators(source))
                                 : QStringLiteral("未找到可提取的源文件/文本：%1（目录名虽合法，但内容里没有"
                                                  "可提取的 .script/.ltx/.xml 文本）")
