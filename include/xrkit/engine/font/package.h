@@ -31,7 +31,6 @@ struct PackageOptions {
     std::string merge_glyphs;      // 额外源字体（仅矢量路径；位图路径必须报错）
     std::string suffix;
     // 语料缺字策略：默认警告并继续；显式 fail 才拒绝出包。
-    //   基线缺字**始终只警告**（两线口径，见 f08a1d2）。
     bool missing_warn = true;
     // ★ 2026-11-21：**从参照包扫出来的模板**（非空 ⇒ 用它，不再用内置 `kGameTemplates`）。
     //   位图 writer 写 `fonts.ltx` 是逐字节套模板，所以扫描结果必须原样传进来。

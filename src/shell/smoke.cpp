@@ -9303,7 +9303,7 @@ SmokeResult run_smoke() {
                                           latin, out, &reason);
             check(!built && !reason.contains(QStringLiteral("拒绝生成")),
                   QStringLiteral("⑪11.9 缺字形不再预检拒绝（%1）").arg(reason));
-            check(!QDir(out).exists() && page.refused_count() == 0,
+            check(!QDir(out).exists(),
                   QStringLiteral("⑪11.9 未生成时不留下输出目录"));
             QDir(out).removeRecursively();
         }
@@ -9315,7 +9315,6 @@ SmokeResult run_smoke() {
             const int violations_before = ui_thread_violation_count();
             const QString label_before =
                 page.result_label() != nullptr ? page.result_label()->text() : QString();
-            const int refused_before = page.refused_count();
             const QString out = QDir::temp().filePath(QStringLiteral("xrkit_smoke_fontpack_uithread"));
             QDir(out).removeRecursively();
             // 主线程先把游戏下拉拨到下标 2（"CoP"）—— 下面用它做"读得到 / 读不到"的对拍
@@ -9349,16 +9348,13 @@ SmokeResult run_smoke() {
                                  "（实得 %1）")
                       .arg(QString::fromStdString(worker_game)));
             check(page.result_label() != nullptr && page.result_label()->text() == label_before &&
-                      page.refused_count() == refused_before && !QDir(out).exists(),
-                  QStringLiteral("P17-1 03 F-01：被拒之后控件文本 / 拒绝计数 / 落盘目录**都没变**"
-                                 "（标签 %1；拒绝计数 %2→%3）")
+                      !QDir(out).exists(),
+                  QStringLiteral("P17-1 03 F-01：被拒之后控件文本 / 落盘目录**都没变**（标签 %1）")
                       .arg(label_before == (page.result_label() != nullptr
                                                 ? page.result_label()->text()
                                                 : QString())
                                ? QStringLiteral("未变")
-                               : QStringLiteral("被改了"))
-                      .arg(refused_before)
-                      .arg(page.refused_count()));
+                               : QStringLiteral("被改了")));
             check(ui_thread_violation_count() == violations_before + 2 &&
                       ui_thread_last_violation() == QStringLiteral("FontPackPage::options_for"),
                   QStringLiteral("P17-1 03 F-01：UI 线程守卫逐条记账（%1→%2，最近一条=%3）")

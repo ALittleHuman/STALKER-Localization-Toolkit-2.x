@@ -14,7 +14,6 @@
 #include <QString>
 #include <QStringList>
 
-#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,7 +50,6 @@ public:
     // 将读取控件和引擎构建分开：
     // prepare 在主线程读取参数，run_build 在工作线程执行，apply_result 在主线程更新界面。
     struct BuildOutcome {
-        bool refused = false;                 // 缺字形或检测失败，未创建目录
         bool ok = false;                      // 引擎出包成功
         bool fallback_used = false;           // 使用繁体回退
         engine::font::CjkFontCheck check;
@@ -94,7 +92,6 @@ public:
     QLabel* state_label() const { return state_label_; }
     QLabel* result_label() const { return result_label_; }
     TaskShell* task() const { return task_; }
-    int refused_count() const { return refused_count_.load(); }
 
     // 字体选择器由 font_picker.h 提供，页面与 api.ui.pick_font 共用。
     // 选择字体后更新输入框、刷新状态并写入 user.ltx；失败时返回 false 和原因。
@@ -149,8 +146,6 @@ private:
     QLabel* state_label_ = nullptr;
     QLabel* result_label_ = nullptr;
     TaskShell* task_ = nullptr;
-    // 拒绝计数由工作线程递增，使用原子量；run_build 为 const 成员。
-    mutable std::atomic<int> refused_count_{0};
     // 工作线程结果由主线程收尾回调取走，使用互斥保护。
     mutable std::mutex outcome_mutex_;
     std::shared_ptr<const BuildOutcome> pending_outcome_;

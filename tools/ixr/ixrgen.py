@@ -134,10 +134,8 @@ def _text_scan_dir(root: Path, lang: str) -> tuple[Path, bool] | None:
 _STANDARD_CYRILLIC = set(range(0x0410, 0x0450)) | {0x0401, 0x0451}
 
 
-def _report_required(wanted: list[int], require_full: bool) -> list[int]:
+def _report_required(wanted: list[int]) -> list[int]:
     """缺字统计口径：默认忽略 U+0400..U+04FF 里的扩展西里尔，只保留标准俄文。"""
-    if require_full:
-        return wanted
     return [cp for cp in wanted
             if not (0x0400 <= cp <= 0x04FF and cp not in _STANDARD_CYRILLIC)]
 
@@ -409,8 +407,7 @@ def build_one(args, lang: str, cjk_source, cjk_cmap) -> dict:
         raise SystemExit("IXRGEN error reason=缺 --charset-file：字符集必须由 "
                          "xrkit_cli/font-pack 的 extract_chars 提供（不再支持 Python 自扫 XML）")
 
-    require_full = bool(getattr(args, "require_full_cyrillic", False))
-    required = _report_required(wanted, require_full)
+    required = _report_required(wanted)
 
     # --on-missing fail：写任何输出前按最终覆盖能力预扫，仍有缺字则不出包
     if getattr(args, "on_missing", "warn") == "fail":
@@ -939,8 +936,6 @@ def main() -> int:
     ap.add_argument("--pack", required=True)
     ap.add_argument("--on-missing", choices=("fail", "warn"), default="warn",
                     help="缺字策略：fail=不出包（默认由 --font-pack 传入）；warn=继续")
-    ap.add_argument("--require-full-cyrillic", action="store_true",
-                    help="缺字统计也要求 U+0400..U+04FF 的扩展西里尔（默认只要求常用俄文）")
     ap.add_argument("--force", action="store_true",
                     help="允许覆盖已有非空输出目录（默认拒绝，防止误删用户目录）")
     ap.add_argument("--no-extra-fonts", action="store_true",

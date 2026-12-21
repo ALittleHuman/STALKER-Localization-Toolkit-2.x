@@ -429,13 +429,6 @@ FontPackPage::FontPackPage(QWidget* parent)
             progress(0);
             // 工作线程只调用引擎，run_build 不操作控件。
             *outcome = run_build(options);
-            if (outcome->refused) {
-                // 拒绝式检查不会创建任何目录
-                message(outcome->reason.toUtf8().toStdString());
-                progress(100);
-                publish_outcome(outcome);
-                return;
-            }
             if (!outcome->ok) {
                 message(outcome->reason.toUtf8().toStdString());
                 progress(100);
@@ -730,7 +723,7 @@ engine::font::PackageOptions FontPackPage::prepare(const QString& xml_dir, const
 FontPackPage::BuildOutcome FontPackPage::run_build(
     const engine::font::PackageOptions& options) const {
     BuildOutcome base = run_build_one(options);
-    if (!base.ok || base.refused) return base;
+    if (!base.ok) return base;
     if (base.ixr) {
         // IX-Ray 补丁只修改 fonts.ltx 中的字号，不重新烘焙字体。
         for (int off : options.patch_offsets) {
@@ -866,11 +859,6 @@ FontPackPage::BuildOutcome FontPackPage::run_build_one(
 // 在主线程将构建结果应用到界面。
 void FontPackPage::apply_result(const BuildOutcome& outcome) {
     if (!ui_thread_guard("FontPackPage::apply_result")) return;
-    if (outcome.refused) {
-        log_to_host(xrkit::shell::tr_zh("汉化包生成被拒绝：%1").arg(outcome.reason));
-        if (result_label_ != nullptr) result_label_->setText(outcome.reason);
-        return;
-    }
     if (outcome.ixr) {
         if (!outcome.ok) {
             log_to_host(xrkit::shell::tr_zh("汉化包生成失败：%1").arg(outcome.reason));

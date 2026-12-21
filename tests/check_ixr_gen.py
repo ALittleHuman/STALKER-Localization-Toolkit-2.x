@@ -414,7 +414,7 @@ def main() -> int:
             problems += 1
             fail("--on-missing fail 仍被其他语言字体误拦：rc=%d\n%s" % (rc_sf, so_sf[-600:]))
 
-        # 扩展西里尔默认不计；只有显式 --require-full-cyrillic 才恢复完整西里尔统计。
+        # 扩展西里尔不计入统计。
         rare_pack = build_pack(tmp / "rare_pack", CJK_FONT, "你好")
         out_rare = tmp / "out_rare"
         rc_ra, so_ra = run_tool(rare_pack, CJK_FONT, out_rare, ["--langs", "rus"])
@@ -428,21 +428,6 @@ def main() -> int:
         else:
             problems += 1
             fail("扩展西里尔默认统计生成失败：rc=%d\n%s" % (rc_ra, so_ra[-600:]))
-
-        out_rare_full = tmp / "out_rare_full"
-        rc_rf, so_rf = run_tool(rare_pack, CJK_FONT, out_rare_full,
-                                ["--langs", "rus", "--require-full-cyrillic"])
-        if rc_rf == 0:
-            rep_rf = report_of(so_rf)
-            if rep_rf.get("missing", 0) > 0:
-                ok("--require-full-cyrillic 重新计入扩展西里尔（%d）" % rep_rf["missing"])
-            else:
-                problems += 1
-                fail("--require-full-cyrillic 没有恢复扩展西里尔统计：%r"
-                     % (rep_rf.get("missing"),))
-        else:
-            problems += 1
-            fail("--require-full-cyrillic 生成失败：rc=%d\n%s" % (rc_rf, so_rf[-600:]))
 
         # 输出必须是汉化包而非俄语包，含两条回归：
         #   (1) `fonts.ltx` 的**行尾注释**必须剥掉：`name = arial ;Arial is default...`
