@@ -1,6 +1,6 @@
 {
-  "current": { "version": "2.0.2", "prerelease": "ALPHA", "index": 556 },
-  "build_counter": 556,
+  "current": { "version": "2.0.2", "prerelease": "ALPHA", "index": 557 },
+  "build_counter": 557,
   "tree": {
     "2.0.0": {
       "": {
@@ -550,7 +550,8 @@
     "2.0.2": {
       "ALPHA": {
         "555": { "built": "2026-12-21 21:33:03", "commit": "4caeaef", "artifacts": ["build\\logs\\build_pkg_555.log", "dist\\2.0.2\\ALPHA\\555"] },
-        "556": { "built": "2026-12-21 23:02:26", "commit": "f72eed1", "artifacts": ["build\\logs\\build_pkg_556.log", "dist\\2.0.2\\ALPHA\\556"] }
+        "556": { "built": "2026-12-21 23:02:26", "commit": "f72eed1", "artifacts": ["build\\logs\\build_pkg_556.log", "dist\\2.0.2\\ALPHA\\556"] },
+        "557": { "built": "2026-12-21 23:10:11", "commit": "bf28e1a", "artifacts": ["build\\logs\\build_pkg_557.log", "dist\\2.0.2\\ALPHA\\557"] }
       }
     }
   }
