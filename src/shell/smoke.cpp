@@ -9661,9 +9661,12 @@ SmokeResult run_smoke() {
                 QImage image(size, QImage::Format_ARGB32_Premultiplied);
                 image.fill(QColor(0, 0, 0, 0));
                 container->render(&image);
-                // 标签带 = 左边 2..(输入框左缘-2)，纵向取中间 3/5（避开上下边框与输入框）
-                const int right = std::max(3, edit->x() - 2);
-                const QRect strip(2, size.height() / 5, std::max(1, right - 2),
+                // 只看标签自身的几何范围，避免把同一行里的下拉框背景算成标签底板。
+                const QRect label_rect = label->geometry();
+                const int left = std::max(2, label_rect.x() + 2);
+                const int right = std::min(std::max(3, edit->x() - 2),
+                                           label_rect.x() + label_rect.width() - 2);
+                const QRect strip(left, size.height() / 5, std::max(1, right - left),
                                   std::max(1, size.height() * 3 / 5));
                 const QColor painted = dominant(image, strip);
                 if (painted.alpha() == 0) continue;   // 透明 = 容器不涂底（这就是要的）
