@@ -159,7 +159,7 @@ void raster_glyph(FT_Face face, FT_UInt index, Raster& out) {
 }
 
 // 将渲染字号放大到字形填满格子，同时不越过格子或与相邻字相碰。
-int fit_render_size(FT_Face face, int size, bool x2) {
+int fit_render_size(FT_Face face, int size, bool x2, bool use_reference_widths) {
     const int S = x2 ? 2 : 1;
     const int cell_h = cell_height_for(size);
     const std::vector<uint32_t> sample = sample_cps();
@@ -175,7 +175,11 @@ int fit_render_size(FT_Face face, int size, bool x2) {
             ++measured;
             const int ih = (r.y1 - r.y0) / S;
             const int iw = (r.x1 - r.x0) / S;
-            const int raw = rect_w_for(size, cp);
+            int raw = (use_reference_widths || is_block_char(cp)) ? rect_w_for(size, cp) : -1;
+            if (raw < 0) {
+                const double adv_px = static_cast<double>(r.advance) / 64.0;
+                raw = std::max(1, py_round(adv_px / S) + 1);
+            }
             const int rw = (raw >= 0) ? std::min(raw, cell_h) : -1;
             if (ih > cell_h - kInkMargin || (rw >= 0 && iw > rw)) {
                 too_big = true;
@@ -441,10 +445,12 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         ~FaceGuard() { FT_Done_Face(f); }
     } face_guard{face};
     apply_variation_weight(lib, face, weight);
+    // 宽度表来自静态参照字体；可变字体的实际 advance 会随 wght 变化。
+    const bool use_reference_widths = !FT_HAS_MULTIPLE_MASTERS(face);
 
     const int S = x2 ? 2 : 1;  // x2 档先放大渲染，最后再降采样
     const int cell_h = cell_height_for(render_size);
-    const int fitted = fit_render_size(face, render_size, x2);
+    const int fitted = fit_render_size(face, render_size, x2, use_reference_widths);
     out.fitted_size = fitted;
     if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fitted * S)) != 0) {
         out.error = "设置渲染字号失败";
@@ -500,7 +506,9 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         raster_glyph(face, FT_Get_Char_Index(face, cp), r);
 
         // 推进宽度：优先查表；表外使用字体 advance，最后封顶到 cell 高度。
-        int raw = rect_w_for(render_size, cp);
+        int raw = (use_reference_widths || is_block_char(cp))
+                      ? rect_w_for(render_size, cp)
+                      : -1;
         if (raw < 0) {
             const double adv_px = static_cast<double>(r.advance) / 64.0;
             raw = std::max(1, py_round(adv_px / S) + 1);

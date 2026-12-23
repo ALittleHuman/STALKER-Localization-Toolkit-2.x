@@ -94,6 +94,20 @@ def main() -> int:
                         "--text-root", xml, "--font", CJK, "--out", td / "b1")
         (ok if "SEGMENTS source=builtin n=15" in out1 else fail)("① builtin 段数 15")
         (ok if rc1 == 0 and "writer=bitmap" in out1 else fail)("① builtin ⇒ 位图 writer 出包")
+        ini11 = td / "b1" / "gamedata" / "textures" / "ui" / "ui_font_11.ini"
+        widths = {}
+        if ini11.is_file():
+            for line in ini11.read_text(encoding="utf-8-sig").splitlines():
+                if "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key.strip().isdigit():
+                    x1, _, x2, _ = (int(v) for v in value.split(","))
+                    widths[int(key)] = x2 - x1
+        latin_m, cyr_m = widths.get(ord("M")), widths.get(0x041C)
+        (ok if latin_m and cyr_m and latin_m < 17 and cyr_m < 17 else fail)(
+            "① 可变字体英文/西里尔宽度取实例 advance，不套静态参照表（M=%s / М=%s）"
+            % (latin_m, cyr_m))
 
         rc2, out2 = run("--font-pack", "--ref", PACKS[0], "--text-root", xml, "--font", CJK,
                         "--out", td / "v1", "--langs", "rus")
