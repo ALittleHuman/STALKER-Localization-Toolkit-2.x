@@ -146,6 +146,10 @@ int rect_w_for(int size, uint32_t cp) {
     return -1;
 }
 
+std::vector<uint32_t> reference_width_codepoints() {
+    return std::vector<uint32_t>(kFontAdvCodepoints, kFontAdvCodepoints + kAdvCount);
+}
+
 BoxResult punct_box_px(uint32_t cp, int rw0, int left, int gw) {
     BoxResult out;
     out.pl = left;
@@ -342,4 +346,3 @@ extern "C" const char* xrkit_engine_probe_font_tag() { return "xrkit-engine-modu
 namespace xrkit::engine {
 const char* probe_font() { return xrkit_engine_probe_font_tag(); }
 }  // namespace xrkit::engine
-

@@ -21,6 +21,7 @@ import samples  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "build" / "msvc-release" / "tools" / "cli" / "xrkit_cli.exe"
 CJK = Path(r"C:\Windows\Fonts\NotoSansSC-VF.ttf")
+DENG = Path(r"C:\Windows\Fonts\Dengb.ttf")
 NO_CJK = Path(r"C:\Windows\Fonts\arial.ttf")
 LATIN = Path(r"C:\Windows\Fonts\arial.ttf")
 def _find_packs():
@@ -108,6 +109,22 @@ def main() -> int:
         (ok if latin_m and cyr_m and latin_m < 17 and cyr_m < 17 else fail)(
             "① 可变字体英文/西里尔宽度取实例 advance，不套静态参照表（M=%s / М=%s）"
             % (latin_m, cyr_m))
+        if DENG.is_file():
+            rc_d, out_d = run("--font-pack", "--ref", "builtin", "--game", "CoP", "--langs",
+                              "rus", "--text-root", xml, "--font", DENG, "--out", td / "deng")
+            deng_ini = td / "deng" / "gamedata" / "textures" / "ui" / "ui_font_11.ini"
+            deng_w = {}
+            if rc_d == 0 and deng_ini.is_file():
+                for line in deng_ini.read_text(encoding="utf-8-sig").splitlines():
+                    if "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    if key.strip().isdigit():
+                        x1, _, x2, _ = (int(v) for v in value.split(","))
+                        deng_w[int(key)] = x2 - x1
+            (ok if deng_w.get(ord("%")) == 10 else fail)(
+                "① 等线粗体：静态字体与实际 advance 失配的 %% 收回 10px（实得 %s）"
+                % deng_w.get(ord("%")))
 
         rc2, out2 = run("--font-pack", "--ref", PACKS[0], "--text-root", xml, "--font", CJK,
                         "--out", td / "v1", "--langs", "rus")

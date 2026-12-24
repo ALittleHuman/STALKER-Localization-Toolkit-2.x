@@ -16,6 +16,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import samples  # noqa: E402
@@ -83,6 +84,27 @@ def big_charset() -> list:
 
 def write_charset(path: Path, cps: list) -> None:
     path.write_bytes(("".join("%X\n" % cp for cp in cps)).encode("ascii"))
+
+
+def render_reference(fp, chars_str, case_font, size, x2, fmt):
+    """旧 1.x 宽度表只用于与参照 metrics 相符的静态字体；SimHei 按实际 advance 生成期望。"""
+    if case_font.name.lower() != "simhei.ttf":
+        return (fp.render_font(chars_str, str(case_font), size, x2, fmt) +
+                (fp.fit_render_size(str(case_font), size, x2),))
+    original = fp.rect_w_for
+
+    def actual_width_rect(size_, ch):
+        if unicodedata.east_asian_width(ch) in "FW" or ch in fp.FORCED_FULLWIDTH:
+            return original(size_, ch)
+        return None
+
+    fp.rect_w_for = actual_width_rect
+    try:
+        result = fp.render_font(chars_str, str(case_font), size, x2, fmt)
+        filed = fp.fit_render_size(str(case_font), size, x2)
+        return result + (filed,)
+    finally:
+        fp.rect_w_for = original
 
 
 def sha8(data: bytes) -> str:
@@ -161,7 +183,8 @@ def main() -> int:
 
         chars_str = "".join(chr(cp) for cp in cps)
         # 参照基准：直接调用参照实现的函数
-        data, ini, w, h, max_y = fp.render_font(chars_str, str(case_font), size, x2, fmt)
+        data, ini, w, h, max_y, want_fitted = render_reference(
+            fp, chars_str, case_font, size, x2, fmt)
         fp.write_dds(str(exp_dds), w, h, fmt, data)
         with open(exp_ini, "w", encoding="ascii") as f:
             f.write(ini)
@@ -184,7 +207,6 @@ def main() -> int:
         want_ini = exp_ini.read_bytes()
 
         # 定标字号也要对拍：参照 fit_render_size 给出真值，CLI 在 FONTRENDER 行自报 fitted
-        want_fitted = fp.fit_render_size(str(case_font), size, x2)
         m_fitted = re.search(r"\bfitted=(\d+)", out)
         if m_fitted is None:
             failures += 1

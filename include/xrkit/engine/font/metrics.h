@@ -61,6 +61,9 @@ PunctClass punct_class(uint32_t cp);
 // 返回的是**未封顶**的框宽（封顶 cell 由 widths_of / adjudicate_box 负责）。
 int rect_w_for(int size, uint32_t cp);
 
+// 固定参照宽度表覆盖的码位；渲染器据此判断该表是否适用于当前字体。
+std::vector<uint32_t> reference_width_codepoints();
+
 // 框宽裁决的输入/输出（1.x 的 `(pl, rw)` 与压完之后的绘制宽）。
 struct BoxResult {
     int pl = 0;       // 墨迹在框内的左偏移

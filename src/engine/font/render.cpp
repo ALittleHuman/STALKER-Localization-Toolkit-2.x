@@ -91,6 +91,19 @@ void measure_asc(FT_Face face, Raster& out) {
     out.asc_px = static_cast<int>((face->size->metrics.ascender + 32) >> 6);
 }
 
+bool reference_widths_fit(FT_Face face, int size, int S) {
+    for (uint32_t cp : reference_width_codepoints()) {
+        if (is_block_char(cp)) continue;
+        const FT_UInt index = FT_Get_Char_Index(face, cp);
+        if (index == 0 || FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) != 0) continue;
+        const double adv_px = static_cast<double>(face->glyph->advance.x) / 64.0;
+        const int actual = std::max(1, py_round(adv_px / S) + (S > 1 ? 0 : 1));
+        const int reference = rect_w_for(size, cp);
+        if (reference > 0 && std::abs(reference - actual) > 1) return false;
+    }
+    return true;
+}
+
 // 拉取并栅格化一个字形，按 Pillow 的布局盒搭画布、算紧致 bbox。
 void raster_glyph(FT_Face face, FT_UInt index, Raster& out) {
     out = Raster{};
@@ -445,12 +458,29 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         ~FaceGuard() { FT_Done_Face(f); }
     } face_guard{face};
     apply_variation_weight(lib, face, weight);
-    // 宽度表来自静态参照字体；可变字体的实际 advance 会随 wght 变化。
-    const bool use_reference_widths = !FT_HAS_MULTIPLE_MASTERS(face);
-
     const int S = x2 ? 2 : 1;  // x2 档先放大渲染，最后再降采样
     const int cell_h = cell_height_for(render_size);
-    const int fitted = fit_render_size(face, render_size, x2, use_reference_widths);
+    // 固定宽度表只适用于与参照字体 metrics 相符的静态字体；
+    // 可变字体和字宽表失配的静态字体改用当前实例的实际 advance。
+    bool use_reference_widths = false;
+    int fitted = 0;
+    if (FT_HAS_MULTIPLE_MASTERS(face)) {
+        fitted = fit_render_size(face, render_size, x2, false);
+    } else if (face->num_fixed_sizes > 0) {
+        // 内嵌位图 strike 的兼容路径保留旧参照宽度表。
+        use_reference_widths = true;
+        fitted = fit_render_size(face, render_size, x2, true);
+    } else {
+        fitted = fit_render_size(face, render_size, x2, true);
+        if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fitted * S)) != 0) {
+            out.error = "设置渲染字号失败";
+            return false;
+        }
+        use_reference_widths = reference_widths_fit(face, render_size, S);
+        if (!use_reference_widths) {
+            fitted = fit_render_size(face, render_size, x2, false);
+        }
+    }
     out.fitted_size = fitted;
     if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fitted * S)) != 0) {
         out.error = "设置渲染字号失败";
