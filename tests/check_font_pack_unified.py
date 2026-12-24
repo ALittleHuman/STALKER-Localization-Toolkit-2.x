@@ -163,6 +163,10 @@ def main() -> int:
             (ok if aligned else fail)(
                 "① 下伸字形共享基线：A/g/y/Д 的相对位置不再逐字上移（A=%s g=%s y=%s Д=%s）"
                 % (a_box, g_box, y_box, d_box))
+            x2_left = {ch: ink_box(b16_dds, b16_ini, ord(ch))[0] for ch in "bhikpr"}
+            (ok if all(v == 2 for v in x2_left.values()) else fail)(
+                "① x2 逻辑字号左侧 bearing：b/h/i/k/p/r 不再被 2× bbox 整除截掉 1px（实得 %s）"
+                % x2_left)
 
         rc2, out2 = run("--font-pack", "--ref", PACKS[0], "--text-root", xml, "--font", CJK,
                         "--out", td / "v1", "--langs", "rus")

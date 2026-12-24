@@ -552,9 +552,11 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
     std::vector<std::string> ini_lines;
     ini_lines.reserve(chars.size());
     std::vector<Raster> rasters(chars.size());
+    std::vector<uint32_t> used_cps(chars.size());
     int min_top = 1 << 30;
     int max_bottom = 0;
     for (size_t i = 0; i < chars.size(); ++i) {
+        used_cps[i] = chars[i];
         Raster& r = rasters[i];
         raster_glyph(face, FT_Get_Char_Index(face, chars[i]), r);
         if (!r.has_ink) {
@@ -564,6 +566,7 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
                 raster_glyph(face, FT_Get_Char_Index(face, alt), alt_r);
                 if (alt_r.has_ink) {
                     r = alt_r;
+                    used_cps[i] = alt;
                     out.substituted.emplace_back(chars[i], alt);
                 }
             }
@@ -572,6 +575,31 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         const int top = floor_div(r.box_y0, S) + vshift;
         min_top = std::min(min_top, top);
         max_bottom = std::max(max_bottom, top + (r.y1 - r.y0) / S);
+    }
+
+    // x2 的字形先按 2× 渲染再降采样；布局宽度和左侧 bearing 要用逻辑字号实测，
+    // 不能把 2× 的像素 bbox 直接整除 2 —— 半像素被截掉会让部分英文字形左侧少 1px。
+    std::vector<int> logical_adv(chars.size(), 0);
+    std::vector<int> logical_left(chars.size(), 0);
+    std::vector<int> logical_w(chars.size(), 0);
+    if (S > 1 && !legacy_baseline) {
+        if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fitted)) != 0) {
+            out.error = "设置逻辑字号失败";
+            return false;
+        }
+        for (size_t i = 0; i < chars.size(); ++i) {
+            Raster m;
+            raster_glyph(face, FT_Get_Char_Index(face, used_cps[i]), m);
+            if (m.advance > 0) logical_adv[i] = m.advance;
+            if (m.has_ink) {
+                logical_left[i] = m.x0;
+                logical_w[i] = m.x1 - m.x0;
+            }
+        }
+        if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fitted * S)) != 0) {
+            out.error = "恢复超采样字号失败";
+            return false;
+        }
     }
     const int overflow = std::max(0, max_bottom - cell_h);
     const int baseline_shift =
@@ -586,14 +614,16 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         const int y = row * cell_h;
 
         Raster& r = rasters[i];
+        const bool use_logical = S > 1 && !legacy_baseline && logical_adv[i] > 0;
 
         // 推进宽度：优先查表；表外使用字体 advance，最后封顶到 cell 高度。
         int raw = (use_reference_widths || is_block_char(cp))
                       ? rect_w_for(render_size, cp)
                       : -1;
         if (raw < 0) {
-            const double adv_px = static_cast<double>(r.advance) / 64.0;
-            raw = std::max(1, py_round(adv_px / S) + 1);
+            const double adv_px =
+                static_cast<double>(use_logical ? logical_adv[i] : r.advance) / 64.0;
+            raw = std::max(1, py_round(adv_px / (use_logical ? 1 : S)) + 1);
         }
         const int rw0 = std::min(raw, cell_h);
 
@@ -601,9 +631,14 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         int gh = 0;
         int left0 = 0;
         if (r.has_ink) {
-            gw = (r.x1 - r.x0) / S;
             gh = (r.y1 - r.y0) / S;
-            left0 = r.x0 / S;
+            if (use_logical) {
+                gw = logical_w[i];
+                left0 = logical_left[i];
+            } else {
+                gw = (r.x1 - r.x0) / S;
+                left0 = r.x0 / S;
+            }
         }
         const BoxResult box = adjudicate_box(cp, rw0, left0, gw, cell_h);
         const int x = col * cell_h + (cell_h - rw0) / 2 + left0 - box.pl;
