@@ -640,7 +640,9 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
                 left0 = r.x0 / S;
             }
         }
-        const BoxResult box = adjudicate_box(cp, rw0, left0, gw, cell_h);
+        BoxResult box = adjudicate_box(cp, rw0, left0, gw, cell_h);
+        // 小写 j 的右 bearing 本是负的；位图不能越出槽位，补 1px 右留白。
+        if (!legacy_baseline && cp == 'j' && box.rw < cell_h) ++box.rw;
         const int x = col * cell_h + (cell_h - rw0) / 2 + left0 - box.pl;
         ini_lines.push_back(format_ini_line(cp, x, y, x + box.rw, y + cell_h));
         if (std::getenv("XRKIT_FONT_DEBUG") != nullptr) {

@@ -167,6 +167,16 @@ def main() -> int:
             (ok if all(v == 2 for v in x2_left.values()) else fail)(
                 "① x2 逻辑字号左侧 bearing：b/h/i/k/p/r 不再被 2× bbox 整除截掉 1px（实得 %s）"
                 % x2_left)
+            j_box = ink_box(b16_dds, b16_ini, ord("j"))
+            j_width = 0
+            for line in b16_ini.read_text(encoding="utf-8-sig").splitlines():
+                if line.startswith("00106="):
+                    coords = [int(v) for v in line.split("=", 1)[1].split(",")]
+                    j_width = coords[2] - coords[0]
+                    break
+            (ok if j_width - j_box[2] == 1 else fail)(
+                "① 小写 j 的右留白补 1px（框宽 %s - 墨迹右缘 %s = %s）"
+                % (j_width, j_box[2], j_width - j_box[2]))
 
         rc2, out2 = run("--font-pack", "--ref", PACKS[0], "--text-root", xml, "--font", CJK,
                         "--out", td / "v1", "--langs", "rus")
