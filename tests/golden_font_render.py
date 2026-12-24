@@ -87,7 +87,7 @@ def write_charset(path: Path, cps: list) -> None:
 
 
 def render_reference(fp, chars_str, case_font, size, x2, fmt):
-    """旧 1.x 宽度表只用于与参照 metrics 相符的静态字体；SimHei 按实际 advance 生成期望。"""
+    """SimHei 按实际 advance 生成旧基线期望；宽度表适配另见字体集成测试。"""
     if case_font.name.lower() != "simhei.ttf":
         return (fp.render_font(chars_str, str(case_font), size, x2, fmt) +
                 (fp.fit_render_size(str(case_font), size, x2),))
@@ -101,8 +101,8 @@ def render_reference(fp, chars_str, case_font, size, x2, fmt):
     fp.rect_w_for = actual_width_rect
     try:
         result = fp.render_font(chars_str, str(case_font), size, x2, fmt)
-        filed = fp.fit_render_size(str(case_font), size, x2)
-        return result + (filed,)
+        fitted = fp.fit_render_size(str(case_font), size, x2)
+        return result + (fitted,)
     finally:
         fp.rect_w_for = original
 
@@ -191,9 +191,10 @@ def main() -> int:
 
         # ── 我们
         # 两个产物已存在时会被拒绝，因此显式加 --force
+        # 这个 golden 锁的是旧 1.x 逐字上移算法；生产路径默认使用共享基线。
         proc = subprocess.run([str(CLI), "--font-render", str(case_font), str(size),
                                "1" if x2 else "0", fmt, str(chars_file), str(ours_prefix),
-                               "--force"],
+                               "--force", "--legacy-baseline"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = proc.stdout.decode("utf-8", "replace").strip()
         if proc.returncode != 0:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,31 @@ def tree_hash(root: Path) -> str:
     return h.hexdigest()
 
 
+def ink_box(dds_path: Path, ini_path: Path, cp: int):
+    data = dds_path.read_bytes()
+    height, width = struct.unpack_from("<II", data, 12)
+    bpp = struct.unpack_from("<I", data, 88)[0] // 8
+    coords = {}
+    for line in ini_path.read_text(encoding="utf-8-sig").splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip().isdigit():
+            coords[int(key)] = tuple(int(v) for v in value.split(","))
+    x0, y0, x1, y1 = coords[cp]
+    px = data[128:]
+    bounds = [x1, y1, -1, -1]
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            if px[(y * width + x) * bpp] == 0:
+                continue
+            bounds[0] = min(bounds[0], x)
+            bounds[1] = min(bounds[1], y)
+            bounds[2] = max(bounds[2], x)
+            bounds[3] = max(bounds[3], y)
+    return (bounds[0] - x0, bounds[1] - y0, bounds[2] - x0 + 1, bounds[3] - y0 + 1)
+
+
 def main() -> int:
     print("== 最小统一：--font-pack 段表/ writer / 缺字策略 ==")
     if not CLI.is_file():
@@ -122,9 +148,21 @@ def main() -> int:
                     if key.strip().isdigit():
                         x1, _, x2, _ = (int(v) for v in value.split(","))
                         deng_w[int(key)] = x2 - x1
-            (ok if deng_w.get(ord("%")) == 10 else fail)(
+        (ok if deng_w.get(ord("%")) == 10 else fail)(
                 "① 等线粗体：静态字体与实际 advance 失配的 %% 收回 10px（实得 %s）"
                 % deng_w.get(ord("%")))
+        b16_dds = td / "b1" / "gamedata" / "textures" / "ui" / "ui_font_16.dds"
+        b16_ini = b16_dds.with_suffix(".ini")
+        if b16_dds.is_file() and b16_ini.is_file():
+            a_box = ink_box(b16_dds, b16_ini, ord("A"))
+            g_box = ink_box(b16_dds, b16_ini, ord("g"))
+            y_box = ink_box(b16_dds, b16_ini, ord("y"))
+            d_box = ink_box(b16_dds, b16_ini, 0x0414)
+            aligned = (g_box[3] - a_box[3] >= 4 and y_box[3] - a_box[3] >= 4 and
+                       g_box[1] - a_box[1] >= 3 and d_box[3] - a_box[3] >= 4)
+            (ok if aligned else fail)(
+                "① 下伸字形共享基线：A/g/y/Д 的相对位置不再逐字上移（A=%s g=%s y=%s Д=%s）"
+                % (a_box, g_box, y_box, d_box))
 
         rc2, out2 = run("--font-pack", "--ref", PACKS[0], "--text-root", xml, "--font", CJK,
                         "--out", td / "v1", "--langs", "rus")

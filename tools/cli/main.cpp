@@ -5338,8 +5338,13 @@ if (action == "--diff-snapshot") {
         if (x2) {
             // x2 档已实现（Pillow 的 LANCZOS 见 font/resample.cpp，门禁 [20] 孤立锁）。
         }
+        bool legacy_baseline = false;
+        for (size_t i = 6; i < operands.size(); ++i) {
+            if (operands[i] == "--legacy-baseline") legacy_baseline = true;
+        }
         xrkit::engine::font::FontProduct product;
-        if (!xrkit::engine::font::render_font(font_path, chars, render_size, x2, fmt, product)) {
+        if (!xrkit::engine::font::render_font(font_path, chars, render_size, x2, fmt, product,
+                                              0, legacy_baseline)) {
             std::cout << "FONTRENDER error reason=" << product.error << "\n";
             return kExitFail;
         }

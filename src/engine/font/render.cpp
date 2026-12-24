@@ -172,13 +172,19 @@ void raster_glyph(FT_Face face, FT_UInt index, Raster& out) {
 }
 
 // 将渲染字号放大到字形填满格子，同时不越过格子或与相邻字相碰。
-int fit_render_size(FT_Face face, int size, bool x2, bool use_reference_widths) {
+int fit_render_size(FT_Face face, int size, bool x2, bool use_reference_widths,
+                    bool legacy_baseline, const std::vector<uint32_t>& chars) {
     const int S = x2 ? 2 : 1;
     const int cell_h = cell_height_for(size);
     const std::vector<uint32_t> sample = sample_cps();
     int best = size;
     for (int cand = size; cand <= size + kFitExtra; ++cand) {
         if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(cand * S)) != 0) break;
+        Raster probe;
+        measure_asc(face, probe);
+        const int asc = probe.asc_px;
+        const int desc = static_cast<int>((-face->size->metrics.descender + 32) >> 6);
+        const int vshift = std::max(0, cell_h - floor_div(asc + desc, S));
         int measured = 0;
         bool too_big = false;
         for (uint32_t cp : sample) {
@@ -197,6 +203,26 @@ int fit_render_size(FT_Face face, int size, bool x2, bool use_reference_widths) 
             if (ih > cell_h - kInkMargin || (rw >= 0 && iw > rw)) {
                 too_big = true;
                 break;
+            }
+        }
+        if (!too_big && !legacy_baseline) {
+            int min_top = 1 << 30;
+            int max_bottom = 0;
+            for (uint32_t cp : chars) {
+                Raster r;
+                raster_glyph(face, FT_Get_Char_Index(face, cp), r);
+                if (!r.has_ink) {
+                    const uint32_t alt = st_fallback(cp);
+                    if (alt != 0) raster_glyph(face, FT_Get_Char_Index(face, alt), r);
+                }
+                if (!r.has_ink) continue;
+                const int ih = (r.y1 - r.y0) / S;
+                const int top = floor_div(r.box_y0, S) + vshift;
+                min_top = std::min(min_top, top);
+                max_bottom = std::max(max_bottom, top + ih);
+            }
+            if (max_bottom - min_top > cell_h) {
+                too_big = true;
             }
         }
         if (too_big || measured == 0) break;
@@ -417,7 +443,7 @@ void apply_variation_weight(FT_Library lib, FT_Face face, int weight) {
 
 bool render_font(const std::string& font_path, const std::vector<uint32_t>& chars,
                  int render_size, bool x2, const std::string& fmt, FontProduct& out,
-                 int weight) {
+                 int weight, bool legacy_baseline) {
     out = FontProduct{};
     if (chars.empty()) {
         out.error = "字符集为空";
@@ -465,20 +491,20 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
     bool use_reference_widths = false;
     int fitted = 0;
     if (FT_HAS_MULTIPLE_MASTERS(face)) {
-        fitted = fit_render_size(face, render_size, x2, false);
+        fitted = fit_render_size(face, render_size, x2, false, legacy_baseline, chars);
     } else if (face->num_fixed_sizes > 0) {
         // 内嵌位图 strike 的兼容路径保留旧参照宽度表。
         use_reference_widths = true;
-        fitted = fit_render_size(face, render_size, x2, true);
+        fitted = fit_render_size(face, render_size, x2, true, legacy_baseline, chars);
     } else {
-        fitted = fit_render_size(face, render_size, x2, true);
+        fitted = fit_render_size(face, render_size, x2, true, legacy_baseline, chars);
         if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(fitted * S)) != 0) {
             out.error = "设置渲染字号失败";
             return false;
         }
         use_reference_widths = reference_widths_fit(face, render_size, S);
         if (!use_reference_widths) {
-            fitted = fit_render_size(face, render_size, x2, false);
+            fitted = fit_render_size(face, render_size, x2, false, legacy_baseline, chars);
         }
     }
     out.fitted_size = fitted;
@@ -525,6 +551,33 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
     std::vector<uint8_t> canvas(static_cast<size_t>(tex_w) * static_cast<size_t>(tex_h), 0);
     std::vector<std::string> ini_lines;
     ini_lines.reserve(chars.size());
+    std::vector<Raster> rasters(chars.size());
+    int min_top = 1 << 30;
+    int max_bottom = 0;
+    for (size_t i = 0; i < chars.size(); ++i) {
+        Raster& r = rasters[i];
+        raster_glyph(face, FT_Get_Char_Index(face, chars[i]), r);
+        if (!r.has_ink) {
+            const uint32_t alt = st_fallback(chars[i]);
+            if (alt != 0) {
+                Raster alt_r;
+                raster_glyph(face, FT_Get_Char_Index(face, alt), alt_r);
+                if (alt_r.has_ink) {
+                    r = alt_r;
+                    out.substituted.emplace_back(chars[i], alt);
+                }
+            }
+        }
+        if (!r.has_ink) continue;
+        const int top = floor_div(r.box_y0, S) + vshift;
+        min_top = std::min(min_top, top);
+        max_bottom = std::max(max_bottom, top + (r.y1 - r.y0) / S);
+    }
+    const int overflow = std::max(0, max_bottom - cell_h);
+    const int baseline_shift =
+        legacy_baseline ? 0
+                        : (min_top < 0 ? -min_top
+                                       : -std::min(overflow, std::max(0, min_top)));
 
     for (size_t i = 0; i < chars.size(); ++i) {
         const uint32_t cp = chars[i];
@@ -532,8 +585,7 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
         const int row = static_cast<int>(i) / slots;
         const int y = row * cell_h;
 
-        Raster r;
-        raster_glyph(face, FT_Get_Char_Index(face, cp), r);
+        Raster& r = rasters[i];
 
         // 推进宽度：优先查表；表外使用字体 advance，最后封顶到 cell 高度。
         int raw = (use_reference_widths || is_block_char(cp))
@@ -544,19 +596,6 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
             raw = std::max(1, py_round(adv_px / S) + 1);
         }
         const int rw0 = std::min(raw, cell_h);
-
-        // 缺墨迹 → 用**繁体**字形顶（码位不变）
-        if (!r.has_ink) {
-            const uint32_t alt = st_fallback(cp);
-            if (alt != 0) {
-                Raster alt_r;
-                raster_glyph(face, FT_Get_Char_Index(face, alt), alt_r);
-                if (alt_r.has_ink) {
-                    r = alt_r;
-                    out.substituted.emplace_back(cp, alt);
-                }
-            }
-        }
 
         int gw = 0;
         int gh = 0;
@@ -599,9 +638,9 @@ bool render_font(const std::string& font_path, const std::vector<uint32_t>& char
             glyph_h = gh;
         }
 
-        // 纵向：em 盒底贴行带底；装不下先整体上移，再装不下才裁进行带（裁的是带外不可见像素）
-        int top = floor_div(r.box_y0, S) + vshift;
-        if (top + gh > cell_h) top -= (top + gh - cell_h);
+        // 纵向：所有字形共用一个基线；装不下时整体上移，不能只移下伸部字形。
+        int top = floor_div(r.box_y0, S) + vshift + baseline_shift;
+        if (legacy_baseline && top + gh > cell_h) top -= (top + gh - cell_h);
         int src_y0 = 0;
         int keep = glyph_h;
         const int clip_top = std::max(0, -top);
